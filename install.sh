@@ -58,7 +58,7 @@ place() {  # place DEST MODE(link|copy)
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     if [ -L "$dest" ] && [ "$(readlink -f "$dest")" = "$(readlink -f "$skill")" ]; then
       :                                   # our link
-    elif [ -f "$dest/.installed-by-better-artcraft-skills" ]; then
+    elif [ -f "$dest/.installed-by-artcraft-skills-lite" ]; then
       :                                   # our copy
     elif ! $force; then
       echo "skip $dest: something else is there (use --force to replace it)" >&2
@@ -72,7 +72,7 @@ place() {  # place DEST MODE(link|copy)
   else
     mkdir -p "$dest"
     (cd "$skill" && tar -cf - --exclude='__pycache__' .) | tar -xf - -C "$dest"
-    echo "copied from $skill" > "$dest/.installed-by-better-artcraft-skills"
+    echo "copied from $skill" > "$dest/.installed-by-artcraft-skills-lite"
   fi
   echo "skill: $dest"
 }

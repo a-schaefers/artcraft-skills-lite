@@ -1,4 +1,4 @@
-# better-artcraft-skills
+# artcraft-skills-lite
 
 Agent skills for ArtCraft's creative apps, written for **small local models** first.
 Linux and Flatpak only. One skill so far: **photocraft-lite** (PhotoCraft, the image editor).
