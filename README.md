@@ -3,14 +3,20 @@
 Agent skills for ArtCraft's creative apps, written for **small local models** first.
 Linux and Flatpak only. One skill so far: **photocraft-lite** (PhotoCraft, the image editor).
 
-## Why not the upstream skills
+## Built on midasmatterhorn/artcraft-skills
 
-The community skills (midasmatterhorn/artcraft-skills) are accurate but built for big
-models on macOS: 45–60 KB per skill, mostly version history and source citations, with
-macOS launch and install steps. A small model loses most of its context to them, and then
-has to speak PhotoCraft's control protocol by hand.
+This project exists because of **[midasmatterhorn/artcraft-skills](https://github.com/midasmatterhorn/artcraft-skills)**,
+and if you run a large model, it is probably the one you want. It covers 19 ArtCraft apps,
+on every platform they ship for, and each skill is audited against a pinned release: every
+count and capability is re-measured, cited to the source file it comes from, and backed by
+an `evidence.md` that says how. Its PhotoCraft skill is what taught us how to drive the app
+at all: the control channel and its handshake, the command registry, the commands
+automation refuses, and the rule to verify every result because the app is alpha. Most of
+what is right here started there. It's MIT-licensed; go star it.
 
-Here instead:
+This repo is a different cut of the same ground, for a different reader. That depth makes
+each upstream skill 45–60 KB, and a small local model spends much of its context reading it
+before any work starts, then has to speak the control protocol by hand. So here:
 
 - **One tool, short commands.** `photocraft-lite` wraps the Flatpak: plain output, exit
   0 or 1, every failure says what to do next. No sockets, tokens or JSON-RPC for the model.
@@ -37,7 +43,8 @@ skill into `~/.claude/skills/` and copies it into `~/.config/opencode/skills/`. 
 `git pull`, run it again to refresh the OpenCode copy. Updates to the app: `flatpak update`.
 
 It never replaces a skill folder it didn't make (unless `--force`), so it won't clash with
-the upstream `photocraft` skill: both can be installed, under different names.
+upstream's `photocraft` skill: both can be installed, under different names. A good split
+is upstream's skills for your large model, these for your small ones.
 
 ## Use
 
@@ -76,3 +83,11 @@ They skip when the Flatpak isn't installed. Tested with PhotoCraft 0.23.1.
 Run the tests. A recipe that breaks is a parameter or behaviour change: check it with
 `photocraft-lite params ID`, fix the recipe, and add what you learned to `gotchas.md`.
 Keep SKILL.md short: new detail goes in the references.
+
+## Credits
+
+- [midasmatterhorn/artcraft-skills](https://github.com/midasmatterhorn/artcraft-skills)
+  (MIT): the thorough, evidence-backed skills for all 19 ArtCraft apps that this one
+  stands on.
+- [ArtCraft](https://getartcraft.com) and [storytold/photocraft](https://github.com/storytold/photocraft):
+  the apps, and the signed Flatpak remote `install.sh` uses.
