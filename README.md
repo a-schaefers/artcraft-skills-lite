@@ -56,6 +56,10 @@ before any work starts, then has to speak the control protocol by hand. So here:
   video from a short plan, one line per clip, music or text, and exports it, so the
   model never handles the clip ids FilmCraft's commands need. The live apps are there
   when someone wants to watch.
+- **Words for whole jobs.** `fit 1080x1080`, `look vintage`, `caption "SALE"`,
+  `place logo.png where=bottomRight`, `vignette`, `redact X Y W H`, `border`, `enhance`: one
+  line each, sized from the picture so the model does no arithmetic, and `photocraft-lite
+  batch` runs a steps file over many pictures. The look names match filmcraft-lite's.
 - **Checks without vision.** `stats` (a 3x3 colour grid, transparency), `probe` (exact
   colours), `seeds` (where the flat background is) for pictures; `info` (length, size,
   sound), `look` (a frame's brightness and 3x3 colours at any second) and `scenes` (where

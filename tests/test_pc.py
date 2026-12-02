@@ -58,7 +58,7 @@ class Headless(unittest.TestCase):
 
     def test_help_lists_every_command(self):
         out = pc("help").stdout
-        for word in ("find", "params", "stats", "probe", "seeds", "check", "run", "export",
+        for word in ("find", "params", "stats", "probe", "seeds", "check", "batch", "run", "export",
                      "start", "open", "do", "layers", "shot", "save", "quit"):
             self.assertIn(f"  {word}", out)
 
@@ -187,6 +187,78 @@ class Headless(unittest.TestCase):
         r = pc("run", FIGURE, self.tmp / "x.svg", DEMO)
         self.assertEqual(r.returncode, 1)
         self.assertIn("OUT must end in one of .pcraft .png", r.stdout)
+
+
+@unittest.skipUnless(have_app(), "PhotoCraft Flatpak not installed")
+class Words(unittest.TestCase):
+    """The words (fit, look, caption, place, vignette, redact, border, enhance) do the
+    arithmetic a small model got wrong: sizes, centres, baselines, read from the picture."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pc-test-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def run_words(self, steps: str, name="out.png", src=FIGURE):
+        out = self.tmp / name
+        r = pc("run", src, out, steps)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        return out, r.stdout
+
+    def test_a_square_in_black_and_white_with_a_caption_that_fits_and_a_border(self):
+        out, said = self.run_words("fit 600x600\nlook bw\ncaption HELLO FROM THE WORKBENCH\nborder size=12 color=#ff0000")
+        self.assertIn("size 624x624", pc("stats", out).stdout)
+        bounds = json.loads(said.split('"type.create","result":')[1].split("}")[0] + "}")["bounds"]
+        self.assertTrue(0 <= bounds[0] and bounds[2] <= 600 and 500 < bounds[3] <= 600, bounds)  # bottom, inside
+        self.assertNotIn("runs off", said)
+        probe = pc("probe", out, "4,4", "312,200").stdout
+        self.assertIn("4,4: #ff0000", probe)                                   # the border, past the look
+        figure = probe.split("312,200: ")[1].split()[0]
+        self.assertEqual(figure[1:3], figure[3:5], f"not grey: {figure}")      # bw
+
+    def test_contain_pads_with_its_colour_and_cover_crops_to_the_size(self):
+        out, _ = self.run_words("fit 600x300 mode=contain color=#203040")
+        self.assertIn("size 600x300", pc("stats", out).stdout)
+        self.assertIn("50,150: #203040", pc("probe", out, "50,150").stdout)
+        out, _ = self.run_words("fit 300x300", "cover.png")
+        self.assertIn("size 300x300", pc("stats", out).stdout)
+        self.assertNotIn("#203040", pc("probe", out, "5,150").stdout)
+
+    def test_place_puts_a_picture_in_its_corner_at_its_width_and_redact_hides_only_its_area(self):
+        out, said = self.run_words(f"place {FIGURE} where=topRight width=100\nredact 240 140 60 60")
+        self.assertIn('"bounds":[291.0,9.0,391.0,84.0]', said)  # 100 wide, a 9 px margin from the corner
+        before = pc("probe", FIGURE, "250,160", "100,250").stdout.split()
+        after = pc("probe", out, "250,160", "100,250").stdout.split()
+        self.assertNotEqual(before[1], after[1])  # the eye is pixelated
+        self.assertEqual(before[5], after[5])     # the rest is not
+
+    def test_word_mistakes_are_reported_at_once_with_each_words_usage(self):
+        out = self.tmp / "bad.png"
+        r = pc("run", FIGURE, out, "fit 1080 by 1080\nlook sunset\nlook warm strenght=0.5\n"
+                                    "redact 10 10 900 20\nimage.trim\ncaption HI")
+        self.assertEqual(r.returncode, 1)
+        for msg in ['line 1: "1080 by 1080" is not WxH, e.g. 1080x1080; it is: fit WxH',
+                    'line 2: no look "sunset"; the looks: warm, cool',
+                    'line 3: look has no setting "strenght"; did you mean "strength"?',
+                    "line 4: redact: the area 10,10 900x20 is not inside the 400x300 picture",
+                    "line 6: caption needs the picture's size", "FAILED: 5 problem(s)"]:
+            self.assertIn(msg, r.stdout)
+        self.assertFalse(out.exists())
+
+    def test_batch_sizes_each_picture_and_never_overwrites_an_output(self):
+        tall = self.tmp / "tall.png"
+        r = pc("run", FIGURE, tall, "image.imageRotation.90cw")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        steps = self.tmp / "steps.txt"
+        steps.write_text("fit 200x200\nlook sepia\n")
+        r = pc("batch", steps, self.tmp / "out", FIGURE, tall, "--as", "jpg")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("2 saved, 0 failed, of 2", r.stdout)
+        for name in ("figure.jpg", "tall.jpg"):
+            self.assertIn("size 200x200", pc("stats", self.tmp / "out" / name).stdout)
+        r = pc("batch", steps, self.tmp / "out", FIGURE)
+        self.assertIn("figure.png", r.stdout)  # png by default: a new name, made
+        r = pc("batch", steps, self.tmp / "out", FIGURE)
+        self.assertIn("skipped figure.png", r.stdout)
 
 
 @unittest.skipUnless(have_app() and os.environ.get("PC_LIVE") == "1", "set PC_LIVE=1 (opens a window)")

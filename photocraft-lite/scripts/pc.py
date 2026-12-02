@@ -43,7 +43,8 @@ Look at a picture (PNG, JPG, PSD, .pcraft, ...)
 
 Edit without a window (preferred)
   run IN OUT STEPS        open IN, run the steps, save OUT (never overwrites IN)
-  check STEPS             check the steps without running them
+  check STEPS [IN]        check the steps without running them (IN: size words from it)
+  batch STEPS OUTDIR FILE...  the same steps on many pictures (--as jpg: the format)
   export IN OUT           save a flat copy (.pcraft to .png, .jpg, ...)
 
 Edit in the open app (when the user wants to watch)
@@ -63,6 +64,13 @@ key=value, or as one {...}. Blank lines and lines starting with # are skipped:
   layer.renameLayer name=Subject
   layer.new.layer name=Clouds mode="Soft Light" opacity=0.7
   image.imageSize {"width": 800, "height": 600}
+Words do whole jobs, sized from the picture as it is at that line (the arithmetic is done):
+  fit 1080x1080 [mode=cover|contain] [color=#000000]   cover crops, contain pads
+  look warm|cool|bw|noir|sepia|vintage|fade|vivid|teal-orange [strength=0..1]
+  caption TEXT [where=bottom|top|middle] [color=#ffffff] [outline=#000000|none]
+  place FILE [where=topRight|bottomLeft|center|...] [width=W] [opacity=0..1]
+  vignette [strength=0.5]        redact X Y W H [style=pixelate|blur]
+  border [size=PX] [color=#ffffff] (flattens: put it last)   enhance [denoise=true]
 A value is JSON when it reads as JSON (3, 0.7, true, [[1,2]], "two words"), else the
 text itself, so quote a value with spaces. Every command and param is checked before
 anything runs. OUT's extension decides how it is saved: .pcraft keeps the layers;
@@ -372,7 +380,9 @@ def parse_lines(text: str, chk: Problems) -> list:
                 continue
         else:
             params, left = settings(" " + rest)
-            if left.strip():
+            if ident in WORD_PARAMS and left.strip():
+                params["_args"] = left.strip()  # fit 1080x1080, caption HELLO, place FILE
+            elif left.strip():
                 chk.add(n, f'"{left.strip()}" is not key=value: write params as key=value '
                            '(quote a value with spaces: mode="Soft Light") or as one {...}')
                 continue
@@ -442,9 +452,295 @@ def check_steps(steps: list, chk: Problems) -> None:
             chk.add(n, f"{where} (see: photocraft-lite params {ident})")
 
 
-def load_steps(arg: str, then: str) -> list:
+# ---------- words: one line for a whole job, sized from the picture ----------
+# A small model asked to "make it square with a warm look and a caption" got the raw
+# commands' arithmetic wrong (scale, centre, baseline). These words do the arithmetic: each
+# expands to tested commands, with sizes read from the picture as it is at that line.
+
+LOOKS = {
+    # each look's adjustment layers; `strength` scales their opacity. The same names as
+    # filmcraft-lite's `grade` (2026-12-02), so a user gets one word in both tools.
+    "warm": [("layer.newAdjustmentLayer.photoFilter", {"filter": "warming85", "density": 35})],
+    "cool": [("layer.newAdjustmentLayer.photoFilter", {"filter": "cooling80", "density": 35})],
+    "bw": [("layer.newAdjustmentLayer.blackWhite", {})],
+    "noir": [("layer.newAdjustmentLayer.blackWhite", {"reds": 20, "yellows": 40, "blues": 0}),
+             ("layer.newAdjustmentLayer.curves", {"points": [[0, 0], [70, 38], [185, 218], [255, 255]]})],
+    "sepia": [("layer.newAdjustmentLayer.blackWhite", {"tint": True, "tintColor": "#a8865a"})],
+    "vintage": [("layer.newAdjustmentLayer.curves", {"points": [[0, 35], [128, 128], [255, 232]]}),
+                ("layer.newAdjustmentLayer.photoFilter", {"filter": "warming81", "density": 30}),
+                ("layer.newAdjustmentLayer.vibrance", {"saturation": -20})],
+    "fade": [("layer.newAdjustmentLayer.curves", {"points": [[0, 45], [255, 225]]}),
+             ("layer.newAdjustmentLayer.vibrance", {"saturation": -25})],
+    "vivid": [("layer.newAdjustmentLayer.vibrance", {"vibrance": 45, "saturation": 10}),
+              ("layer.newAdjustmentLayer.curves", {"points": [[0, 0], [64, 56], [192, 200], [255, 255]]})],
+    "teal-orange": [("layer.newAdjustmentLayer.colorBalance",
+                     {"shadows": [-20, 0, 25], "midtones": [0, 0, 0], "highlights": [20, 0, -20]}),
+                    ("layer.newAdjustmentLayer.vibrance", {"vibrance": 15})],
+}
+WHERE = ("topLeft", "top", "topRight", "left", "center", "right", "bottomLeft", "bottom", "bottomRight")
+# what each word takes; its positional text (`fit 1080x1080`, `caption HELLO`) is `_args`
+WORD_PARAMS = {
+    "fit": {"width", "height", "mode", "color", "anchor"},
+    "look": {"strength"},
+    "caption": {"where", "color", "outline", "font", "size"},
+    "place": {"x", "y", "width", "height", "where", "margin", "opacity", "name"},
+    "vignette": {"strength", "color"},
+    "redact": {"x", "y", "width", "height", "style"},
+    "border": {"size", "color"},
+    "enhance": {"denoise"},
+}
+WORD_HELP = {
+    "fit": "fit WxH [mode=cover|contain] [color=#000000] [anchor=center], or fit width=W",
+    "look": "look " + "|".join(LOOKS) + " [strength=0..1]",
+    "caption": "caption TEXT [where=bottom|top|middle] [color=#ffffff] [outline=#000000|none] [font=Inter] [size=MAX]",
+    "place": "place FILE [where=topRight|...] [width=W] [x= y=] [opacity=0..1] [name=]",
+    "vignette": "vignette [strength=0.5] [color=#000000]",
+    "redact": "redact X Y W H [style=pixelate|blur]",
+    "border": "border [size=PX] [color=#ffffff]",
+    "enhance": "enhance [denoise=true]",
+}
+
+
+def picture_size(path: Path) -> tuple[int, int] | None:
+    try:
+        d = json.loads(cli("info", str(path), "--compact", check=False).stdout)
+        return int(d["width"]), int(d["height"])
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def size_after(ident: str, p: dict, w: int, h: int) -> tuple[int, int] | None:
+    """The picture's size after a raw command, or None when it can't be told before running."""
+    num = lambda k: p.get(k) if isinstance(p.get(k), (int, float)) else None  # noqa: E731
+    if ident == "image.imageSize":
+        if num("percent"):
+            return round(w * p["percent"] / 100), round(h * p["percent"] / 100)
+        nw, nh = num("width"), num("height")
+        if p.get("units", "px") != "px":
+            return None
+        if nw and nh:
+            return round(nw), round(nh)
+        if nw:
+            return round(nw), round(h * nw / w)
+        if nh:
+            return round(w * nh / h), round(nh)
+    elif ident == "image.canvasSize":
+        nw, nh = num("width") or 0, num("height") or 0
+        if p.get("units") == "percent":
+            return round(w * nw / 100), round(h * nh / 100)
+        return (w + round(nw), h + round(nh)) if p.get("relative") else (round(nw) or w, round(nh) or h)
+    elif ident == "image.crop":
+        return (round(num("targetWidth") or num("width") or w), round(num("targetHeight") or num("height") or h))
+    elif ident in ("image.imageRotation.90cw", "image.imageRotation.90ccw"):
+        return h, w
+    elif ident in ("image.trim", "image.perspectiveCrop", "image.revealAll", "image.rotation.arbitrary",
+                   "file.automate.cropAndStraightenPhotos"):
+        return None
+    return w, h
+
+
+def numbers(text: str) -> list[float] | None:
+    try:
+        return [float(x) for x in re.split(r"[\s,x]+", text.strip()) if x]
+    except ValueError:
+        return None
+
+
+class Words:
+    """Expands word lines into commands. `measure(text, font)` gives a text's width, top and
+    bottom at size 100 against its baseline; `size` is None for `check` without a picture."""
+
+    def __init__(self, size, measure, chk: Problems) -> None:
+        self.size, self.measure, self.chk = size, measure, chk
+        self.w, self.h = size or (1000, 1000)
+
+    def expand(self, steps: list) -> list:
+        out = []
+        for n, ident, params in steps:
+            if ident in WORD_PARAMS:
+                if self.w is None:
+                    self.chk.add(n, f"{ident} needs the picture's size, which a step before it changes in a way "
+                                    "that can't be told in advance (trim, crop to content, free rotate): move it earlier")
+                    continue
+                params = dict(params)
+                args = params.pop("_args", "")
+                bad = sorted(set(params) - WORD_PARAMS[ident])
+                for k in bad:
+                    self.chk.add(n, f'{ident} has no setting "{k}"{did_you_mean(k, WORD_PARAMS[ident])}; '
+                                    f"it is: {WORD_HELP[ident]}")
+                if bad:
+                    continue
+                made = getattr(self, "w_" + ident)(n, str(value(args)) if args else "", params)
+                out += [(n, i, p) for i, p in made or []]
+            else:
+                out.append((n, ident, params))
+                if self.w is not None:
+                    s = size_after(ident, params, self.w, self.h)
+                    self.w, self.h = s if s else (None, None)
+        return out
+
+    def bad(self, n: int, ident: str, msg: str) -> None:
+        self.chk.add(n, f"{msg}; it is: {WORD_HELP[ident]}")
+
+    def w_fit(self, n, args, p):
+        w, h = self.w, self.h
+        nums = numbers(args) if args else []
+        if args and (not nums or len(nums) != 2):
+            return self.bad(n, "fit", f'"{args}" is not WxH, e.g. 1080x1080')
+        W, H = (nums or [p.get("width"), p.get("height")])[:2]
+        mode = p.get("mode", "cover")
+        if mode not in ("cover", "contain"):
+            return self.bad(n, "fit", "mode must be cover (fill, crop the rest) or contain (all of it, pad the rest)")
+        if not W and not H:
+            return self.bad(n, "fit", "give the size: fit 1080x1080, or fit width=1080")
+        if not (W and H):  # one side: keep the shape
+            W, H = (W, round(h * W / w)) if W else (round(w * H / h), H)
+            mode = "contain"
+        W, H = int(W), int(H)
+        s = max(W / w, H / h) if mode == "cover" else min(W / w, H / h)
+        iw, ih = max(1, round(w * s)), max(1, round(h * s))
+        if mode == "cover":
+            iw, ih = max(iw, W), max(ih, H)
+        steps = [("image.imageSize", {"width": iw, "height": ih,
+                                      "resample": "bicubicSharper" if s < 1 else "bicubicSmoother"}),
+                 ("layer.selectTop", {})]
+        if (iw, ih) != (W, H):
+            canvas = {"width": W, "height": H, "anchor": p.get("anchor", "center")}
+            if mode == "contain":
+                canvas["extensionColor"] = p.get("color", "#000000")
+            steps.append(("image.canvasSize", canvas))
+        self.w, self.h = W, H
+        return steps
+
+    def w_look(self, n, args, p):
+        name = args.strip().lower()
+        if name not in LOOKS:
+            return self.chk.add(n, f'no look "{args}"{did_you_mean(name, LOOKS)}; the looks: {", ".join(LOOKS)}')
+        strength = p.get("strength", 1)
+        if not isinstance(strength, (int, float)) or not 0 < strength <= 1:
+            return self.bad(n, "look", "strength must be a number above 0, at most 1")
+        steps = [("layer.selectTop", {})]
+        for i, (ident, params) in enumerate(LOOKS[name], 1):
+            steps.append((ident, {**params, "name": f"Look {name}" + (f" {i}" if len(LOOKS[name]) > 1 else "")}))
+            if strength < 1:
+                steps.append(("layer.setProps", {"opacity": strength}))
+        return steps
+
+    def w_caption(self, n, text, p):
+        if not text:
+            return self.bad(n, "caption", "the caption has no text")
+        where = p.get("where", "bottom")
+        if where not in ("top", "middle", "bottom"):
+            return self.bad(n, "caption", "where must be top, middle or bottom")
+        font = p.get("font", "Inter")
+        m = self.measure(text, font) if self.measure else (len(text) * 60, -72, 18)
+        if m is None:
+            return self.bad(n, "caption", f'could not measure the text in font "{font}" (type.fonts lists the fonts)')
+        width, top, bottom = m
+        size = min(100 * 0.9 * self.w / max(width, 1), 100 * 0.2 * self.h / max(bottom - top, 1))
+        if isinstance(p.get("size"), (int, float)):
+            size = min(size, p["size"])
+        size = max(6, int(size))
+        k, margin = size / 100, round(0.05 * self.h)
+        y = {"bottom": self.h - margin - bottom * k, "top": margin - top * k,
+             "middle": self.h / 2 - (top + bottom) * k / 2}[where]
+        steps = [("layer.selectTop", {}),
+                 ("type.create", {"x": round(self.w / 2), "y": round(y), "text": text, "align": "center",
+                                  "font": font, "size": size, "color": p.get("color", "#ffffff"),
+                                  "name": "Caption"})]
+        if p.get("outline", "#000000") != "none":
+            steps.append(("layer.layerStyle.stroke", {"size": max(1, round(size / 14)), "position": "outside",
+                                                      "color": p.get("outline", "#000000"), "opacity": 100}))
+        return steps
+
+    def w_place(self, n, args, p):
+        if not args:
+            return self.bad(n, "place", "name the picture to place")
+        f = Path(args).expanduser().resolve()
+        if not f.is_file():
+            return self.chk.add(n, f"place: no such file: {f}")
+        if not (f.is_relative_to(HOME) or f.is_relative_to("/tmp")):
+            return self.chk.add(n, f"place: PhotoCraft can read only your home folder and /tmp: copy {f} there")
+        fs = picture_size(f) if self.size else (500, 500)
+        if not fs:
+            return self.chk.add(n, f"place: PhotoCraft can't open {f}")
+        fw, fh = fs
+        if isinstance(p.get("width"), (int, float)):
+            s = p["width"] / fw
+        elif isinstance(p.get("height"), (int, float)):
+            s = p["height"] / fh
+        else:
+            s = min(1, self.w / fw, self.h / fh)
+        pw, ph = fw * s, fh * s
+        margin = p.get("margin", round(0.03 * min(self.w, self.h)))
+        if "x" in p or "y" in p:
+            cx, cy = p.get("x", 0) + pw / 2, p.get("y", 0) + ph / 2
+        else:
+            where = p.get("where", "center")
+            if where not in WHERE:
+                return self.bad(n, "place", f"where must be one of {', '.join(WHERE)}")
+            col = 0 if "Left" in where or where == "left" else 2 if "Right" in where or where == "right" else 1
+            row = 0 if where.startswith("top") else 2 if where.startswith("bottom") else 1
+            cx = [margin + pw / 2, self.w / 2, self.w - margin - pw / 2][col]
+            cy = [margin + ph / 2, self.h / 2, self.h - margin - ph / 2][row]
+        steps = [("layer.selectTop", {}),
+                 ("file.placeEmbedded", {"path": str(f), "scale": round(s * 100, 3), "fit": False,
+                                         "center": [round(cx), round(cy)]}),
+                 ("layer.renameLayer", {"name": str(p.get("name", f.stem))})]
+        if isinstance(p.get("opacity"), (int, float)):
+            steps.append(("layer.setProps", {"opacity": p["opacity"]}))
+        return steps
+
+    def w_vignette(self, n, args, p):
+        strength = p.get("strength", 0.5)
+        if not isinstance(strength, (int, float)) or not 0 < strength <= 1:
+            return self.bad(n, "vignette", "strength must be a number above 0, at most 1")
+        w, h = self.w, self.h
+        return [("layer.selectTop", {}),
+                ("select.rect", {"x": round(0.04 * w), "y": round(0.04 * h), "width": round(0.92 * w),
+                                 "height": round(0.92 * h), "ellipse": True, "feather": round(0.18 * min(w, h))}),
+                ("select.inverse", {}),
+                ("layer.newFillLayer.solidColor", {"color": p.get("color", "#000000")}),
+                ("layer.renameLayer", {"name": "Vignette"}),
+                ("layer.setProps", {"opacity": strength}),
+                ("select.deselect", {})]
+
+    def w_redact(self, n, args, p):
+        nums = numbers(args) if args else [p.get(k) for k in ("x", "y", "width", "height")]
+        if not nums or len(nums) != 4 or any(not isinstance(v, (int, float)) for v in nums):
+            return self.bad(n, "redact", "give the area as X Y W H (pixels)")
+        x, y, w, h = (round(v) for v in nums)
+        if w <= 0 or h <= 0 or (self.size and (x < 0 or y < 0 or x + w > self.w or y + h > self.h)):
+            return self.chk.add(n, f"redact: the area {x},{y} {w}x{h} is not inside the {self.w}x{self.h} picture")
+        style = p.get("style", "pixelate")
+        if style not in ("pixelate", "blur"):
+            return self.bad(n, "redact", "style must be pixelate or blur")
+        hide = (("filter.pixelate.mosaic", {"cellSize": max(6, min(w, h) // 5)}) if style == "pixelate"
+                else ("filter.blur.gaussianBlur", {"radius": max(6, round(min(w, h) / 5))}))
+        return [("layer.selectTop", {}), ("layer.stampVisible", {}), ("layer.renameLayer", {"name": "Redact"}),
+                ("select.rect", {"x": x, "y": y, "width": w, "height": h}), hide, ("select.deselect", {})]
+
+    def w_border(self, n, args, p):
+        size = p.get("size", max(1, round(0.03 * min(self.w, self.h))))
+        if not isinstance(size, int) or size <= 0:
+            return self.bad(n, "border", "size must be a whole number of pixels")
+        self.w, self.h = self.w + 2 * size, self.h + 2 * size
+        return [("layer.flattenImage", {}),
+                ("image.canvasSize", {"width": size * 2, "height": size * 2, "relative": True,
+                                      "extensionColor": p.get("color", "#ffffff")}),
+                ("layer.selectTop", {})]
+
+    def w_enhance(self, n, args, p):
+        steps = [("layer.selectTop", {}), ("layer.stampVisible", {}), ("layer.renameLayer", {"name": "Enhance"}),
+                 ("image.autoTone", {})]
+        if p.get("denoise") is True:
+            steps.append(("filter.noise.reduceNoise", {"strength": 5}))
+        return steps + [("filter.sharpen.unsharpMask", {"amount": 60, "radius": 1, "threshold": 2})]
+
+
+def load_steps(arg: str, then: str, size=None, measure=None) -> list:
     chk = Problems()
-    steps = read_steps(arg, chk)
+    steps = Words(size, measure, chk).expand(read_steps(arg, chk))
     check_steps(steps, chk)  # the lines that did parse: every problem in one report
     if not steps and not chk.items:
         fail("there are no steps: write one command per line (see help)")
@@ -452,9 +748,37 @@ def load_steps(arg: str, then: str) -> list:
     return steps
 
 
-def cmd_check(arg: str) -> None:
-    steps = load_steps(arg, "run")
+def cmd_check(args: list[str]) -> None:
+    """check STEPS [IN]: with IN the words are sized from that picture, as run would."""
+    size = None
+    if len(args) == 2:
+        src = Path(args[1]).expanduser().resolve()
+        size = picture_size(src) or fail(f"PhotoCraft can't open {src}")
+    steps = load_steps(args[0], "run", size, headless_measure(src) if size else None)
     print(f"ok: {len(steps)} step(s), every command and param known")
+
+
+def bounds_at_100(bounds, y: float):
+    if isinstance(bounds, list) and len(bounds) == 4:
+        return bounds[2] - bounds[0], bounds[1] - y, bounds[3] - y
+    return None
+
+
+def headless_measure(src: Path):
+    """A text's width, top and bottom (against its baseline) at size 100, from type.create's
+    bounds on the picture itself: the size in points depends on its resolution."""
+    def measure(text: str, font: str):
+        with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as tmp:
+            proc = cli("run", str(src), "--cmd", "type.create", "--params",
+                       json.dumps({"x": 0, "y": 500, "text": text, "font": font, "size": 100}),
+                       "--out", str(Path(tmp) / "m.png"), check=False)
+        for ln in proc.stdout.splitlines():
+            try:
+                return bounds_at_100((json.loads(ln).get("result") or {}).get("bounds"), 500)
+            except (ValueError, AttributeError):
+                continue
+        return None
+    return measure
 
 
 def text_off_picture(src: Path, ran: list, lines: list[str]) -> list[str]:
@@ -494,7 +818,8 @@ def cmd_run(src: str, dst: str, steps_path: str) -> None:
         fail("OUT is the same file as IN: pick a new name, the original is never overwritten")
     if dst_p.suffix.lower() not in OUT_SUFFIXES:
         fail(f"OUT must end in one of {' '.join(OUT_SUFFIXES)}: its extension decides how it is saved")
-    steps = load_steps(steps_path, "saved")
+    size = picture_size(src_p) or fail(f"PhotoCraft can't open {src_p}")
+    steps = load_steps(steps_path, "saved", size, headless_measure(src_p))
     args = ["run", str(src_p)]
     skipped = 0
     for _, name, params in steps:
@@ -522,6 +847,44 @@ def cmd_run(src: str, dst: str, steps_path: str) -> None:
     if not dst_p.exists():
         fail(f"PhotoCraft reported success but {dst_p} was not written")
     print(f"saved {dst_p}")
+
+
+def cmd_batch(args: list[str]) -> None:
+    """batch STEPS OUTDIR FILE... [--as EXT]: the same steps on each picture, sized from each
+    one, saved as OUTDIR/<name>.<EXT> (png unless --as). An output that exists is skipped."""
+    ext = "png"
+    if "--as" in args:
+        i = args.index("--as")
+        if i + 1 >= len(args):
+            fail("--as takes an extension: png, jpg, webp, pcraft ...")
+        ext = args[i + 1].lstrip(".").lower()
+        args = args[:i] + args[i + 2:]
+    if len(args) < 3:
+        fail("batch takes STEPS OUTDIR FILE... (one or more pictures)")
+    if f".{ext}" not in OUT_SUFFIXES:
+        fail(f"--as must be one of {' '.join(s[1:] for s in OUT_SUFFIXES)}")
+    steps, outdir, files = args[0], Path(args[1]).expanduser().resolve(), args[2:]
+    load_steps(steps, "run")  # every problem once, before any picture
+    outdir.mkdir(parents=True, exist_ok=True)
+    done = failed = 0
+    for f in files:
+        src = Path(f).expanduser().resolve()
+        dst = outdir / f"{src.stem}.{ext}"
+        if dst.exists():
+            print(f"skipped {src.name}: {dst} exists (the user's files are never overwritten)")
+            continue
+        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "run", str(src), str(dst), steps],
+                              capture_output=True, text=True)
+        if proc.returncode == 0:
+            done += 1
+            print(f"ok  {src.name} -> {dst}")
+        else:
+            failed += 1
+            why = [ln for ln in proc.stdout.splitlines() if ln.startswith(("FAILED", "error", "  line"))]
+            print(f"FAILED {src.name}: " + " | ".join(why[:3] or proc.stdout.splitlines()[-1:]))
+    print(f"{done} saved, {failed} failed, of {len(files)}")
+    if failed:
+        sys.exit(1)
 
 
 def cmd_export(src: str, dst: str) -> None:
@@ -616,8 +979,20 @@ def show(reply: dict, name: str) -> bool:
 
 def cmd_do(args: list[str]) -> None:
     """do STEPS (a file, -, or the steps), or do ID [key=value ... | '{json}']: one command."""
-    steps = load_steps(" ".join(args), "run")
     live = Live()
+    doc = live.step("document.inspect", {})
+    res = doc.get("result") or {}
+    size = (res["width"], res["height"]) if doc.get("ok") and {"width", "height"} <= set(res) else None
+    if size is None:
+        fail("no picture is open: run photocraft-lite open FILE first")
+
+    def measure(text: str, font: str):  # made in the app and undone at once
+        r = live.step("type.create", {"x": 0, "y": 500, "text": text, "font": font, "size": 100})
+        if not r.get("ok"):
+            return None
+        live.step("edit.undo", {})
+        return bounds_at_100((r.get("result") or {}).get("bounds"), 500)
+    steps = load_steps(" ".join(args), "run", size, measure)
     for i, (n, name, params) in enumerate(steps, 1):
         if not show(live.step(name, params), name):
             print(f"FAILED at line {n} ({i} of {len(steps)}); steps before it stay applied "
@@ -685,7 +1060,7 @@ def main(argv: list[str]) -> None:
         print(HELP)
         return
     cmd, rest = argv[0], argv[1:]
-    need = {"find": 1, "params": 1, "stats": 1, "seeds": 1, "run": 3, "check": 1, "export": 2, "open": 1,
+    need = {"find": 1, "params": 1, "stats": 1, "seeds": 1, "run": 3, "export": 2, "open": 1,
             "shot": 1, "save": 1}
     if cmd in need and len(rest) != need[cmd]:
         fail(f"{cmd} takes {need[cmd]} argument(s); see pc.py help")
@@ -704,7 +1079,11 @@ def main(argv: list[str]) -> None:
     elif cmd == "run":
         cmd_run(*rest)
     elif cmd == "check":
-        cmd_check(rest[0])
+        if len(rest) not in (1, 2):
+            fail("check takes STEPS, and optionally IN to size the words from")
+        cmd_check(rest)
+    elif cmd == "batch":
+        cmd_batch(rest)
     elif cmd == "export":
         cmd_export(*rest)
     elif cmd == "start":

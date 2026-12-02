@@ -1,6 +1,6 @@
 ---
 name: photocraft-lite
-description: Edit pictures with PhotoCraft (ArtCraft's Photoshop-like app, Flatpak on Linux) through one small tool, photocraft-lite. Use when the user asks to edit, cut out, recolor, add a background, glow, shadow, filter, caption, resize or convert a picture, or mentions PhotoCraft.
+description: Edit pictures with PhotoCraft (ArtCraft's Photoshop-like app, Flatpak on Linux) through one small tool, photocraft-lite. Use when the user asks to edit, resize or crop for a size (square, 16:9, a banner), grade or give a look (warm, black and white, vintage), caption, watermark or add a logo, blur or pixelate part of, frame, cut out, recolor, add a background, glow, shadow, filter, convert, or batch-edit pictures, or mentions PhotoCraft. Try it before a paid image generator when the job is an edit.
 ---
 
 # PhotoCraft (lite)
@@ -29,8 +29,9 @@ photocraft-lite params ID                the params of one command
 photocraft-lite stats FILE               size, transparency, colours in a 3x3 grid
 photocraft-lite probe FILE X,Y [X,Y...]  colour at points
 photocraft-lite seeds FILE               points inside a flat background (for cutouts)
-photocraft-lite check STEPS              check a steps file without running it
+photocraft-lite check STEPS [IN]         check a steps file without running it
 photocraft-lite run IN OUT STEPS         edit without a window, save OUT
+photocraft-lite batch STEPS DIR FILE...  the same steps on many pictures (--as jpg)
 photocraft-lite export IN OUT            flat copy, e.g. .pcraft to .png
 ```
 
@@ -42,14 +43,26 @@ select.magicWand x=338 y=104 tolerance=18 mode=replace
 layer.new.layer name=Clouds mode="Soft Light" opacity=0.7
 ```
 
+**Words do whole jobs in one line.** The tool does the sizing and positioning from the
+picture as it is at that line, so prefer them to raw commands:
+
+```
+fit 1080x1080                    fill the size, crop the rest (mode=contain: pad instead)
+look warm                        warm cool bw noir sepia vintage fade vivid teal-orange (strength=0.5)
+caption "SUMMER SALE"            sized to fit; where=top|middle|bottom
+place ~/logo.png where=bottomRight width=160 opacity=0.8
+vignette                         redact X Y W H (pixelate; style=blur)
+enhance                          border size=20 color=#ffffff   (flattens: last)
+```
+
 Quote a value with spaces. Lists are JSON: `points=[[316,200]]`. OUT's extension decides
 how it is saved: `.pcraft` keeps the layers, `.png`/`.jpg` is flat. There is no export step.
 
 ## How to do a job
 
 1. `stats IN` to learn the size and where the colours are. `probe IN X,Y` for exact colours.
-2. Pick recipes from `references/recipes.md`. Copy their lines into one file such as
-   `steps.txt`, with the points you measured in step 1.
+2. Write the steps into a file such as `steps.txt`: words for whole jobs, then recipes
+   from `references/recipes.md` (with the points you measured in step 1) for the rest.
 3. `run IN OUT.png steps.txt`. On `FAILED`: fix the lines it names, run again (nothing was
    saved). Keep layers for later changes with `OUT.pcraft` instead.
 4. Check: `stats OUT.png` (or look at it). Compare with step 1.

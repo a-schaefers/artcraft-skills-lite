@@ -54,3 +54,12 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
 
 15. **Values with spaces need quotes**: `mode="Soft Light"`, `text="HELLO WORLD"`. Lists and
     numbers are written as JSON: `points=[[316,200]]`, `opacity=0.7`.
+
+16. **`border` flattens the picture** (so a look can't tint it): put it last, and save to
+    `.png`/`.jpg`. A `.pcraft` after `border` has one layer.
+
+17. **A word after `image.trim` (or a free rotate, or crop to content) is refused**: the size
+    can't be known before running. Put words first, or use two runs.
+
+18. **`place` reads only your home folder and `/tmp`** (the Flatpak sandbox). Copy a logo from
+    elsewhere first.

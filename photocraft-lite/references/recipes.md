@@ -6,6 +6,45 @@ Put the steps of several recipes into one steps file (one step per line), in thi
 
   Cut out, New background, Drop shadow, Glow, Painterly, Recolor, Colour grade, Caption, Resize
 
+## Quick jobs (words)
+
+Each of these ran (with real numbers for the CAPITAL words) (`tests/test_pc.py`, class `Words`). A word is sized from the
+picture as it is at its line, so a `caption` after `fit` fits the new size.
+
+Instagram post, black and white, caption:
+```
+fit 1080x1080
+look bw
+caption "NEW IN STORE"
+```
+
+Banner from a wide photo, warm, logo in the corner, frame:
+```
+fit 1500x500
+look warm strength=0.7
+vignette strength=0.4
+place ~/Pictures/logo.png where=bottomRight width=180 opacity=0.85
+border size=10 color=#ffffff
+```
+
+Whole picture without cropping, on a coloured background (a story, 9:16):
+```
+fit 1080x1920 mode=contain color=#101820
+```
+
+Hide a face, a plate or a name (find the area with `probe`, or ask the user):
+```
+redact X Y W H
+redact X2 Y2 W2 H2 style=blur
+```
+
+Make a dull photo pop: `enhance` (auto tone and sharpening; `denoise=true` for a noisy one),
+then `look vivid strength=0.6`.
+
+Same edit on many pictures: write the steps once, then
+`photocraft-lite batch steps.txt ~/Pictures/out ~/Pictures/trip/*.jpg --as jpg`.
+Each picture is sized on its own; outputs that exist are skipped.
+
 ## Cut out a subject from a flat background
 
 First run `photocraft-lite seeds IN`. It prints one point per background patch.

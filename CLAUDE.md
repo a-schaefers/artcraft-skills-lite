@@ -82,6 +82,13 @@ the user's `~/Videos` files are fine for manual trials only.
   --json`, did-you-mean by prefix then spelling, `PARAM_SYNONYMS`, export/save ids refused;
   schemas that allow extra keys, `OPEN_PARAMS`, skip the param check) and reports them by line
   before anything runs (`run`, `do`, `check`). A runtime failure says `FAILED at line N`.
+  **Words** (`WORD_PARAMS`: fit, look, caption, place, vignette, redact, border, enhance)
+  are expanded by `Words.expand()` inside `load_steps()` before `check_steps()`, so what they
+  make is checked like any line and keeps the word's line number. The picture's size is
+  tracked through raw steps (`size_after()`); one it can't foresee (trim…) refuses later
+  words. `caption` measures its text at size 100 (`headless_measure()`, or in the app then
+  undone) and scales it to 90% of the width. `LOOKS` names match filmcraft-lite's `grade`.
+  `batch` runs `run` per file in a subprocess and skips outputs that exist.
   After a run, `text_off_picture()` warns of each `type.*` step whose reported `bounds` leave
   the picture (its size tracked through `image.imageSize`/`canvasSize`/`crop`), with a `size`
   that fits: an `ok` and a 3x3 grid can't show a cut-off caption.
