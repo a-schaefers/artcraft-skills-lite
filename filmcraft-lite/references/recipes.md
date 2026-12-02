@@ -79,7 +79,8 @@ text TITLE where=top
 
 ## A GIF, or just the sound
 
-Same plan as "Cut a part", saved as `OUT.gif` (at most 640 pixels wide) or `OUT.mp3`.
+Same plan as "Cut a part", saved as `OUT.gif` (480 pixels, 15 frames a second, no sound)
+or `OUT.mp3`. A reaction GIF: 1 to 3 seconds, maybe slowed with `speed=60`.
 
 ## Black and white, blur and other effects
 

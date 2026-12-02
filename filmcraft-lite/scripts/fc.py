@@ -258,8 +258,8 @@ def cmd_info(path: str) -> None:
         print(f"picture, {v['width']}x{v['height']}")
     elif v:
         fr = v["frame_rate"]
-        print(f"video, {length(secs(m['duration']))}, {v['width']}x{v['height']}, "
-              f"{fmt(round(fr['num'] / fr['den'], 3))} fps, {sound}")
+        rate = "" if m.get("container") == "GIF" else f"{fmt(round(fr['num'] / fr['den'], 3))} fps, "  # GIF rates misread
+        print(f"video, {length(secs(m['duration']))}, {v['width']}x{v['height']}, {rate}{sound}")
     else:
         print(f"sound only, {length(secs(m['duration']))}, {sound.removeprefix('sound ')}")
 
@@ -836,19 +836,26 @@ def build(eng, spec: dict) -> None:
 
     for i, x in enumerate(spec["text"], 1):
         dur = min(x["for"], total - x["at"])
-        size = x["size"] or round(min(w, h) / 12)
-        ys = {"top": h * 0.08 + size, "middle": h / 2 + size * 0.35, "bottom": h * 0.92}
+        asked = size = x["size"] or round(min(w, h) / 12)
         try:
             got = eng.run("graphics.newText", {"text": x["text"], "size": size, "seconds": dur,
                                                "time": round(x["at"] * TICKS)})
-            eng.run("graphics.set", {"clip": got["clip"], "layer": 0, "props": {
-                "align": "center", "position": [w / 2, ys[x["pos"]]], "fill_color": x["color"],
-                "font_style": "Bold", "stroke": True, "stroke_width": max(2, round(size / 14)),
-                "stroke_color": "#000000"}})
+            # Text doesn't wrap: measure it and shrink it until it fits inside the frame.
+            for _ in range(4):
+                ys = {"top": h * 0.08 + size, "middle": h / 2 + size * 0.35, "bottom": h * 0.92}
+                eng.run("graphics.set", {"clip": got["clip"], "layer": 0, "props": {
+                    "size": size, "align": "center", "position": [w / 2, ys[x["pos"]]],
+                    "fill_color": x["color"], "font_style": "Bold", "stroke": True,
+                    "stroke_width": max(2, round(size / 14)), "stroke_color": "#000000"}})
+                width = text_width(eng, got["clip"])
+                if width <= w * 0.92 or size <= 8:
+                    break
+                size = max(8, int(size * w * 0.9 / width))
         except Failed as e:
             raise Failed(f"{x['where']}: {e}")
         ids[f"$text{i}"] = got["clip"]
-        say(f"{x['where']} {x['text'][:40]!r} {fmt(round(x['at'], 3))}-{fmt(round(x['at'] + dur, 3))} s, {x['pos']}")
+        say(f"{x['where']} {x['text'][:40]!r} {fmt(round(x['at'], 3))}-{fmt(round(x['at'] + dur, 3))} s, {x['pos']}"
+            + (f" (size {fmt(asked)} was wider than the picture: made it {size})" if size != asked else ""))
 
     for s in spec["steps"]:
         try:
@@ -857,6 +864,13 @@ def build(eng, spec: dict) -> None:
             raise Failed(f"{s['_where']} {s['id']}: {e}")
         res = json.dumps(r)
         say(f"{s['_where']} {s['id']}" + ("" if res == "null" else f" {res[:150]}"))
+
+
+def text_width(eng, clip: int) -> float:
+    """Width in pixels of a text clip's first layer (0 when FilmCraft doesn't say)."""
+    layers = (eng.run("graphics.list", {"clip": clip}) or {}).get("layers") or [{}]
+    b = layers[0].get("localBounds")
+    return (b[2] - b[0]) * layers[0].get("scale", 100) / 100 if b else 0.0
 
 
 def secs_of(eng, item: int) -> float:
@@ -892,7 +906,9 @@ def save_out(eng, dst: Path, extra: dict) -> None:
     params = {"path": str(dst), "wait": True}
     if ext == ".gif":
         st = eng.run("sequence.inspect", {})["settings"]
-        params.update(format="gif", scale=min(1.0, 640 / max(st["width"], st["height"])))
+        fr = st["frame_rate"]
+        params.update(format="gif", scale=min(1.0, 480 / max(st["width"], st["height"])),  # GIFs get big fast
+                      fps=min(15.0, fr["num"] / fr["den"]))
     else:
         params["preset"] = PRESETS[ext]
     params.update(extra)

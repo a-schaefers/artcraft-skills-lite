@@ -8,6 +8,7 @@ Fixtures (original, generated): colors.mp4 is 4 s at 320x180, 30 fps, one colour
 (red #d02121, green #209f40, blue #2150cf, yellow #dfc020) over a 440 Hz tone; tone.mp3 is
 8 s of 660 Hz; figure.png is the 400x300 drawing on grey #e0e0e0 from the PhotoCraft tests.
 """
+import importlib.util
 import json
 import os
 import shutil
@@ -129,6 +130,20 @@ class Headless(unittest.TestCase):
         f = look(out, 0.5)[0]
         self.assertTrue(near(f["grid"][0][1], RED), f)          # top: untouched
         self.assertFalse(near(f["grid"][2][1], RED), f)         # bottom: the white text
+
+    def test_text_too_wide_for_the_picture_is_shrunk_and_said(self):
+        (self.tmp / "plan.txt").write_text(f"clip {COLORS} to=1\ntext A CAPTION FAR TOO WIDE FOR THIS at=0 size=40")
+        r = fc("make", self.tmp / "plan.txt", self.tmp / "wide.mp4")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("(size 40 was wider than the picture: made it", r.stdout)
+        r = fc("frame", self.tmp / "wide.mp4", 0.5, self.tmp / "wide.png")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        spec = importlib.util.spec_from_file_location("fc", FC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        w, h, px = mod.decode_png((self.tmp / "wide.png").read_bytes())
+        edges = [px[y * w + x] for y in range(h * 2 // 3, h) for x in (0, 1, 2, w - 3, w - 2, w - 1)]
+        self.assertTrue(all(near("#%02x%02x%02x" % p, RED) for p in edges), "text touches the edge")
 
     def test_music_plays_under_a_muted_clip_and_is_cut_to_length(self):
         out = self.make(f"clip {COLORS} mute=true\nmusic {TONE} from=2 volume=-6")

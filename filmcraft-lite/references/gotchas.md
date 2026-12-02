@@ -21,9 +21,11 @@ only means the command ran, not that the video looks right. Check every result.
 5. **The first video decides the size and frame rate.** A phone video first makes the
    whole video tall. Add a `size 1920x1080` line (and `fps 30`) to choose.
 
-6. **Long text runs off the sides.** Text does not wrap. Use a smaller `size` or two
-   text lines (`where=top` and `where=bottom`). Text that contains `=` goes in quotes:
-   `text "E=mc2" at=0`.
+6. **Text does not wrap.** Text too wide for the picture is made smaller to fit, and the
+   `ok` line says so (`size 56 was wider than the picture: made it 48`). If that makes it
+   too small, split it into two text lines (`where=top` and `where=bottom`). Text that
+   contains `=` goes in quotes: `text "E=mc2" at=0`. `look` can't see text: check it with
+   `frame` if you can see images.
 
 7. **`speed` changes the length.** The clip after it moves up to close the gap; read
    the `ok` lines for where each clip landed.
@@ -31,8 +33,9 @@ only means the command ran, not that the video looks right. Check every result.
 8. **Music is cut at the end of the video**, never looped. For a longer song, make the
    video longer or pick a `from` near its best part.
 
-9. **A GIF has no sound** and is at most 640 pixels wide. Long GIFs get big: keep them
-   under 10 seconds.
+9. **A GIF has no sound**, is at most 480 pixels on its long side and 15 frames a second,
+   and still gets big fast: 2.3 s of a phone video is about 2 MB. Keep GIFs under 5 s.
+   `info` shows no frame rate for a GIF: FilmCraft misreads it.
 
 10. **The app is sandboxed (Flatpak).** It can read and write your home folder and `/tmp`
     only. Copy files from elsewhere (a USB stick under `/media`) into home first.
