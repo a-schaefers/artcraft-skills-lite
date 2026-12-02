@@ -45,14 +45,14 @@ before any work starts, then has to speak the control protocol by hand. So here:
 - **One tool per app, short commands.** Each `<app>-lite` command wraps its Flatpak:
   plain output, exit 0 or 1, every failure says what to do next. No sockets, tokens or
   JSON-RPC for the model.
-- **Plans, not programs.** For every app but PhotoCraft the model writes a few plain lines
-  (`look moody`, `crop 4x5`; `text SALE at=0 animate=typewriter`; `notes lead C4 E4 G4`;
-  `material bricks rows=8`) and the tool checks **every** line against the app's own
-  command, effect, preset and parameter lists before anything runs, reporting all the
-  mistakes at once with "did you mean" and the word's usage. Raw app commands stay
-  available as `step ID key=value` lines, checked the same way.
-- **Headless first.** `photocraft-lite run IN OUT STEPS` opens a picture, runs a list of
-  commands and saves a new file, without a window. `filmcraft-lite make PLAN OUT` builds a
+- **Plans, not programs.** The model writes a few plain lines (`look moody`, `crop 4x5`;
+  `text SALE at=0 animate=typewriter`; `notes lead C4 E4 G4`; `material bricks rows=8`)
+  and the tool checks **every** line against the app's own command, effect, preset and
+  parameter lists before anything runs, reporting all the mistakes at once with "did you
+  mean" and the word's usage. Raw app commands stay available as `step ID key=value`
+  lines, checked the same way.
+- **Headless first.** `photocraft-lite run IN OUT STEPS` opens a picture, runs its steps
+  (one command per line, params as `key=value`) and saves a new file, without a window. `filmcraft-lite make PLAN OUT` builds a
   video from a short plan, one line per clip, music or text, and exports it, so the
   model never handles the clip ids FilmCraft's commands need. The live apps are there
   when someone wants to watch.
@@ -91,12 +91,14 @@ is upstream's skills for your large model, these for your small ones.
 ```sh
 photocraft-lite help
 photocraft-lite stats ~/Pictures/cat.png
-photocraft-lite run ~/Pictures/cat.png ~/Pictures/cat-edit.pcraft steps.json
-photocraft-lite export ~/Pictures/cat-edit.pcraft ~/Pictures/cat-edit.png
+photocraft-lite run ~/Pictures/cat.png ~/Pictures/cat-edit.png steps.txt
 ```
 
-`steps.json` is a list of `[command, params]` pairs; `tests/fixtures/demo-steps.json` is a
-full example (cut-out, sky, shadow, glow, painterly, recolor, caption, resize).
+`steps.txt` has one command per line, its params after it as `key=value`
+(`select.magicWand x=338 y=104 tolerance=18`); `tests/fixtures/demo-steps.txt` is a full
+example (cut-out, sky, shadow, glow, painterly, recolor, caption, resize). Every command and
+param is checked before anything runs, and every mistake is listed at once. OUT's
+extension decides the format: `.pcraft` keeps the layers, `.png` is flat.
 
 ```sh
 filmcraft-lite help
@@ -152,7 +154,7 @@ shared/lite.py                   the core the newer tools share (plan lines, col
                                  into each skill by shared/sync.py
 tests/test_<x>.py                tests against the real Flatpaks; test_shared.py checks the copies
 tests/fixtures/                  original test media: figure.png (a drawing), colors.mp4
-                                 (one colour per second, a tone), tone.mp3, demo-steps.json
+                                 (one colour per second, a tone), tone.mp3, demo-steps.txt (.json)
 ```
 
 ## Tests

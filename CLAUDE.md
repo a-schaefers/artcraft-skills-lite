@@ -62,8 +62,8 @@ python3 -m unittest tests.test_fc.Headless.test_a_cut_keeps_only_the_part_asked_
 ```
 
 Tests run against the real Flatpaks and skip when one isn't installed. They assert on
-exact output strings (error wording, `"  <subcommand>"` in help, `FAILED at step N` for
-pc.py, `nothing was saved` for fc.py) and exact fixture colours, so changing message
+exact output strings (error wording, `"  <subcommand>"` in help, `FAILED at line N` and
+`nothing was saved` for pc.py, `nothing was saved` for fc.py) and exact fixture colours, so changing message
 wording means updating the tests. Fixtures are original generated media: `colors.mp4` is
 4 s with one colour per second (red, green, blue, yellow; see `test_fc.py`'s docstring), so
 `look` at a time proves which source second landed there. Don't commit copyrighted media;
@@ -72,8 +72,16 @@ the user's `~/Videos` files are fine for manual trials only.
 ## `photocraft-lite/scripts/pc.py`
 
 - **Headless**: each call runs `flatpak run --command=photocraft-cli`. `run IN --cmd X
-  --params JSON ... --out OUT` executes steps; `convert` flattens/exports; pixel checks
-  convert to PAM and parse it in Python. `run` drops `ui.`/`app.` steps.
+  --params JSON ... --out OUT` executes steps (OUT's extension decides: `.pcraft` layered,
+  `.png`/`.jpg`… flat; no export step); `convert` flattens/exports; pixel checks convert to
+  PAM and parse it in Python. `run` drops `ui.`/`app.` steps.
+- **Steps** are lines, as filmcraft-lite's plans: `ID`, `ID key=value …` or `ID {json}` (an
+  optional `step` word, bullets and `#` comments ignored), parsed by `parse_lines()` with the
+  same `KV` regex; a JSON list of `[command, params]` is still read. `load_steps()` collects
+  **every** problem in `Problems` (`check_steps()`: ids and param names from `commands
+  --json`, did-you-mean by prefix then spelling, `PARAM_SYNONYMS`, export/save ids refused;
+  schemas that allow extra keys, `OPEN_PARAMS`, skip the param check) and reports them by line
+  before anything runs (`run`, `do`, `check`). A runtime failure says `FAILED at line N`.
 - **Live**: `start` launches the app with `--control-token-file`; state in
   `~/.cache/photocraft-lite/`; newline-delimited JSON-RPC over TCP, `auth` first.
 

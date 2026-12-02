@@ -11,14 +11,14 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
    becomes "Layer 0". Rename it AFTER the cut-out, never before.
 
 3. **Resizing leaves no layer selected.** In the open app, the next layer command fails with
-   "no active layer". Put `["layer.selectTop", {}]` after `image.imageSize`, or resize last.
+   "no active layer". Put `layer.selectTop` after `image.imageSize`, or resize last.
 
 4. **Stamp Visible skips clipped adjustments.** `layer.stampVisible` (Painterly) ignores
-   adjustment layers made with `"clipToPrevious": true`: a recolor done that way vanishes in
+   adjustment layers made with `clipToPrevious=true`: a recolor done that way vanishes in
    the painterly layer. Do recolors after Painterly, without `clipToPrevious`.
 
 5. **Colour picks look at every layer by default.** `select.colorRange` samples the whole
-   picture unless `"sampleAllLayers": false`; then it samples the selected layer only.
+   picture unless `sampleAllLayers=false`; then it samples the selected layer only.
    Select the right layer first (`layer.select`).
 
 6. **Adjustment layers change everything below them**, unless a selection was active when
@@ -31,14 +31,25 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
 8. **`select.deselect` fails when nothing is selected**, e.g. right after
    `layer.layerMask.revealSelection`, which uses the selection up. Leave it out there.
 
-9. **Names must be unique.** `layer.select {"name": ...}` picks the first match. Give every
+9. **Names must be unique.** `layer.select name=...` picks the first match. Give every
    layer you make its own name.
 
 10. **Text size is in points**, not pixels. Read the `bounds` in the result of `type.create`
     and change `size` if the text is too big or small.
 
-11. **Live mode keeps going on errors.** In `do`, the steps before a failed one stay applied.
-    Undo with `do edit.undo`, one step at a time. `run` never saves after a failure.
+11. **Live mode keeps the steps before an error.** In `do`, the steps before a failed one stay
+    applied. Undo with `do edit.undo`, one step at a time. `run` never saves after a failure.
 
 12. **The app is sandboxed (Flatpak).** It can read and write your home folder and `/tmp`
     only. `photocraft-lite` handles this for you; other paths fail.
+
+13. **A steps file is checked whole before anything runs.** `run`, `do` and `check` list
+    every unknown command, unknown param and broken line at once, with a guess at what you
+    meant. Rewrite those lines and run again. Never write code (Python, sed) to repair a
+    steps file: a 9B model that did spent its whole time limit on it.
+
+14. **There is no export step.** OUT's extension decides how `run` saves: `.pcraft` keeps the
+    layers, `.png`/`.jpg`/`.webp` are flat. An `export`, `save` or `render` step is refused.
+
+15. **Values with spaces need quotes**: `mode="Soft Light"`, `text="HELLO WORLD"`. Lists and
+    numbers are written as JSON: `points=[[316,200]]`, `opacity=0.7`.

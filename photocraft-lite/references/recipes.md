@@ -2,23 +2,23 @@
 
 Every recipe below ran in PhotoCraft 0.23.1 (`tests/test_pc.py` runs most of them).
 Replace the CAPITAL words. Coordinates are pixels of the original picture.
-Join several recipes into one STEPS list, in this order:
+Put the steps of several recipes into one steps file (one step per line), in this order:
 
   Cut out, New background, Drop shadow, Glow, Painterly, Recolor, Colour grade, Caption, Resize
 
 ## Cut out a subject from a flat background
 
 First run `photocraft-lite seeds IN`. It prints one point per background patch.
-Use the first point with `"mode": "replace"`, every other point with `"mode": "add"`.
+Use the first point with `mode=replace`, every other point with `mode=add`.
 
-```json
-[["layer.selectTop", {}],
- ["select.magicWand", {"x": X1, "y": Y1, "tolerance": 18, "mode": "replace"}],
- ["select.magicWand", {"x": X2, "y": Y2, "tolerance": 18, "mode": "add"}],
- ["select.modify.expand", {"radius": 1}],
- ["select.inverse", {}],
- ["layer.layerMask.revealSelection", {}],
- ["layer.renameLayer", {"name": "Subject"}]]
+```
+layer.selectTop
+select.magicWand x=X1 y=Y1 tolerance=18 mode=replace
+select.magicWand x=X2 y=Y2 tolerance=18 mode=add
+select.modify.expand radius=1
+select.inverse
+layer.layerMask.revealSelection
+layer.renameLayer name=Subject
 ```
 
 Check: `stats OUT` shows the background cells as `-` (transparent) when nothing is behind.
@@ -29,23 +29,23 @@ If `seeds` finds no background, the picture has no flat background: tell the use
 Needs the cut-out first. Change the two gradient colours for another sky
 (`from` is the bottom, `to` is the top).
 
-```json
-[["layer.new.layer", {"name": "Clouds", "mode": "Soft Light", "opacity": 0.7}],
- ["filter.render.clouds", {"seed": 7, "foreground": "#1a1030", "background": "#ffd3a0"}],
- ["layer.arrange.sendToBack", {}],
- ["layer.newFillLayer.gradient", {"from": "#ff7a2f", "to": "#1c1147", "angle": 90, "style": "linear"}],
- ["layer.renameLayer", {"name": "Sky"}],
- ["layer.arrange.sendToBack", {}]]
+```
+layer.new.layer name=Clouds mode="Soft Light" opacity=0.7
+filter.render.clouds seed=7 foreground=#1a1030 background=#ffd3a0
+layer.arrange.sendToBack
+layer.newFillLayer.gradient from=#ff7a2f to=#1c1147 angle=90 style=linear
+layer.renameLayer name=Sky
+layer.arrange.sendToBack
 ```
 
-Plain colour instead: `["layer.newFillLayer.solidColor", {"color": "#RRGGBB"}]`, then
+Plain colour instead: `layer.newFillLayer.solidColor color=#RRGGBB`, then
 `layer.arrange.sendToBack`.
 
 ## Drop shadow on the subject
 
-```json
-[["layer.select", {"name": "Subject"}],
- ["layer.layerStyle.dropShadow", {"color": "#000000", "opacity": 55, "angle": 120, "distance": 8, "size": 16}]]
+```
+layer.select name=Subject
+layer.layerStyle.dropShadow color=#000000 opacity=55 angle=120 distance=8 size=16
 ```
 
 ## Glow on one object (picked by its colour)
@@ -53,37 +53,37 @@ Plain colour instead: `["layer.newFillLayer.solidColor", {"color": "#RRGGBB"}]`,
 `probe` a point on the object first. `range` keeps the pick near that point (percent of the
 picture's longer side): make it just big enough to cover the object.
 
-```json
-[["layer.select", {"name": "Subject"}],
- ["select.colorRange", {"select": "sampledColors", "points": [[X, Y]], "fuzziness": 45, "localized": true, "range": 25, "sampleAllLayers": false}],
- ["layer.new.layerViaCopy", {}],
- ["layer.renameLayer", {"name": "Glow"}],
- ["layer.layerStyle.outerGlow", {"color": "#ffd75a", "opacity": 85, "blend": "screen", "technique": "softer", "spread": 12, "size": 20}]]
+```
+layer.select name=Subject
+select.colorRange select=sampledColors points=[[X,Y]] fuzziness=45 localized=true range=25 sampleAllLayers=false
+layer.new.layerViaCopy
+layer.renameLayer name=Glow
+layer.layerStyle.outerGlow color=#ffd75a opacity=85 blend=screen technique=softer spread=12 size=20
 ```
 
 If the glow also lights up nearby things of a similar colour, outline the object first and
 keep only its colour inside the outline: put these two steps in place of the colorRange step.
 
-```json
-[["select.lasso", {"points": [[X1, Y1], [X2, Y2], [X3, Y3], [X4, Y4]], "polygonal": true}],
- ["select.colorRange", {"select": "blues", "sampleAllLayers": false, "mode": "intersect"}]]
+```
+select.lasso points=[[X1,Y1],[X2,Y2],[X3,Y3],[X4,Y4]] polygonal=true
+select.colorRange select=blues sampleAllLayers=false mode=intersect
 ```
 
 (`select` can be `reds`, `yellows`, `greens`, `cyans`, `blues`, `magentas`.)
 A glow layer copied from a cut-out subject can carry bits of the old background. If so, add
-`["layer.layerMask.moveTo", {"layer": SUBJECT_ID, "to": "Glow", "copy": true}]` after the
+`layer.layerMask.moveTo layer=SUBJECT_ID to=Glow copy=true` after the
 rename (`layers` in live mode, or `layer.list`, shows the ids).
 
 ## Painterly or comic look
 
 Merges what is visible into a new top layer, filters it, and lets the original show through.
 
-```json
-[["layer.selectTop", {}],
- ["layer.stampVisible", {}],
- ["layer.renameLayer", {"name": "Painterly"}],
- ["filter.gallery.posterEdges", {"edgeThickness": 2, "edgeIntensity": 1, "posterization": 4}],
- ["layer.setProps", {"opacity": 0.55}]]
+```
+layer.selectTop
+layer.stampVisible
+layer.renameLayer name=Painterly
+filter.gallery.posterEdges edgeThickness=2 edgeIntensity=1 posterization=4
+layer.setProps opacity=0.55
 ```
 
 Other looks: `find gallery` lists the Filter Gallery (`filter.gallery.cutout`,
@@ -91,21 +91,21 @@ Other looks: `find gallery` lists the Filter Gallery (`filter.gallery.cutout`,
 
 ## Recolor one area (picked by its colour)
 
-After Painterly (see gotchas). `saturation: -85` turns it grey/steel. To make it another
-colour use `"colorize": true, "hue": 0..360, "saturation": 0..100` instead.
+After Painterly (see gotchas). `saturation=-85` turns it grey/steel. To make it another
+colour use `colorize=true hue=0..360 saturation=0..100` instead.
 
-```json
-[["select.colorRange", {"select": "sampledColors", "points": [[X, Y]], "fuzziness": 40, "sampleAllLayers": true}],
- ["layer.newAdjustmentLayer.hueSaturation", {"saturation": -85, "lightness": -6, "name": "Recolor"}]]
+```
+select.colorRange select=sampledColors points=[[X,Y]] fuzziness=40 sampleAllLayers=true
+layer.newAdjustmentLayer.hueSaturation saturation=-85 lightness=-6 name=Recolor
 ```
 
 ## Colour grade the whole picture
 
 Cooler shadows, warmer highlights. Each value is [cyan-red, magenta-green, yellow-blue], -100..100.
 
-```json
-[["layer.selectTop", {}],
- ["layer.newAdjustmentLayer.colorBalance", {"shadows": [-8, 0, 12], "midtones": [0, 0, 0], "highlights": [10, 0, -10], "name": "Grade"}]]
+```
+layer.selectTop
+layer.newAdjustmentLayer.colorBalance shadows=[-8,0,12] midtones=[0,0,0] highlights=[10,0,-10] name=Grade
 ```
 
 ## Caption (meme text)
@@ -114,26 +114,26 @@ Cooler shadows, warmer highlights. Each value is [cyan-red, magenta-green, yello
 bottom caption: `x` = width / 2, `y` = height - 20. `size` is in points; check the
 `bounds` the result prints ([left, top, right, bottom]) and adjust.
 
-```json
-[["layer.selectTop", {}],
- ["type.create", {"x": X, "y": Y, "text": "YOUR TEXT", "align": "center", "font": "Inter", "size": 40, "color": "#ffffff", "name": "Caption"}],
- ["type.setStyle", {"weight": 900}],
- ["layer.layerStyle.stroke", {"size": 4, "position": "outside", "color": "#000000", "opacity": 100}],
- ["layer.layerStyle.dropShadow", {"color": "#000000", "opacity": 60, "angle": 120, "distance": 4, "size": 8}]]
+```
+layer.selectTop
+type.create x=X y=Y text="YOUR TEXT" align=center font=Inter size=40 color=#ffffff name=Caption
+type.setStyle weight=900
+layer.layerStyle.stroke size=4 position=outside color=#000000 opacity=100
+layer.layerStyle.dropShadow color=#000000 opacity=60 angle=120 distance=4 size=8
 ```
 
-Fonts: `["type.fonts", {}]` in a `run` prints the list. Inter, DejaVu Sans, Liberation Sans
+Fonts: `type.fonts` in a `run` prints the list. Inter, DejaVu Sans, Liberation Sans
 and Noto Sans come with the Flatpak.
 
 ## Resize (always last)
 
 Keep the shape: new height = old height × new width / old width.
 
-```json
-[["image.imageSize", {"width": W, "height": H, "resample": "bicubicSmoother"}]]
+```
+image.imageSize width=W height=H resample=bicubicSmoother
 ```
 
-Smaller pictures: `"resample": "bicubicSharper"`. Doubling is the most that still looks good.
+Smaller pictures: `resample=bicubicSharper`. Doubling is the most that still looks good.
 
 ## Convert a file only
 

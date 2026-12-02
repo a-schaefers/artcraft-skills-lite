@@ -7,7 +7,9 @@ Flatpak `ai.storyteller.photocraft`. Run `pc.py help` for the list.
 """
 from __future__ import annotations
 
+import difflib
 import json
+import re
 import os
 import secrets
 import shutil
@@ -41,22 +43,30 @@ Look at a picture (PNG, JPG, PSD, .pcraft, ...)
 
 Edit without a window (preferred)
   run IN OUT STEPS        open IN, run the steps, save OUT (never overwrites IN)
+  check STEPS             check the steps without running them
   export IN OUT           save a flat copy (.pcraft to .png, .jpg, ...)
 
 Edit in the open app (when the user wants to watch)
   start                   launch PhotoCraft with remote control on
   open FILE               open a picture in it
   do STEPS                run steps on the open picture
-  do ID ['JSON']          run one command on the open picture
+  do ID [key=value ...]   run one command on the open picture
   layers                  the open picture's layers, top first
   shot OUT.png            screenshot of the window
   save OUT                save the open picture (.pcraft keeps layers; .png is flat)
   quit                    close PhotoCraft (unsaved work is lost)
 
-STEPS is a .json file, or the JSON itself in quotes: a list of [command, params]
-pairs, for example:
-  [["image.imageSize", {"width": 800, "height": 600}],
-   ["layer.selectTop", {}]]
+STEPS is a text file (or -, for stdin): one command per line, its params after it as
+key=value, or as one {...}. Blank lines and lines starting with # are skipped:
+  layer.selectTop
+  select.magicWand x=338 y=104 tolerance=18 mode=replace
+  layer.renameLayer name=Subject
+  layer.new.layer name=Clouds mode="Soft Light" opacity=0.7
+  image.imageSize {"width": 800, "height": 600}
+A value is JSON when it reads as JSON (3, 0.7, true, [[1,2]], "two words"), else the
+text itself, so quote a value with spaces. Every command and param is checked before
+anything runs. OUT's extension decides how it is saved: .pcraft keeps the layers;
+.png, .jpg, .webp ... are flat. There is no export or save step.
 """
 
 
@@ -273,28 +283,181 @@ def cmd_seeds(path: str) -> None:
 
 # ---------- headless editing ----------
 
-def read_steps(path: str) -> list:
-    """A steps file, '-' for stdin, or the JSON list itself (starts with '[')."""
+KV = re.compile(r'\s([A-Za-z_]+)=("(?:[^"\\]|\\.)*"|\S+)\s*$')
+SAVE_WORDS = ("export", "save", "render", "output")
+SAVE_HINT = "OUT's extension decides how it is saved (.pcraft keeps layers, .png is flat): leave this step out"
+# commands whose params name some keys and allow more ("…character keys")
+OPEN_PARAMS = re.compile(r'…\s*[a-z]+ keys|,\s*…\s*\}\s*\Z|"\s*,\s*…\s*\}')
+
+
+class Problems:
+    """Everything wrong with a steps file, gathered so one run reports it all. A 9B model
+    trial (2026-12-02) met the first error, then spent its time writing code to repair a JSON
+    list; every problem at once, before anything runs, gives it one rewrite to make."""
+
+    def __init__(self) -> None:
+        self.items: list[tuple[int, str]] = []
+
+    def add(self, n: int, msg: str) -> None:
+        self.items.append((n, msg))
+
+    def report(self, then: str) -> None:
+        if not self.items:
+            return
+        print(f"FAILED: {len(self.items)} problem(s) in the steps:")
+        for n, msg in sorted(self.items, key=lambda x: x[0]):
+            print(f"  line {n}: {msg}")
+        print(f"nothing was {then}; fix these in the steps file and run again. "
+              "Never write code to repair a steps file: rewrite it.")
+        sys.exit(1)
+
+
+# a param name small models reach for, and the one PhotoCraft uses (2026-12-02 trials)
+PARAM_SYNONYMS = {"threshold": "tolerance", "color": "colour", "size": "radius"}
+
+
+def did_you_mean(word: str, choices) -> str:
+    """Up to three near names: ones that extend it first (layer.rename → layer.renameLayer,
+    layer.newFillLayer → layer.newFillLayer.gradient), then close spellings."""
+    choices = list(choices)
+    near = sorted(c for c in choices if c.startswith(word) and c != word)[:3]
+    near += [c for c in difflib.get_close_matches(word, choices, n=3, cutoff=0.6) if c not in near]
+    if (alt := PARAM_SYNONYMS.get(word)) in choices and alt not in near:
+        near.insert(0, alt)
+    near = near[:3]
+    return "; did you mean " + " or ".join(f'"{c}"' for c in near) + "?" if near else ""
+
+
+def value(v: str):
+    """key=value values: JSON when it parses (3.5, true, "a b", [1]), else the text itself."""
     try:
-        if path.lstrip().startswith("["):
-            text = path
-        elif path == "-":
-            text = sys.stdin.read()
+        return json.loads(v)
+    except json.JSONDecodeError:
+        return v
+
+
+def settings(s: str) -> tuple[dict, str]:
+    """Peel key=value settings off the end of a line; return them and what is left."""
+    opts: dict = {}
+    while m := KV.search(s):
+        opts.setdefault(m.group(1), value(m.group(2)))
+        s = s[:m.start()]
+    return opts, s
+
+
+def parse_lines(text: str, chk: Problems) -> list:
+    """One step per line: `ID`, `ID key=value ...` or `ID {json}`; an optional leading `step`,
+    list bullets, blank lines and # comments are ignored. Returns (line, id, params) triples."""
+    steps = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = re.sub(r"^\s*(?:[-*]|\d+[.)])\s+", "", raw).strip()
+        if not line or line.startswith("#"):
+            continue
+        ident, _, rest = line.partition(" ")
+        if ident.lower() == "step":
+            ident, _, rest = rest.strip().partition(" ")
+        rest = rest.strip()
+        if not ident:
+            chk.add(n, "a step needs a command id")
+            continue
+        if rest.startswith("{"):
+            try:
+                params = json.loads(rest)
+            except json.JSONDecodeError as e:
+                chk.add(n, f"the {{...}} is not valid JSON ({e.msg} at column {e.colno}): rewrite it, "
+                           "or write the params as key=value")
+                continue
+            if not isinstance(params, dict):
+                chk.add(n, "params must be one {...} object or key=value pairs")
+                continue
         else:
-            text = Path(path).read_text()
+            params, left = settings(" " + rest)
+            if left.strip():
+                chk.add(n, f'"{left.strip()}" is not key=value: write params as key=value '
+                           '(quote a value with spaces: mode="Soft Light") or as one {...}')
+                continue
+        steps.append((n, ident, params))
+    return steps
+
+
+def read_steps(arg: str, chk: Problems) -> list:
+    """STEPS: a file, '-' for stdin, or the steps themselves (lines, or a JSON list starting '[').
+    A JSON list of [command, params] pairs is still read, for programs."""
+    path = Path(arg).expanduser()
+    if arg == "-":
+        text = sys.stdin.read()
+    elif "\n" not in arg and path.is_file():
+        try:
+            text = path.read_text()
+        except (OSError, UnicodeDecodeError) as e:
+            fail(f"can't read steps: {e}")
+    elif "\n" not in arg and ("/" in arg or path.suffix.lower() in (".txt", ".json", ".steps", ".md")):
+        fail(f"can't read steps: no such file: {path.resolve()}")
+    else:
+        text = arg
+    if not text.lstrip().startswith("["):
+        return parse_lines(text, chk)
+    try:
         steps = json.loads(text)
-    except (OSError, json.JSONDecodeError) as e:
-        fail(f"can't read steps: {e}")
+    except json.JSONDecodeError as e:
+        fail(f"the steps are not valid JSON (line {e.lineno}, column {e.colno}: {e.msg}). Rewrite them "
+             "one per line (see help): that format has no brackets to get wrong. "
+             "Never write code to repair a steps file.")
     if not isinstance(steps, list):
-        fail("steps must be a JSON list of [command, params] pairs")
+        fail("JSON steps must be a list of [command, params] pairs")
     out = []
     for i, s in enumerate(steps, 1):
         if isinstance(s, str):
             s = [s, {}]
-        if not (isinstance(s, list) and 1 <= len(s) <= 2 and isinstance(s[0], str)):
-            fail(f"step {i} is not [command, params]: {json.dumps(s)}")
-        out.append((s[0], s[1] if len(s) == 2 else {}))
+        if not (isinstance(s, list) and 1 <= len(s) <= 2 and isinstance(s[0], str)
+                and isinstance(s[1] if len(s) == 2 else {}, dict)):
+            chk.add(i, f"is not [command, params]: {json.dumps(s)[:80]}")
+            continue
+        out.append((i, s[0], s[1] if len(s) == 2 else {}))
     return out
+
+
+def check_steps(steps: list, chk: Problems) -> None:
+    """Every command id and param name against PhotoCraft's own list, all at once."""
+    cmds = {c["id"]: c for c in commands()}
+    for n, ident, params in steps:
+        if ident.startswith(("ui.", "app.")):
+            continue  # live only: run skips them with a note
+        if ident not in cmds:
+            if any(w in ident.lower() for w in SAVE_WORDS):
+                chk.add(n, f'no step "{ident}": {SAVE_HINT}')
+            else:
+                hint = did_you_mean(ident, cmds) or "; look it up with: photocraft-lite find WORD"
+                chk.add(n, f'no command "{ident}"{hint}')
+            continue
+        schema = cmds[ident].get("params") or ""
+        if OPEN_PARAMS.search(schema):
+            continue
+        allowed = set(re.findall(r'"([A-Za-z_]\w*)"\s*:', schema))
+        if not allowed and schema.strip() not in ("{}", ""):
+            continue  # a schema not written as {"key": ...}: nothing to check against
+        for k in sorted(set(params) - allowed):
+            where = (f'{ident} takes no params' if not allowed else
+                     f'{ident} has no param "{k}"{did_you_mean(k, allowed)}')
+            chk.add(n, f"{where} (see: photocraft-lite params {ident})")
+
+
+def load_steps(arg: str, then: str) -> list:
+    chk = Problems()
+    steps = read_steps(arg, chk)
+    check_steps(steps, chk)  # the lines that did parse: every problem in one report
+    if not steps and not chk.items:
+        fail("there are no steps: write one command per line (see help)")
+    chk.report(then)
+    return steps
+
+
+def cmd_check(arg: str) -> None:
+    steps = load_steps(arg, "run")
+    print(f"ok: {len(steps)} step(s), every command and param known")
+
+
+OUT_SUFFIXES = (".pcraft", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".psd", ".gif", ".bmp")
 
 
 def cmd_run(src: str, dst: str, steps_path: str) -> None:
@@ -303,9 +466,12 @@ def cmd_run(src: str, dst: str, steps_path: str) -> None:
         fail(f"no such file: {src_p}")
     if src_p == dst_p:
         fail("OUT is the same file as IN: pick a new name, the original is never overwritten")
+    if dst_p.suffix.lower() not in OUT_SUFFIXES:
+        fail(f"OUT must end in one of {' '.join(OUT_SUFFIXES)}: its extension decides how it is saved")
+    steps = load_steps(steps_path, "saved")
     args = ["run", str(src_p)]
     skipped = 0
-    for name, params in read_steps(steps_path):
+    for _, name, params in steps:
         if name.startswith(("ui.", "app.")):
             skipped += 1
             continue
@@ -321,8 +487,12 @@ def cmd_run(src: str, dst: str, steps_path: str) -> None:
     if skipped:
         print(f"note: skipped {skipped} ui./app. step(s): they only work in the open app")
     if proc.returncode != 0:
-        print(f"FAILED at step {len(lines) + 1}: fix that step and run again")
+        ran = [s for s in steps if not s[1].startswith(("ui.", "app."))]
+        n = ran[len(lines)][0] if len(lines) < len(ran) else ran[-1][0]
+        print(f"FAILED at line {n}: fix that line and run again (nothing was saved)")
         sys.exit(1)
+    if not dst_p.exists():
+        fail(f"PhotoCraft reported success but {dst_p} was not written")
     print(f"saved {dst_p}")
 
 
@@ -417,17 +587,13 @@ def show(reply: dict, name: str) -> bool:
 
 
 def cmd_do(args: list[str]) -> None:
-    if len(args) == 1 and (args[0].endswith(".json") or args[0] == "-" or args[0].lstrip().startswith("[")):
-        steps = read_steps(args[0])
-    else:
-        try:
-            steps = [(args[0], json.loads(args[1]) if len(args) > 1 else {})]
-        except json.JSONDecodeError as e:
-            fail(f"params are not JSON: {e}")
+    """do STEPS (a file, -, or the steps), or do ID [key=value ... | '{json}']: one command."""
+    steps = load_steps(" ".join(args), "run")
     live = Live()
-    for i, (name, params) in enumerate(steps, 1):
+    for i, (n, name, params) in enumerate(steps, 1):
         if not show(live.step(name, params), name):
-            print(f"FAILED at step {i} of {len(steps)}; steps before it stay applied (undo: pc.py do edit.undo)")
+            print(f"FAILED at line {n} ({i} of {len(steps)}); steps before it stay applied "
+                  "(undo: photocraft-lite do edit.undo)")
             sys.exit(1)
 
 
@@ -491,8 +657,8 @@ def main(argv: list[str]) -> None:
         print(HELP)
         return
     cmd, rest = argv[0], argv[1:]
-    need = {"find": 1, "params": 1, "stats": 1, "seeds": 1, "run": 3, "export": 2, "open": 1, "shot": 1,
-            "save": 1}
+    need = {"find": 1, "params": 1, "stats": 1, "seeds": 1, "run": 3, "check": 1, "export": 2, "open": 1,
+            "shot": 1, "save": 1}
     if cmd in need and len(rest) != need[cmd]:
         fail(f"{cmd} takes {need[cmd]} argument(s); see pc.py help")
     if cmd == "find":
@@ -509,6 +675,8 @@ def main(argv: list[str]) -> None:
         cmd_seeds(rest[0])
     elif cmd == "run":
         cmd_run(*rest)
+    elif cmd == "check":
+        cmd_check(rest[0])
     elif cmd == "export":
         cmd_export(*rest)
     elif cmd == "start":
@@ -522,7 +690,7 @@ def main(argv: list[str]) -> None:
         cmd_open(rest[0])
     elif cmd == "do":
         if not rest:
-            fail("do takes STEPS.json, or a command id and optional JSON params")
+            fail("do takes STEPS, or a command id and its params as key=value")
         cmd_do(rest)
     elif cmd == "layers":
         cmd_layers()

@@ -12,35 +12,49 @@ run `python3 <this skill's folder>/scripts/pc.py` instead: same commands.
 ## Rules
 
 1. Never overwrite the user's picture. Always save to a new file name.
-2. Work without a window (`run`) unless the user wants to watch the app.
-3. Check every result (`stats`, `probe`, or look at it if you can see images).
-4. One command at a time when unsure. If a step fails, read the error, fix only that step.
-5. Do not guess command names or parameters: use `find` and `params`.
+2. Use only `photocraft-lite`. Do not write your own Python, ImageMagick or Pillow code for
+   the picture.
+3. Measure before you edit: `stats`, `probe`, `seeds`.
+4. When `run` or `check` reports problems, fix those lines in the steps file and run again.
+   Never write a program to repair or debug a steps file: rewrite it.
+5. Do not guess command names or params: use `find` and `params`, and copy recipes.
+6. Check every result (`stats`, `probe`, or look at it if you can see images).
 
 ## The tool
 
 ```
 photocraft-lite help                     all commands
 photocraft-lite find WORD                command ids containing WORD
-photocraft-lite params ID                the parameters of one command
+photocraft-lite params ID                the params of one command
 photocraft-lite stats FILE               size, transparency, colours in a 3x3 grid
 photocraft-lite probe FILE X,Y [X,Y...]  colour at points
 photocraft-lite seeds FILE               points inside a flat background (for cutouts)
+photocraft-lite check STEPS              check a steps file without running it
 photocraft-lite run IN OUT STEPS         edit without a window, save OUT
 photocraft-lite export IN OUT            flat copy, e.g. .pcraft to .png
 ```
 
-STEPS is a `.json` file or the JSON in single quotes: a list of `[command, params]` pairs.
-OUT ending `.pcraft` keeps the layers for later changes; `.png`/`.jpg` is flat.
+STEPS is a text file, one command per line, its params as `key=value` after it:
+
+```
+layer.selectTop
+select.magicWand x=338 y=104 tolerance=18 mode=replace
+layer.new.layer name=Clouds mode="Soft Light" opacity=0.7
+```
+
+Quote a value with spaces. Lists are JSON: `points=[[316,200]]`. OUT's extension decides
+how it is saved: `.pcraft` keeps the layers, `.png`/`.jpg` is flat. There is no export step.
 
 ## How to do a job
 
 1. `stats IN` to learn the size and where the colours are. `probe IN X,Y` for exact colours.
-2. Pick recipes from `references/recipes.md`. Copy their steps into one STEPS list.
-   Put the points you measured in step 1 into them.
-3. `run IN OUT.pcraft STEPS`. On `FAILED at step N`: fix step N, run again (nothing was saved).
-4. `export OUT.pcraft OUT.png`, then `stats OUT.png` (or look at it). Compare with step 1.
-5. Tell the user the new file names and what changed. Mention anything that did not work.
+2. Pick recipes from `references/recipes.md`. Copy their lines into one file such as
+   `steps.txt`, with the points you measured in step 1.
+3. `run IN OUT.png steps.txt`. On `FAILED`: fix the lines it names, run again (nothing was
+   saved). Keep layers for later changes with `OUT.pcraft` instead.
+4. Check: `stats OUT.png` (or look at it). Compare with step 1.
+5. Run `ls -l OUT.png` to see the file exists. Tell the user its name and what changed.
+   Mention anything that did not work. Never say it worked without steps 4 and 5.
 
 All coordinates are pixels of the ORIGINAL picture, so resize LAST (recipe "Resize").
 
@@ -49,7 +63,7 @@ All coordinates are pixels of the ORIGINAL picture, so resize LAST (recipe "Resi
 ```
 photocraft-lite start            open the app (once)
 photocraft-lite open FILE        show the picture in it
-photocraft-lite do STEPS         run steps there (same STEPS as run)
+photocraft-lite do STEPS         run steps there (same steps file as run)
 photocraft-lite layers           list layers, top first
 photocraft-lite shot FILE.png    screenshot, to check your work
 photocraft-lite save OUT         save (.pcraft or .png)
