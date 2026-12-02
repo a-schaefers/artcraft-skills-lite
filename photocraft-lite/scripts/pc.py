@@ -457,6 +457,32 @@ def cmd_check(arg: str) -> None:
     print(f"ok: {len(steps)} step(s), every command and param known")
 
 
+def text_off_picture(src: Path, ran: list, lines: list[str]) -> list[str]:
+    """A warning for each text that runs off the picture. `ok` and a 3x3 colour grid can't
+    show a caption cut off at both sides (2026-12-02: filmcraft-lite's trials met it), so read
+    the bounds type.create reports against the picture's size at that step."""
+    try:
+        size = json.loads(cli("info", str(src), "--compact").stdout)
+        w, h = int(size["width"]), int(size["height"])
+    except (ValueError, KeyError, TypeError):
+        return []
+    out = []
+    for (n, ident, params), ln in zip(ran, lines):
+        try:
+            res = json.loads(ln).get("result") or {}
+        except (ValueError, AttributeError):
+            continue
+        if ident in ("image.imageSize", "image.canvasSize", "image.crop") and isinstance(res, dict) \
+                and isinstance(res.get("width"), int) and isinstance(res.get("height"), int):
+            w, h = res["width"], res["height"]
+        b = res.get("bounds") if isinstance(res, dict) and ident.startswith("type.") else None
+        if isinstance(b, list) and len(b) == 4 and (b[0] < 0 or b[1] < 0 or b[2] > w or b[3] > h):
+            fit = int(params.get("size", 12) * min(1, w * 0.9 / max(1, b[2] - b[0])))
+            out.append(f"warning: line {n}: the text runs off the {w}x{h} picture (bounds {b}): "
+                       f"make it smaller (size={max(fit, 1)} fits the width) or move x,y, and run again")
+    return out
+
+
 OUT_SUFFIXES = (".pcraft", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".psd", ".gif", ".bmp")
 
 
@@ -481,13 +507,15 @@ def cmd_run(src: str, dst: str, steps_path: str) -> None:
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
     for ln in lines:
         print("ok  " + ln[:200])
+    ran = [s for s in steps if not s[1].startswith(("ui.", "app."))]
+    for warn in text_off_picture(src_p, ran, lines):
+        print(warn)
     for ln in proc.stderr.splitlines():
         if ln.strip():
             print(ln[:300])
     if skipped:
         print(f"note: skipped {skipped} ui./app. step(s): they only work in the open app")
     if proc.returncode != 0:
-        ran = [s for s in steps if not s[1].startswith(("ui.", "app."))]
         n = ran[len(lines)][0] if len(lines) < len(ran) else ran[-1][0]
         print(f"FAILED at line {n}: fix that line and run again (nothing was saved)")
         sys.exit(1)

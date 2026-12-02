@@ -112,7 +112,8 @@ layer.newAdjustmentLayer.colorBalance shadows=[-8,0,12] midtones=[0,0,0] highlig
 
 `x` is the centre of the text, `y` is its baseline (the bottom of the letters). A good
 bottom caption: `x` = width / 2, `y` = height - 20. `size` is in points; check the
-`bounds` the result prints ([left, top, right, bottom]) and adjust.
+`bounds` the result prints ([left, top, right, bottom]) and adjust. `run` warns when the
+text runs off the picture and names a `size` that fits: use it and run again.
 
 ```
 layer.selectTop

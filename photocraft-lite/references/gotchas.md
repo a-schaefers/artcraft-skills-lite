@@ -34,8 +34,9 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
 9. **Names must be unique.** `layer.select name=...` picks the first match. Give every
    layer you make its own name.
 
-10. **Text size is in points**, not pixels. Read the `bounds` in the result of `type.create`
-    and change `size` if the text is too big or small.
+10. **Text size is in points**, not pixels, and too big a caption still says `ok`: its
+    edges are cut off, which `stats` can't show. `run` prints `warning: line N: the text runs
+    off the picture` with a `size` that fits. Never ignore that warning.
 
 11. **Live mode keeps the steps before an error.** In `do`, the steps before a failed one stay
     applied. Undo with `do edit.undo`, one step at a time. `run` never saves after a failure.

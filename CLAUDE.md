@@ -82,6 +82,9 @@ the user's `~/Videos` files are fine for manual trials only.
   --json`, did-you-mean by prefix then spelling, `PARAM_SYNONYMS`, export/save ids refused;
   schemas that allow extra keys, `OPEN_PARAMS`, skip the param check) and reports them by line
   before anything runs (`run`, `do`, `check`). A runtime failure says `FAILED at line N`.
+  After a run, `text_off_picture()` warns of each `type.*` step whose reported `bounds` leave
+  the picture (its size tracked through `image.imageSize`/`canvasSize`/`crop`), with a `size`
+  that fits: an `ok` and a 3x3 grid can't show a cut-off caption.
 - **Live**: `start` launches the app with `--control-token-file`; state in
   `~/.cache/photocraft-lite/`; newline-delimited JSON-RPC over TCP, `auth` first.
 

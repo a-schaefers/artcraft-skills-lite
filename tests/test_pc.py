@@ -107,6 +107,20 @@ class Headless(unittest.TestCase):
         r, g_ = int(cap[1:3], 16), int(cap[3:5], 16)
         self.assertLess(r - g_, 15, f"cap is still pink: {cap}")
 
+    def test_a_caption_that_runs_off_the_picture_is_named_with_a_size_that_fits(self):
+        # A caption cut off at both sides still reads "ok", and a 3x3 grid can't show it
+        # (filmcraft-lite's trials, 2026-12-02): run warns, with a size that fits the width
+        steps = self.tmp / "steps.txt"
+        steps.write_text('layer.selectTop\ntype.create x=200 y=290 text="A VERY LONG CAPTION THAT RUNS OFF" '
+                         'align=center font=Inter size=40 color=#ffffff name=Caption\n')
+        r = pc("run", FIGURE, self.tmp / "a.png", steps)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("warning: line 2: the text runs off the 400x300 picture", r.stdout)
+        fit = r.stdout.split("make it smaller (size=")[1].split(")")[0]
+        steps.write_text(steps.read_text().replace("size=40", f"size={fit}"))
+        r = pc("run", FIGURE, self.tmp / "b.png", steps)
+        self.assertNotIn("runs off", r.stdout)
+
     def test_run_never_overwrites_the_original(self):
         copy = self.tmp / "figure.png"
         shutil.copy(FIGURE, copy)
