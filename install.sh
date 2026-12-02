@@ -1,60 +1,48 @@
 #!/usr/bin/env bash
-# Install photocraft-lite: the PhotoCraft Flatpak, the `photocraft-lite` command, and the
-# skill for Claude Code and/or OpenCode. Safe to run again: it refreshes what it installed.
+# Install the skills: each app's Flatpak, its `<app>-lite` command, and the skill for
+# Claude Code and/or OpenCode. Safe to run again: it refreshes what it installed.
 #
-# Usage: ./install.sh [--claude] [--opencode] [--skip-app] [--force]
+# Usage: ./install.sh [--claude] [--opencode] [--skip-app] [--force] [SKILL...]
+#   SKILL       photocraft-lite, filmcraft-lite (default: all)
 #   no --claude/--opencode: both
-#   --skip-app  don't touch Flatpak (the app is already installed)
+#   --skip-app  don't touch Flatpak (the apps are already installed)
 #   --force     replace a skill folder of the same name that this script didn't make
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")" && pwd)"
-skill="$repo/photocraft-lite"
-app="ai.storyteller.photocraft"
 remote="artcraft-oci"
 remote_url="https://getartcraft.com/artcraft-oci.flatpakrepo"
+# skill  Flatpak app id  tool script
+all_skills="photocraft-lite:ai.storyteller.photocraft:pc.py
+filmcraft-lite:ai.storyteller.filmcraft:fc.py"
 
-claude=false; opencode=false; skip_app=false; force=false
+claude=false; opencode=false; skip_app=false; force=false; wanted=()
 for arg in "$@"; do
   case "$arg" in
     --claude) claude=true ;;
     --opencode) opencode=true ;;
     --skip-app) skip_app=true ;;
     --force) force=true ;;
-    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
+    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
+    *) grep -q "^$arg:" <<<"$all_skills" || { echo "unknown skill: $arg (see --help)" >&2; exit 2; }
+       wanted+=("$arg") ;;
   esac
 done
 if ! $claude && ! $opencode; then claude=true; opencode=true; fi
+[ ${#wanted[@]} -gt 0 ] || mapfile -t wanted < <(cut -d: -f1 <<<"$all_skills")
 
-# 1. The app, from ArtCraft's own signed Flatpak remote (per user, no sudo).
+# 1. ArtCraft's own signed Flatpak remote (per user, no sudo).
 if ! $skip_app; then
   command -v flatpak >/dev/null || { echo "flatpak is not installed (pacman -S flatpak)" >&2; exit 1; }
   if ! flatpak remotes --user --columns=name | grep -qx "$remote"; then
     flatpak remote-add --user --if-not-exists "$remote" "$remote_url"
     echo "added Flatpak remote $remote"
   fi
-  if flatpak info --user "$app" >/dev/null 2>&1; then
-    echo "PhotoCraft is installed ($(flatpak info --user "$app" | awk '/Version:/{print $2}')); updates: flatpak update"
-  else
-    flatpak install --user --noninteractive -y "$remote" "$app"
-  fi
 fi
 
-# 2. The command, a link into this clone (a git pull updates it).
-mkdir -p "$HOME/.local/bin"
-chmod 755 "$skill/scripts/pc.py"
-ln -sfn "$skill/scripts/pc.py" "$HOME/.local/bin/photocraft-lite"
-echo "command: $HOME/.local/bin/photocraft-lite"
-case ":$PATH:" in
-  *":$HOME/.local/bin:"*) ;;
-  *) echo "note: $HOME/.local/bin is not on your PATH; add it to your shell profile" ;;
-esac
-
-# 3. The skill. Claude Code: a link into this clone. OpenCode: a copy (its scan of linked
-#    skill folders isn't verified), refreshed by running this script again after a pull.
-place() {  # place DEST MODE(link|copy)
-  local dest="$1" mode="$2"
+place() {  # place SKILL_DIR DEST MODE(link|copy)
+  local skill="$1" dest="$2" mode="$3"
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     if [ -L "$dest" ] && [ "$(readlink -f "$dest")" = "$(readlink -f "$skill")" ]; then
       :                                   # our link
@@ -76,6 +64,34 @@ place() {  # place DEST MODE(link|copy)
   fi
   echo "skill: $dest"
 }
-$claude && place "$HOME/.claude/skills/photocraft-lite" link
-$opencode && place "$HOME/.config/opencode/skills/photocraft-lite" copy
-echo "done. Start a new agent session to pick the skill up."
+
+mkdir -p "$HOME/.local/bin"
+for name in "${wanted[@]}"; do
+  IFS=: read -r _ app script < <(grep "^$name:" <<<"$all_skills")
+  skill="$repo/$name"
+
+  # 2. The app.
+  if ! $skip_app; then
+    if flatpak info --user "$app" >/dev/null 2>&1; then
+      echo "$app is installed ($(flatpak info --user "$app" | awk '/Version:/{print $2}')); updates: flatpak update"
+    else
+      flatpak install --user --noninteractive -y "$remote" "$app"
+    fi
+  fi
+
+  # 3. The command, a link into this clone (a git pull updates it).
+  chmod 755 "$skill/scripts/$script"
+  ln -sfn "$skill/scripts/$script" "$HOME/.local/bin/$name"
+  echo "command: $HOME/.local/bin/$name"
+
+  # 4. The skill. Claude Code: a link into this clone. OpenCode: a copy (its scan of linked
+  #    skill folders isn't verified), refreshed by running this script again after a pull.
+  $claude && place "$skill" "$HOME/.claude/skills/$name" link
+  $opencode && place "$skill" "$HOME/.config/opencode/skills/$name" copy
+done
+
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) echo "note: $HOME/.local/bin is not on your PATH; add it to your shell profile" ;;
+esac
+echo "done. Start a new agent session to pick the skills up."

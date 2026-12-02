@@ -1,0 +1,253 @@
+"""Tests for filmcraft-lite's fc.py, against the real FilmCraft Flatpak.
+
+    python3 -m unittest tests.test_fc                    headless tests (no window)
+    FC_LIVE=1 python3 -m unittest tests.test_fc          also the live-app test (opens a window)
+
+Skipped entirely when the Flatpak ai.storyteller.filmcraft isn't installed.
+Fixtures (original, generated): colors.mp4 is 4 s at 320x180, 30 fps, one colour per second
+(red #d02121, green #209f40, blue #2150cf, yellow #dfc020) over a 440 Hz tone; tone.mp3 is
+8 s of 660 Hz; figure.png is the 400x300 drawing on grey #e0e0e0 from the PhotoCraft tests.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FC = ROOT / "filmcraft-lite" / "scripts" / "fc.py"
+FIXTURES = ROOT / "tests" / "fixtures"
+COLORS = FIXTURES / "colors.mp4"
+TONE = FIXTURES / "tone.mp3"
+FIGURE = FIXTURES / "figure.png"
+LIVE_PORT = 7898
+RED, GREEN, BLUE, YELLOW = "#d02121", "#209f40", "#2150cf", "#dfc020"
+
+
+def have_app() -> bool:
+    return shutil.which("flatpak") is not None and subprocess.run(
+        ["flatpak", "info", "ai.storyteller.filmcraft"], capture_output=True).returncode == 0
+
+
+def fc(*args) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(FC), *map(str, args)], capture_output=True, text=True,
+                          timeout=900)
+
+
+def near(a: str, b: str, tol: int = 12) -> bool:
+    return all(abs(int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) <= tol for i in (1, 3, 5))
+
+
+def look(path, *times) -> list[dict]:
+    """Each frame: {"bright": percent, "avg": hex, "grid": [[hex x3] x3]}."""
+    r = fc("look", path, *times)
+    assert r.returncode == 0, r.stdout
+    lines, frames = r.stdout.splitlines(), []
+    for i in range(0, len(lines), 4):
+        head = lines[i].split()
+        frames.append({"bright": int(head[3].rstrip("%,")), "avg": head[6],
+                       "grid": [lines[i + k].split() for k in (1, 2, 3)]})
+    return frames
+
+
+@unittest.skipUnless(have_app(), "FilmCraft Flatpak not installed")
+class Headless(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fc-test-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def make(self, plan: str, name: str = "out.mp4") -> Path:
+        """Write the plan (lines, or a JSON object) to a file and make it."""
+        (self.tmp / "plan.txt").write_text(plan)
+        out = self.tmp / name
+        r = fc("make", self.tmp / "plan.txt", out)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(out.exists())
+        return out
+
+    def test_help_lists_every_command(self):
+        out = fc("help").stdout
+        for word in ("info", "look", "frame", "make", "export", "effects", "find", "params",
+                     "start", "show", "do", "shot", "save", "quit"):
+            self.assertIn(f"  {word}", out)
+
+    def test_info_tells_video_sound_and_picture_apart(self):
+        self.assertIn("video, 4 s, 320x180, 30 fps, sound AAC", fc("info", COLORS).stdout)
+        self.assertIn("sound only, 8 s", fc("info", TONE).stdout)
+        self.assertIn("picture, 400x300", fc("info", FIGURE).stdout)
+
+    def test_look_reads_each_second_and_refuses_times_outside(self):
+        frames = look(COLORS, 0.5, 1.5, 2.5, 3.5)
+        for f, want in zip(frames, (RED, GREEN, BLUE, YELLOW)):
+            self.assertTrue(near(f["avg"], want), f"{f['avg']} != {want}")
+        r = fc("look", COLORS, 9)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("outside the video (0 to 4 s)", r.stdout)
+
+    def test_a_cut_keeps_only_the_part_asked_for(self):
+        out = self.make(f"clip {COLORS} from=1 to=3")
+        self.assertIn("video, 2 s, 320x180", fc("info", out).stdout)
+        green, blue = look(out, 0.5, 1.5)
+        self.assertTrue(near(green["avg"], GREEN), green)
+        self.assertTrue(near(blue["avg"], BLUE), blue)
+
+    def test_a_one_line_plan_and_minutes(self):
+        out = self.tmp / "inline.mp4"
+        r = fc("make", f"clip {COLORS} from=0:01 to=0:02.5", out)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("video, 1.5 s", fc("info", out).stdout)
+
+    def test_clips_play_in_order_and_pictures_take_seconds(self):
+        out = self.make(f"# yellow, then the drawing\n"
+                        f"clip {COLORS} from=3 to=4\n"
+                        f"- clip {FIGURE} seconds=1 fit=fill\n")
+        self.assertIn("video, 2 s", fc("info", out).stdout)
+        yellow, figure = look(out, 0.5, 1.5)
+        self.assertTrue(near(yellow["avg"], YELLOW), yellow)
+        self.assertTrue(near(figure["grid"][0][0], "#e0e0e0"), figure)  # the figure's grey corner
+
+    def test_speed_200_halves_the_length(self):
+        out = self.make(f"clip {COLORS} speed=200")
+        self.assertIn("video, 2 s", fc("info", out).stdout)
+        self.assertTrue(near(look(out, 0.75)[0]["avg"], GREEN))  # 1.5 s of the source
+
+    def test_fade_starts_black_and_dissolve_mixes_neighbours(self):
+        # Red then yellow; at the cut the dissolve mixes red's tail (green) with yellow's head (blue).
+        out = self.make(f"clip {COLORS} from=0 to=1.5\nclip {COLORS} from=3 to=4\ndissolve 0.5\nfade 0.5")
+        self.assertIn("video, 2.5 s", fc("info", out).stdout)
+        start, red, cut, yellow = look(out, 0, 0.8, 1.5, 1.9)
+        self.assertLess(start["bright"], 3)
+        self.assertTrue(near(red["avg"], RED), red)
+        self.assertTrue(near(yellow["avg"], YELLOW), yellow)
+        self.assertFalse(any(near(cut["avg"], c) for c in (RED, GREEN, BLUE, YELLOW)), cut)
+
+    def test_text_lands_at_the_bottom(self):
+        out = self.make(f'clip {COLORS} from=0 to=1\ntext "HI THERE" at=0 for=1 where=bottom size=40')
+        f = look(out, 0.5)[0]
+        self.assertTrue(near(f["grid"][0][1], RED), f)          # top: untouched
+        self.assertFalse(near(f["grid"][2][1], RED), f)         # bottom: the white text
+
+    def test_music_plays_under_a_muted_clip_and_is_cut_to_length(self):
+        out = self.make(f"clip {COLORS} mute=true\nmusic {TONE} from=2 volume=-6")
+        self.assertIn("video, 4 s", fc("info", out).stdout)
+        self.assertIn("sound AAC", fc("info", out).stdout)
+
+    def test_fill_makes_a_vertical_video_without_bars(self):
+        out = self.make(f"size 180x320\nclip {COLORS} to=1 fit=fill")
+        self.assertIn("180x320", fc("info", out).stdout)
+        f = look(out, 0.5)[0]
+        self.assertTrue(near(f["grid"][0][1], RED), f)
+        bars = self.make(f"size 180x320\nclip {COLORS} to=1", "bars.mp4")
+        self.assertLess(look(bars, 0.5)[0]["bright"], 10)
+
+    def test_steps_reach_clips_by_name_as_json_or_key_value(self):
+        out = self.make(f"clip {COLORS} from=0 to=1\n"
+                        'step effects.apply {"clips": ["$clip1"], "effect": "Black & White"}\n'
+                        'step clip.audioGain clips=["$audio1"] mode=set db=-3')
+        avg = look(out, 0.5)[0]["avg"]
+        self.assertTrue(avg[1:3] == avg[3:5] == avg[5:7], avg)
+
+    def test_a_json_plan_works_too(self):
+        out = self.make(json.dumps({"clips": [{"file": str(COLORS), "from": 2, "to": 3}],
+                                    "steps": [["effects.apply", {"clips": ["$clip1"], "effect": "Black & White"}]]}))
+        self.assertIn("video, 1 s", fc("info", out).stdout)
+
+    def test_gif_mp3_project_and_export(self):
+        plan = f"clip {COLORS} from=1 to=3"
+        self.assertIn("320x180", fc("info", self.make(plan, "out.gif")).stdout)
+        self.assertIn("sound only", fc("info", self.make(plan, "out.mp3")).stdout)
+        proj = self.make(plan, "out.fcproj")
+        self.assertIn("Video 1: colors.mp4  0-2 s", fc("info", proj).stdout)
+        r = fc("export", proj, self.tmp / "again.mp4")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("video, 2 s", fc("info", self.tmp / "again.mp4").stdout)
+        r = fc("frame", proj, 0.5, self.tmp / "f.png")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual((self.tmp / "f.png").read_bytes()[:4], b"\x89PNG")
+
+    def test_every_mistake_is_reported_at_once_and_nothing_runs(self):
+        out = self.tmp / "bad.mp4"
+        (self.tmp / "bad.txt").write_text("\n".join([
+            f"clip {COLORS} form=1 to=9",
+            f"clip {FIGURE} from=1",
+            f"clip {TONE}",
+            f"text Hi colour=#ff0000 where=left",
+            "step export path=out.mp4",
+            'step effects.apply {"clips": ["$clip9"], "efect": "Black & White"}',
+            'step clip.audioGain {"clips": ["$audio1"], "db": -3',
+            "transitions 0.5",
+        ]))
+        r = fc("make", self.tmp / "bad.txt", out)
+        self.assertEqual(r.returncode, 1)
+        for msg in ['line 1: unknown setting "form"; did you mean "from"?',
+                    "line 1: to 9 is past the end of colors.mp4 (4 s)",
+                    "line 2: a picture has no from/to",
+                    "line 3: tone.mp3 is sound only: use it as music",
+                    'line 4: unknown setting "colour"; did you mean "color"?',
+                    "line 4: where must be top, middle or bottom",
+                    'line 5: no command "export"; the name you give make',
+                    'line 6: effects.apply has no parameter "efect"; did you mean "effect"?',
+                    "line 6: $clip9 is not a name here",
+                    "line 7: the step's {...} is not valid JSON",
+                    'line 8: "transitions" is not a plan word',
+                    "FAILED: 11 problem(s)", "nothing was saved", "Never write code to repair a plan"]:
+            self.assertIn(msg, r.stdout)
+        self.assertFalse(out.exists())
+        r = fc("make", '{"clips": [{"file": "a.mp4"}', out)  # a JSON plan missing its last bracket
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not valid JSON (line 1, column", r.stdout)
+
+    def test_never_overwrites_an_input_and_refuses_mov(self):
+        copy = self.tmp / "in.mp4"
+        shutil.copy(COLORS, copy)
+        r = fc("make", f"clip {copy}", copy)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("never overwritten", r.stdout)
+        self.assertEqual(copy.read_bytes(), COLORS.read_bytes())
+        r = fc("make", f"clip {COLORS}", self.tmp / "x.mov")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(".mp4 only", r.stdout)
+        self.assertEqual(list(self.tmp.glob("*x.mov*")), [])
+
+    def test_lookups(self):
+        self.assertIn("Cross Dissolve  (video transition", fc("effects", "dissolve").stdout)
+        self.assertIn("timeline.razor", fc("find", "razor").stdout)
+        r = fc("params", "no.such.command")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("fc.py find", r.stdout)
+
+
+@unittest.skipUnless(have_app() and os.environ.get("FC_LIVE") == "1", "set FC_LIVE=1 (opens a window)")
+class Live(unittest.TestCase):
+    """One app, one walk through every live command."""
+
+    def test_start_show_do_shot_save_quit(self):
+        tmp = Path(tempfile.mkdtemp(prefix="fc-live-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        plan = f"clip {COLORS} from=1 to=3\ntext LIVE at=0 for=1"
+        try:
+            r = fc("start", "--port", LIVE_PORT)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            r = fc("show", plan)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            r = fc("show", plan)  # a second build starts over in a new project
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("ok  timeline.razor", fc("do", "timeline.razor", '{"seconds": 1}').stdout)
+            r = fc("do", "no.such.command")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("ERR no.such.command", r.stdout)
+            self.assertEqual(fc("shot", tmp / "shot.png").returncode, 0)
+            self.assertTrue((tmp / "shot.png").exists())
+            self.assertEqual(fc("save", tmp / "live.fcproj").returncode, 0)
+            info = fc("info", tmp / "live.fcproj").stdout
+            self.assertIn("2 s, 320x180", info)
+            self.assertIn("LIVE", info)
+        finally:
+            fc("quit")
+
+
+if __name__ == "__main__":
+    unittest.main()
