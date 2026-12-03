@@ -329,6 +329,12 @@ class Doc:
         a save, a rename or an export past the checks."""
         where, p = s["_where"], s["params"]
         defined = self.macros
+        # run= and delete= take a name: WordCraft ignores any other value (an object, a list, a number such as
+        # run=5) and only lists the macros, so the macro the line means would never run
+        bad = [k for k in ("run", "delete") if p.get(k) is not None and not isinstance(p[k], str)]
+        for k in bad:
+            chk.add(where, f'{MACROS} {k}={json.dumps(p[k], separators=(",", ":"))} takes a macro\'s name as '
+                           f'text: write it as {k}=NAME, or {k}="5" in quotes for a name that is a number')
         d = p.get("define")
         if d is not None:
             steps = d.get("steps") if isinstance(d, dict) else None
@@ -341,15 +347,16 @@ class Doc:
                 self.check_macro_steps(d["name"], steps, where, chk, inputs, base, saving, seen)
                 defined.add(d["name"])
         name = p.get("run")
-        if name is None or (isinstance(d, dict) and name == d.get("name")) or name in defined or name in seen:
+        if (not isinstance(name, str) or (isinstance(d, dict) and name == d.get("name")) or name in defined
+                or name in seen):
             return
-        held = self.x(MACROS) if not isinstance(name, (dict, list)) else {}
-        steps = held.get(str(name)) if isinstance(held, dict) else None
+        held = self.x(MACROS)
+        steps = held.get(name) if isinstance(held, dict) else None
         if not isinstance(steps, list):
             chk.add(where, f'{MACROS} run="{name}": no step line above defines that macro, so its steps can\'t '
                            "be checked; define it first")
             return
-        self.check_macro_steps(str(name), steps, where, chk, inputs, base, saving, seen)
+        self.check_macro_steps(name, steps, where, chk, inputs, base, saving, seen)
 
     def check_macro_steps(self, name: str, steps: list, where: str, chk: Problems, inputs: list,
                           base: Path | None, saving: str, seen: frozenset) -> None:

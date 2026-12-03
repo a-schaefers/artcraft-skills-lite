@@ -63,6 +63,9 @@
 - A `key={json}` value with spaces in it stays text: `step tools.macros define={"name": "m", ...}`
   defined nothing (`no macro m` on the next line). Write the JSON with no spaces, or the whole
   step as one `{...}`: `step tools.macros {"define": {"name": "m", "steps": [...]}}`.
+- `tools.macros run=` (and `delete=`) runs only a name written as text. `run=5`, `run={...}` or
+  `run=[...]` ran nothing and raised no error (WordCraft just listed the macros). The tool refuses
+  them; a name that is a number goes in quotes: `run="5"`.
 - `styles.modify` takes `style=NAME` plus `chr={...}`/`para={...}`; it drops keys it doesn't
   know. Line spacing must be `{"rule":"multiple","value":2}`: a bare number fails with
   ``invalid type: floating point `2.0`, expected adjacently tagged enum LineSpacing``.

@@ -345,6 +345,22 @@ class Headless(unittest.TestCase):
                       "can't be checked; define it first", r.stdout)
         self.assertIn('line 4: tools.macros define needs {"name": NAME, "steps": [{"command": ID, "params": '
                       "{...}}, ...]}", r.stdout)
+        # run= and delete= take a macro's name as text: WordCraft ignores any other JSON value and runs nothing
+        # (it only lists the macros), so each form is a plain problem, never a traceback
+        r = wc("check", 'p Hi\nstep tools.macros run={"a":1}\nstep tools.macros run=["m"]\nstep tools.macros run=5\n'
+                        'step tools.macros run=true\nstep tools.macros {"run": {"name": "m"}}\n'
+                        'step tools.macros delete={"a":1}')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        for line, k, shown in ((2, "run", '{"a":1}'), (3, "run", '["m"]'), (4, "run", "5"), (5, "run", "true"),
+                               (6, "run", '{"name":"m"}'), (7, "delete", '{"a":1}')):
+            self.assertIn(f"line {line}: tools.macros {k}={shown} takes a macro's name as text: write it as "
+                          f'{k}=NAME, or {k}="5" in quotes for a name that is a number', r.stdout)
+        # a name that is a number, written in quotes, is text and runs
+        five = js({"name": "5", "steps": [{"command": "styles.modify", "params": {"style": "Normal",
+                                                                                   "chr": {"bold": True}}}]})
+        r = wc("check", f'p Hi\nstep tools.macros define={five}\nstep tools.macros run="5"')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         # a macro of allowed steps still runs
         ok = js({"name": "b", "steps": [{"command": "styles.modify",
                                                  "params": {"style": "Normal", "chr": {"bold": True}}}]})
