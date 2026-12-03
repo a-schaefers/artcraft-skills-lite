@@ -16,7 +16,7 @@ RANGE is `A1:D20`, `B2`, `A:C` (whole columns, as far as the data goes) or `Shee
 | `at A7` | the next `row` starts at A7 |
 | `cell B7 VALUE` | one cell: text, number or `=formula` |
 | `formula D2:D20 =B2*C2` | the formula in every cell, written for the first cell (references move like a fill; `$C$4` stays) |
-| `expect CELL VALUE` | checked after the job: `expect D10 1850.5`, `expect D2 64.8%`, `expect B4 Scout`, `expect Sales!F2 250`. Numbers compare by value (1850.5 = $1,850.50), text by what the cell shows. A wrong value fails the job and nothing is saved |
+| `expect CELL VALUE` | checked after the job: `expect D10 1850.5`, `expect D2 64.8%`, `expect B4 Scout`, `expect Sales!F2 250`. Numbers compare by exact value (1850.5 = $1,850.50; `5%` is 0.05, so a cell holding 0.054 fails it unless it shows 5%), text by what the cell shows. A wrong value fails the job and nothing is saved |
 
 ## Looks
 
@@ -47,7 +47,7 @@ lightgrey, lightblue, lightgreen, lightred (pink), lightyellow, darkblue, darkgr
 | `numbers RANGE` | numbers stored as text become numbers |
 | `split A2:A50 [by=,] [into=B2]` | text to columns: by `,` `;` `space` `tab` or any one character; one column at a time. The parts go right from `into=` (default: the column itself, whose first part replaces it) |
 | `replace RANGE OLD with=NEW [case=true] [whole=true]` | find and replace in the range |
-| `total RANGE [function=sum\|average\|count\|min\|max] [direction=columns\|rows] [label=Total]` | a total under every number column (header row skipped); label goes in the range's first column (or left of a one-column range) |
+| `total RANGE [function=sum\|average\|count\|min\|max] [direction=columns\|rows] [label=Total]` | a total under every number column (header row skipped), or with `direction=rows` one right of every row; label goes left of the totals, in the range's first column when that is a text column (else left of the range), for rows above them, in its header row (else above the range); it never covers a total or a filled cell (that fails the job). `percentTotal`/`runningTotal` write a block, so they take no label |
 | `table RANGE [style=medium2] [name=Sales] [totals=true]` | an Excel table (banded, filter buttons); styles TableStyleLight1-21, Medium1-28, Dark1-11 |
 
 ## Rules (conditional formatting) and checks
@@ -70,4 +70,4 @@ lightgrey, lightblue, lightgreen, lightred (pink), lightyellow, darkblue, darkgr
 |---|---|
 | `chart RANGE [type=column] [title=] [at=H2] [legend=bottom\|top\|left\|right\|none] [labels=true] [stacked=true\|percent] [markers=true] [smooth=true] [trend=linear] [xtitle=] [ytitle=] [colors=#hex,...\|theme] [width=480] [height=288]` | the range starts at the header row (the headers name the series). Types: column, bar, line, pie, doughnut, area, scatter, bubble, radar, combo, histogram, waterfall, funnel, treemap, sunburst, boxWhisker, stock. First column = labels, the rest = one series per column; skip columns with `,`: `A1:A9,C1:D9`. `Data!A1:B9` puts the chart on sheet Data. Bars get a colour palette (pie slices stay grey: see gotchas) |
 | `pivot SOURCE rows=F[,F] values=F[,F] [columns=F] [filters=F] [func=sum\|count\|average\|max\|min\|...] [at=new\|H3\|Summary!A3] [chart=TYPE] [title=]` | SOURCE: a range with headers, or a table name. `func=sum,average` pairs with `values=Revenue,Units`. `at=new` (default) makes a sheet Pivot (Pivot2...), report at A3. `chart=` charts the report without its grand total |
-| `step ID key=value` / `step ID {json}` | any GridCraft command (`commands WORD`, `params ID`); parameter names are checked. Save/export/open steps are refused: OUT's ending decides |
+| `step ID key=value` / `step ID {json}` | any GridCraft command (`commands WORD`, `params ID`); parameter names are checked. Save/export/open steps, and steps that may write a file (also a `macro.save` or button holding one), are refused: OUT's ending decides; while IN holds a macro or button that writes a file, `macro.run`/`control.press` are refused too. A file a step reads (`data.fromTextCsv path=`, `insert.picture path=`) is never OUT, even with `--replace` |

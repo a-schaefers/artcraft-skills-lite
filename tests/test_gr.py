@@ -10,10 +10,13 @@ from plan lines in each test (no fixture files); results are checked by reading 
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -192,6 +195,144 @@ class Headless(unittest.TestCase):
         r = gr("edit", out, out, "cell A1 3", "--replace")
         self.assertIn("never overwritten", r.stdout)
         self.assertIn("can't save .ods", gr("make", self.tmp / "x.ods", "cell A1 1").stdout)
+
+    def test_expect_compares_exactly(self):
+        # expect once compared values rounded to 2 decimals: 5% passed for 5.4%, 0 and 0.001 for 0.004
+        plan = "cell C1 =0.054\nformat C1 0.0%\ncell C2 =0.004\ncell C3 =0.1+0.2\n"
+        r = gr("make", self.tmp / "x.xlsx", plan + "expect C1 5%\nexpect C2 0\nexpect C2 0.001\nexpect C3 0.3")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAILED: 3 problem(s) after running the plan:", r.stdout)
+        self.assertIn("line 5: expected Sheet1!C1 to be 5%, but it shows 5.4%", r.stdout)
+        self.assertIn("line 6: expected Sheet1!C2 to be 0, but it shows 0.004", r.stdout)
+        self.assertIn("line 7: expected Sheet1!C2 to be 0.001, but it shows 0.004", r.stdout)
+        self.assertNotIn("line 8", r.stdout)  # 0.1+0.2 is 0.3 (float noise is not a difference)
+        r = gr("make", self.tmp / "y.xlsx", plan + "expect C1 5.4%\nexpect C1 0.054\nexpect C2 0.004\nexpect C3 0.3")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("4 expect line(s) ok", r.stdout)
+
+    def test_a_leading_zero_warning_names_its_own_line(self):
+        # rows on lines 1-3 go to GridCraft as one write; the warning once said "line 1" for all of them
+        r = gr("make", self.tmp / "z.xlsx", "row Code, Num\nrow A, 007\nrow B, 0042")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("warning: line 2: B2 007 became the number 7", r.stdout)
+        self.assertIn("warning: line 3: B3 0042 became the number 42", r.stdout)
+
+    def test_row_totals_take_their_label(self):
+        # total ... direction=rows once dropped label= without a word: the header was "Name,Q1,Q2,"
+        out = self.tmp / "t.csv"
+        r = gr("make", out, "row Name, Q1, Q2\nrow Ann, 1, 2\nrow Bob, 3, 4\ntotal A1:C3 direction=rows label=Sum")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(out.read_text().replace("\r", "").splitlines(), ["Name,Q1,Q2,Sum", "Ann,1,2,3", "Bob,3,4,7"])
+        r = gr("check", "row a, 1\ntotal A1:B1 function=runningTotal label=Run")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("line 2: label= goes with function=sum, average, count, min or max", r.stdout)
+
+    def test_raw_steps_that_write_files_are_refused(self):
+        # a macro may write a file: macro.save with a file.exportCsv step (and that permission), then
+        # macro.run, wrote /tmp/.../viamacro.csv in GridCraft 0.20.0, and the plan check let both through
+        dest = self.tmp / "viamacro.csv"
+        macro = json.dumps({"macro": {"name": "M1", "permissions": ["file.exportCsv"], "steps": [
+            {"type": "command", "id": "file.exportCsv", "params": {"path": str(dest)}}]}})
+        r = gr("make", self.tmp / "m.xlsx", f"cell A1 hi\nstep macro.save {macro}\nstep macro.run name=M1 approve=true")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('line 2: leave out "macro.save": it holds the step "file.exportCsv", which a plan can\'t run '
+                      "(OUT's ending decides the file)", r.stdout)
+        self.assertFalse(dest.exists())
+        r = gr("check", "step data.fromTextCsv path=nowhere/new.csv\nstep pageLayout.background path=~/x/y.png")
+        self.assertIn("ok: ", r.stdout)  # reading steps: a missing file is the app's to report
+        # a file a reading step names is an input: never OUT, even with --replace
+        src = self.tmp / "in.csv"
+        src.write_text("Region,Sales\nEast,5\n")
+        r = gr("make", src, f"step data.fromTextCsv path={src}", "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("is one of the input files", r.stdout)
+        self.assertEqual(src.read_text(), "Region,Sales\nEast,5\n")
+        # a normal raw step still runs, reading its file
+        out = self.tmp / "o.xlsx"
+        r = gr("make", out, f"step data.fromTextCsv path={src} sheet=Data\nstep home.bold range=Data!A1:B1")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertRegex(gr("read", out, "--sheet", "Data").stdout, r"East\s+5")
+        # a button's command is a step too, whatever form its control id takes
+        r = gr("check", 'step control.assign {"id": "1", "command": "file.exportCsv", "params": {"path": "/tmp/b.csv"}}')
+        self.assertIn('line 1: leave out "control.assign": it holds the step "file.exportCsv"', r.stdout)
+
+    def test_a_picture_step_reads_its_file(self):
+        # insert.picture reads its picture (no plan word inserts one: a logo on an invoice needs this step);
+        # the writer check once took it for a step that writes path=
+        logo = self.tmp / "logo.png"
+        rows = b"".join(b"\0" + b"\xff\0\0" * 8 for _ in range(8))
+        chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+        logo.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
+                         + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+        out = self.tmp / "p.xlsx"
+        r = gr("make", out, f"cell A1 Invoice\nstep insert.picture path={logo} at=C1")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("xl/media/image1.png", zipfile.ZipFile(out).namelist())
+        r = gr("make", logo, f"cell A1 x\nstep insert.picture path={logo}", "--replace")  # read, so never OUT
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("is one of the input files", r.stdout)
+
+    def test_macros_and_buttons_stored_in_in_that_write_files_are_not_run(self):
+        # a workbook can hold a macro or button that exports a file: running it from a plan wrote
+        # fromfile.csv / frombutton.csv in GridCraft 0.20.0, though only OUT may be written
+        def book(path, *steps):
+            script = "".join(json.dumps({"command": c, "params": p}) + "\n" for c, p in steps)
+            subprocess.run(["flatpak", "run", "--filesystem=/tmp", "--filesystem=home",
+                            "--command=gridcraft-cli", "ai.storyteller.gridcraft", "run", "--script", "/dev/stdin"],
+                           input=script, text=True, capture_output=True, check=True)
+        dest, bdest = self.tmp / "fromfile.csv", self.tmp / "frombutton.csv"
+        safe = ("macro.save", {"macro": {"name": "Safe", "steps": [
+            {"type": "command", "id": "home.bold", "params": {"range": "A1", "on": True}}]}})
+        src = self.tmp / "withmacro.xlsx"
+        book(src, ("cell.set", {"cell": "A1", "input": "hi"}), safe,
+             ("macro.save", {"macro": {"name": "M1", "permissions": ["file.exportCsv"], "steps": [
+                 {"type": "command", "id": "file.exportCsv", "params": {"path": str(dest)}}]}}),
+             ("insert.button", {"at": "C3", "text": "Go", "command": "file.exportCsv",
+                                "params": {"path": str(bdest)}}),
+             ("file.saveAs", {"path": str(src)}))
+        r = gr("edit", src, self.tmp / "o.xlsx", "cell A2 1\nstep macro.run name=M1 approve=true\n"
+                                                 "step control.press id=1 approve=true\nstep macro.run name=Safe")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        why = ('IN holds macro "M1" (file.exportCsv) and button "Button 1" (file.exportCsv), which write files; '
+               "a plan can't run IN's macros or buttons while one does")
+        for n, ident in ((2, "macro.run"), (3, "control.press"), (4, "macro.run")):
+            self.assertIn(f'line {n}: leave out "{ident}": {why}', r.stdout)
+        self.assertFalse(dest.exists() or bdest.exists() or (self.tmp / "o.xlsx").exists())
+        self.assertIn('line 1: leave out "macro.run"', gr("check", "step macro.run name=M1", src).stdout)
+        # a workbook whose macros only edit cells runs them
+        plain = self.tmp / "plain.xlsx"
+        book(plain, ("cell.set", {"cell": "A1", "input": "hi"}), safe, ("file.saveAs", {"path": str(plain)}))
+        r = gr("edit", plain, self.tmp / "o2.xlsx", "step macro.run name=Safe approve=true")
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_a_total_label_never_covers_a_total(self):
+        # label= went in the range's first row (rows) or column (columns) even when that one got a total:
+        # A2:C3 lost Ann's total of 3, B1:C3 lost Q1's total of 4
+        data = "row Name, Q1, Q2\nrow Ann, 1, 2\nrow Bob, 3, 4\n"
+        cases = {"total A2:C3 direction=rows label=Sum": ["Name,Q1,Q2,Sum", "Ann,1,2,3", "Bob,3,4,7"],
+                 "total B2:C3 direction=rows label=Sum": ["Name,Q1,Q2,Sum", "Ann,1,2,3", "Bob,3,4,7"],
+                 "total B1:C3 label=Total": ["Name,Q1,Q2", "Ann,1,2", "Bob,3,4", "Total,4,6"],
+                 "total A1:C3 label=Total": ["Name,Q1,Q2", "Ann,1,2", "Bob,3,4", "Total,4,6"]}
+        for i, (line, want) in enumerate(cases.items()):
+            out = self.tmp / f"t{i}.csv"
+            r = gr("make", out, data + line)
+            self.assertEqual(r.returncode, 0, line + "\n" + r.stdout)
+            self.assertEqual(out.read_text().replace("\r", "").splitlines(), want, line)
+        r = gr("check", "row 1, 2, 3\ntotal A1:C1 direction=rows label=Sum")
+        self.assertIn("line 2: label= has no free cell above the totals: the range starts in row 1 and its first "
+                      "row gets a total; leave out label=", r.stdout)
+        r = gr("check", "row 1\nrow 2\ntotal A1:A2 label=Sum")
+        self.assertIn("line 3: label= has no free cell left of the totals", r.stdout)
+        # data the plan didn't type is checked when it runs: nothing is saved
+        src = self.tmp / "in.csv"
+        src.write_text("Name,Q1,Q2,Note\nAnn,1,2,\nBob,3,4,\n")
+        r = gr("edit", src, self.tmp / "o.csv", "total B1:C3 label=Total")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("line 1: label=Total would cover the total in B4: the range's first column gets a total too; "
+                      "start the range at its label column, or leave out label=", r.stdout)
+        r = gr("edit", src, self.tmp / "o.csv", "total A1:C3 direction=rows label=Sum")
+        self.assertIn("line 1: label=Sum would replace Note in D1; clear D1 first, or leave out label=", r.stdout)
+        self.assertFalse((self.tmp / "o.csv").exists())
 
     def test_lookups(self):
         self.assertIn("XLOOKUP(", gr("functions", "xlookup").stdout)

@@ -50,3 +50,14 @@
     taken for a moment by something else ("Address already in use" in the app log): `start`
     checks the log and asks for `--port N`.
 16. **`file.close force` / killing the app discards unsaved changes**: `save OUT` before `quit`.
+17. **A macro can write files**: `macro.save` with a `file.exportCsv` step and
+    `"permissions": ["file.exportCsv"]`, then `macro.run`, wrote the CSV headless (without the
+    permission: "Step 1 (file.exportCsv) writes a file"). Scripts can't (`automate.runScript`:
+    "it reaches outside the workbook"). So a `step` that holds a refused step is refused too.
+    A macro or button stored in IN does the same (`macro.run`, `macro.debug` and `control.press`
+    wrote the CSV; `macro.check` only dry-runs): while IN holds one, a plan runs none of IN's
+    macros, buttons or scripts.
+18. **`sheet.read` of an empty sheet returns `"range": null`**: a plan whose only data went to
+    a new sheet (`step data.fromTextCsv ... sheet=Data`) once crashed the read-back.
+19. **`insert.picture path=` reads its picture**, though neither its id nor its params say so: the
+    file-writer check once refused it as a step that might change that file.

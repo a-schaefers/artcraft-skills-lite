@@ -14,6 +14,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 import re
 import signal
@@ -26,8 +27,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (App, Failed, Problems, check_steps, did_you_mean, fail, fmt, out_path, parse_step,  # noqa: E402
-                  plan_lines, read_plan_text, report, resolve, value)
+from lite import (App, Failed, Problems, check_steps, did_you_mean, fail, fmt, guard_outputs, out_path,  # noqa: E402
+                  parse_step, plan_lines, read_plan_text, report, resolve, step_files, value)
 
 APP = App("ai.storyteller.gridcraft", "gridcraft-cli")
 STATE = Path(os.environ.get("GRIDCRAFT_LITE_STATE") or Path.home() / ".cache" / "gridcraft-lite")
@@ -82,6 +83,10 @@ COLOR_NAMES = {"red": "#FF0000", "green": "#00B050", "blue": "#0070C0", "yellow"
 TABLE_STYLE = re.compile(r"TableStyle(Light([1-9]|1\d|2[01])|Medium([1-9]|1\d|2[0-8])|Dark([1-9]|1[01]))")
 STEP_REFUSE = ("file.save", "file.saveAs", "file.saveBytes", "file.exportCsv", "file.exportHtml", "file.exportPdf",
                "file.print", "file.open", "file.close", "file.new", "window.close", "app.quit", "link.open")
+STEP_REFUSE_WHY = "OUT's ending decides the file (.xlsx .csv .pdf .png ...)"
+READERS = ("pageLayout.background", "insert.picture")  # read their picture; neither the id nor the doc says so
+NUMBERISH = re.compile(r"[-+]?[$€£]?(\d[\d,]*\.?\d*|\.\d+)([eE][-+]?\d+)?%?")
+STORED_RUNNERS = ("macro.run", "macro.debug", "control.press", "automate.runScript")  # run what the book holds
 
 USAGE = {
     "sheet": "sheet NAME [color=#hex]   (the sheet the next lines work on; added when new)",
@@ -401,6 +406,102 @@ def check_formula(where: str, text: str, chk: Problems) -> None:
                            f'{did_you_mean(up, funcs)}; list them: gridcraft-lite functions WORD')
 
 
+# ---------- raw steps ----------
+
+def inner_steps(params):
+    """(id, params) of every command a step carries inside it: a macro's steps ({type: command, id,
+    params}), a script's commands ({command, params}), at any depth."""
+    if isinstance(params, dict):
+        if "params" in params:  # a control's own id (control.assign {id: "1", command, params}) is no command
+            for ident in (params.get("id"), params.get("command")):
+                if isinstance(ident, str) and re.fullmatch(r"[a-z][A-Za-z]*\.[A-Za-z.]+", ident):
+                    yield ident, params.get("params")
+                    break
+        for v in params.values():
+            yield from inner_steps(v)
+    elif isinstance(params, list):
+        for v in params:
+            yield from inner_steps(v)
+
+
+def step_refusal(ident: str, params, inputs: list) -> str | None:
+    """Why a raw step must be left out (it saves, opens or writes a file, or carries a step that does),
+    or None; the existing files a reading step names are added to inputs, so OUT is never one of them."""
+    if ident in STEP_REFUSE or ident.startswith("file.export"):
+        return STEP_REFUSE_WHY
+    for sub, sub_params in inner_steps(params):
+        if why := step_refusal(sub, sub_params, inputs):
+            why = why.removesuffix("; only OUT is saved, and no other file is changed").split(" (.xlsx")[0]
+            return f'it holds the step "{sub}", which a plan can\'t run ({why})'
+    doc = catalog()["commands"].get(ident)
+    if ident in READERS:
+        doc = "reads a file " + (doc or "")
+    files = step_files(ident, params, doc, inputs)
+    if files.writes:
+        return files.writes + "; only OUT is saved, and no other file is changed"
+    inputs.extend(f for f in files.reads if f not in inputs)
+    return None
+
+
+def check_step(s: dict, chk: Problems, inputs: list, runners: list | None = None) -> bool:
+    """One raw step: refused when it may write a file, else its id and parameter names checked. A step
+    that runs a macro, button or script the workbook holds goes into runners as (where, id, inner id)."""
+    if why := step_refusal(s["id"], s["params"], inputs):
+        chk.add(s["_where"], f'leave out "{s["id"]}": {why}')
+        return False
+    check_steps([s], catalog()["commands"], chk, lookup="gridcraft-lite commands WORD", refuse_writes=False)
+    if runners is not None:
+        for sub in [s["id"]] + [i for i, _ in inner_steps(s["params"])]:
+            if sub in STORED_RUNNERS:
+                runners.append((s["_where"], s["id"], sub))
+    return True
+
+
+def stored_writers(run, sheets: list[str], active: str | None = None) -> list[str]:
+    """The macros and buttons a workbook holds that write files ('macro "M1" (file.exportCsv)'). run(steps)
+    runs steps on it and returns their results; active (live) is the sheet to show again afterwards."""
+    w = "reading the workbook's macros"
+    steps = [{"_where": w, "id": "macro.list", "params": {}}]
+    for sh in sheets:  # control.list lists the active sheet's controls
+        steps += [{"_where": w, "id": "sheet.activate", "params": {"sheet": sh}},
+                  {"_where": w, "id": "control.list", "params": {}}]
+    if active and sheets:
+        steps.append({"_where": w, "id": "sheet.activate", "params": {"sheet": active}})
+    res = run(steps)
+    names = [m["name"] for r in res if r.get("command") == "macro.list" for m in r.get("result") or []
+             if isinstance(m, dict) and isinstance(m.get("name"), str)]
+    bad = []
+    got = run([{"_where": w, "id": "macro.get", "params": {"name": n}} for n in names]) if names else []
+    for r in got:
+        m = r.get("result") or {}
+        if r.get("command") == "macro.get" and isinstance(m, dict):
+            sub = next((i for i, p in inner_steps(m.get("steps")) if step_refusal(i, p, [])), None)
+            if sub:
+                bad.append(f'macro "{m.get("name")}" ({sub})')
+    for r in res:
+        for c in (r.get("result") or []) if r.get("command") == "control.list" else ():
+            a = c.get("action") if isinstance(c, dict) else None
+            if isinstance(a, dict) and isinstance(a.get("id"), str) and \
+                    step_refusal(a["id"], a.get("params") or {}, []):
+                bad.append(f'button "{c.get("name")}" ({a["id"]})')
+    return bad
+
+
+def refuse_runners(runners: list, bad: list[str], book: str, then: str = "saved") -> None:
+    """Every step that runs a macro, button or script is refused while the workbook holds one that
+    writes files: macros run each other and can be renamed, so no single one is safe to run."""
+    if not (runners and bad):
+        return
+    chk = Problems()
+    which = (", ".join(bad[:-1]) + " and " + bad[-1]) if len(bad) > 1 else bad[0]
+    why = (f'{book} holds {which}, which {"write files" if len(bad) > 1 else "writes a file"}; '
+           f"a plan can't run {book}'s macros or buttons while one does")
+    for where, ident, sub in runners:
+        chk.add(where, f'leave out "{ident}": ' + (why if ident == sub else f'it holds the step "{sub}" ({why})')
+                + "; only OUT is saved, and no other file is changed")
+    report(chk, then=then)
+
+
 # ---------- the plan ----------
 
 class Book:
@@ -424,8 +525,10 @@ class Book:
 
 
 class Plan:
-    def __init__(self, book: Book, chk: Problems) -> None:
+    def __init__(self, book: Book, chk: Problems, inputs: list | None = None) -> None:
         self.book, self.chk = book, chk
+        self.inputs: list = list(inputs or [])  # the files the job reads (IN, files reading steps name)
+        self.runners: list[tuple[str, str, str]] = []  # steps that run the book's macros, buttons, scripts
         self.steps: list[dict] = []
         self.expects: list[tuple[str, str, str, str]] = []  # (where, sheet, cell, wanted)
         self.touched: list[str] = []
@@ -525,10 +628,8 @@ class Plan:
         if not s:
             return
         ident = s["id"]
-        if ident in STEP_REFUSE or ident.startswith("file.export"):
-            self.chk.add(where, f'leave out "{ident}": OUT\'s ending decides the file (.xlsx .csv .pdf .png ...)')
+        if not check_step(s, self.chk, self.inputs, self.runners):
             return
-        check_steps([s], catalog()["commands"], self.chk, lookup="gridcraft-lite commands WORD")
         for v in s["params"].values() if isinstance(s["params"], dict) else ():
             if isinstance(v, str) and v.startswith("="):
                 check_formula(where, v, self.chk)
@@ -1088,17 +1189,48 @@ class Plan:
             self.chk.add(where, f'function must be one of: {", ".join(TOTAL_FUNCS)}{did_you_mean(f, TOTAL_FUNCS)}')
         if d not in ("columns", "rows"):
             self.chk.add(where, "direction must be columns (a total under each column) or rows (one right of each row)")
-        if bx and f in TOTAL_FUNCS and d in ("columns", "rows"):
-            self.emit(where, "analysis.addTotal", range=box_text(bx), function=f, direction=d)
-            if d == "columns":
-                self.book.grow(self.book.current, bx[2], bx[3] + 1)
-                if "label" in opts:  # left of the totals: in the range's first column, or left of the range
-                    lc = bx[0] - 1 if bx[0] > 1 and bx[0] == bx[2] else bx[0]
-                    self.emit(where, "cell.set", cell=f"{col_name(lc)}{bx[3] + 1}", input=str(opts["label"]))
-                    self.emit(where, "home.bold", range=f"{col_name(lc)}{bx[3] + 1}:{col_name(bx[2])}{bx[3] + 1}",
-                              on=True)
-            else:
-                self.book.grow(self.book.current, bx[2] + 1, bx[3])
+        if "label" in opts and f in ("percentTotal", "runningTotal"):  # they write a block, not one line
+            self.chk.add(where, "label= goes with function=sum, average, count, min or max (a percentTotal or "
+                                "runningTotal is a block of the range's shape, with no line to label)")
+            return
+        if not (bx and f in TOTAL_FUNCS and d in ("columns", "rows")):
+            return
+        label = str(opts["label"]) if "label" in opts else None
+        # The label goes left of the totals (columns) or above them (rows): in the range's first column or
+        # row when that is a label column or header row, which gets no total, else just outside the range.
+        # What the plan typed tells which it is; for other data finish() checks the cell the label took.
+        cols = d == "columns"
+        first = [(bx[0], r) for r in range(bx[1], bx[3] + 1)] if cols else \
+            [(c, bx[1]) for c in range(bx[0], bx[2] + 1)]
+        outside = (bx[0] == bx[2] if cols else bx[1] == bx[3]) or self.has_numbers(first)
+        if label is not None and outside and (bx[0] if cols else bx[1]) == 1:
+            self.chk.add(where, "label= has no free cell left of the totals: the range starts in column A and its "
+                                "first column gets a total; leave out label=, or start the range at a text column"
+                         if cols else
+                         "label= has no free cell above the totals: the range starts in row 1 and its first row "
+                         "gets a total; leave out label=, or start the range at a header row")
+            return
+        self.emit(where, "analysis.addTotal", range=box_text(bx), function=f, direction=d)
+        tot = self.steps[-1]
+        if cols:
+            self.book.grow(self.book.current, bx[2], bx[3] + 1)
+            at, span = (bx[0] - outside, bx[3] + 1), (bx[2], bx[3] + 1)
+        else:
+            self.book.grow(self.book.current, bx[2] + 1, bx[3])
+            at, span = (bx[2] + 1, bx[1] - outside), (bx[2] + 1, bx[3])
+        if label is not None:
+            cell = f"{col_name(at[0])}{at[1]}"
+            tot["_label"] = (cell, label, d)
+            self.emit(where, "cell.get", cell=cell)  # what is there before the label goes in
+            self.steps[-1]["_label_of"] = tot
+            self.emit(where, "cell.set", cell=cell, input=label)
+            self.emit(where, "home.bold", range=f"{cell}:{col_name(span[0])}{span[1]}", on=True)
+
+    def has_numbers(self, cells) -> bool:
+        """Whether a row line typed a number or formula in any of these (col, row) cells of this sheet."""
+        sh = self.book.current
+        return any(isinstance(v, str) and (NUMBERISH.fullmatch(v.strip()) or v.startswith("="))
+                   for v in (self.vals.get((sh, c, r)) for c, r in cells))
 
     def w_chart(self, where, rest, opts):
         """A chart goes on the sheet of its data: a range of another sheet (Data!A1:B9) puts it there."""
@@ -1512,9 +1644,9 @@ def book_info(path: Path) -> dict:
         fail(f"GridCraft can't open {path.name}: {e}")
 
 
-def compile_plan(text: str, book: Book) -> Plan:
+def compile_plan(text: str, book: Book, inputs: list | None = None) -> Plan:
     chk = Problems()
-    plan = Plan(book, chk)
+    plan = Plan(book, chk, inputs)
     plan.compile(text)
     report(chk)
     return plan
@@ -1652,11 +1784,39 @@ def finish(plan: Plan, results: list[dict], dst: Path | None, part: Path | None,
     rows = [s for s in plan.steps if s["id"] == "range.setValues"]
     got = [r for r in results if r.get("command") == "range.setValues"]
     for s, r in zip(rows, got):
+        lines = s.get("_lines") or [s["_where"]]  # row lines written together: one plan line per row
+        top = (cell_box(str(s["params"].get("range", "")).split("!")[-1].replace("$", "").upper()) or (0, 0))[1]
         for cv in (r.get("result") or {}).get("converted", []):
             if re.fullmatch(r"0\d+", str(cv.get("input", ""))):
-                warnings.append(f"{s['_where']}: {cv['cell']} {cv['input']} became the number {cv['stored']}; "
+                at = cell_box(str(cv.get("cell", "")).split("!")[-1].replace("$", "").upper())
+                i = at[1] - top if at and top else -1
+                where = lines[i] if 0 <= i < len(lines) else s["_where"]
+                warnings.append(f"{where}: {cv['cell']} {cv['input']} became the number {cv['stored']}; "
                                 f"write '{cv['input']} to keep it as text")
     pivots = [r["result"] for r in results if r.get("command") == "insert.pivotTable"]
+    head = results[:len(results) - n_tail]
+    # a total's label: never over a total, nor over something already there
+    totals = zip([s for s in plan.steps if s["id"] == "analysis.addTotal"],
+                 [r.get("result") or {} for r in head if r.get("command") == "analysis.addTotal"])
+    got_cells = zip([s for s in plan.steps if s["id"] == "cell.get"],
+                    [r for r in head if r.get("command") == "cell.get"])
+    before = {id(s["_label_of"]): r.get("result") or {} for s, r in got_cells if "_label_of" in s}
+    for s, res in totals:
+        if "_label" not in s:
+            continue
+        cell, label, d = s["_label"]
+        out = cell_box(str(res.get("output") or "").split("!")[-1].replace("$", "").upper())
+        at = cell_box(cell)
+        was = before.get(id(s), {})
+        if out and at and out[0] <= at[0] <= out[2] and out[1] <= at[1] <= out[3]:
+            problems.append(f"{s['_where']}: label={label} would cover the total in {cell}: the range's first "
+                            + ("column gets a total too; start the range at its label column"
+                               if d == "columns" else "row gets a total too; start the range at its header row")
+                            + ", or leave out label=")
+        elif was.get("value") not in (None, "") or was.get("formula"):
+            shown = was.get("text") if was.get("text") not in (None, "") else json.dumps(was.get("value"))
+            problems.append(f"{s['_where']}: label={label} would replace {shown} in {cell}; clear {cell} first, "
+                            "or leave out label=")
     tail = results[-n_tail:] if n_tail else []
     save_res = tail[len(tail) - n_save:] if n_save else []
     reads = tail[:len(tail) - n_save]
@@ -1669,7 +1829,7 @@ def finish(plan: Plan, results: list[dict], dst: Path | None, part: Path | None,
     for i in range(0, len(pairs) - 1, 2):
         v, f = pairs[i]["result"], pairs[i + 1]["result"]
         sh = v.get("sheet")
-        bx = cell_box(v.get("range", "A1")) or (1, 1, 1, 1)
+        bx = cell_box(v.get("range") or "A1") or (1, 1, 1, 1)  # an empty sheet reads as range null
         vals_by_sheet[sh] = (bx, v.get("values") or [])
         for y, (vrow, frow) in enumerate(zip(v.get("values") or [], f.get("values") or [])):
             for x, (cv, fv) in enumerate(zip(vrow, frow)):
@@ -1755,8 +1915,8 @@ def expect_ok(want: str, res: dict) -> bool:
         w = float(want.replace(",", "").replace("$", "").replace("€", "").replace("£", "").rstrip("%"))
         if want.rstrip().endswith("%"):
             w /= 100
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
-            return abs(float(val) - w) <= max(1e-6, abs(w) * 1e-9) or round(float(val), 2) == round(w, 2)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):  # exactly, but for float noise
+            return math.isclose(float(val), w, rel_tol=1e-9, abs_tol=1e-12)
     except ValueError:
         pass
     if isinstance(val, bool):
@@ -1772,7 +1932,11 @@ def job(infile: Path | None, out: str | None, plan_text: str, sheet: str | None,
         book = Book(info.get("sheets", []), info.get("activeSheet", 0))
     else:
         book = Book([{"name": "Sheet1"}], fresh=True)
-    plan = compile_plan(plan_text, book)
+    plan = compile_plan(plan_text, book, inputs)
+    if infile and plan.runners:
+        refuse_runners(plan.runners, stored_writers(lambda st: headless(st, infile), book.sheets), "IN")
+    if dst:
+        guard_outputs([dst], plan.inputs)  # never a file a step reads, even with --replace
     if sheet and sheet not in book.sheets:
         fail(f'--sheet {sheet}: no such sheet{did_you_mean(sheet, book.sheets)}; sheets: {", ".join(book.sheets)}')
     if dst and dst.suffix.lower() in (".png", ".svg") and not (sheet or plan.chart_sheet):
@@ -1824,7 +1988,9 @@ def cmd_check(plan: str, infile: str | None) -> None:
         book = Book(info.get("sheets", []), info.get("activeSheet", 0))
     else:
         book = Book([{"name": "Sheet1"}], fresh=True)
-    pl = compile_plan(plan_text_of(plan), book)
+    pl = compile_plan(plan_text_of(plan), book, [p] if infile else [])
+    if infile and pl.runners:
+        refuse_runners(pl.runners, stored_writers(lambda st: headless(st, p), book.sheets), "IN")
     print(f"ok: {len(pl.steps)} step(s), nothing wrong found" +
           (f"; {len(pl.expects)} expect line(s) are checked when it runs" if pl.expects else ""))
 
@@ -2094,6 +2260,8 @@ def cmd_show(plan_arg: str) -> None:
     text = plan_text_of(plan_arg)
     lv = Live()
     plan = compile_plan(text, live_book(lv))
+    if plan.runners:
+        refuse_runners(plan.runners, stored_writers(lv.run, plan.book.sheets, plan.book.active), "the open workbook")
     rb = readback(plan)
     results = lv.run(plan.steps + rb)
     finish(plan, results, None, None, None, None, None, len(rb), 0)
@@ -2102,10 +2270,14 @@ def cmd_show(plan_arg: str) -> None:
 def cmd_do(ident: str, rest: list[str]) -> None:
     chk = Problems()
     s = parse_step("do", " ".join([ident, *rest]), chk)
+    runners: list = []
     if s:
-        check_steps([s], catalog()["commands"], chk, lookup="gridcraft-lite commands WORD")
+        check_step(s, chk, [], runners)
     report(chk, then="run")
     lv = Live()
+    if runners:
+        book = live_book(lv)
+        refuse_runners(runners, stored_writers(lv.run, book.sheets, book.active), "the open workbook", "run")
     try:
         print(json.dumps(lv.call("engine.execute", {"command": s["id"], "params": s["params"]}))[:3000])
     except Failed as e:
