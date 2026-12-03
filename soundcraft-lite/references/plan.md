@@ -1,0 +1,61 @@
+# soundcraft-lite plan words
+
+A plan is lines; `#` starts a comment. Settings are `key=value` at the end of a line (a
+value with spaces in quotes). Times are seconds or `m:ss`. `soundcraft-lite check PLAN`
+reports every mistake without running. Order: synths, then clips/tones/notes/drums as
+written, then music (so `fill` knows the end), ducking, effects, track lines, steps.
+
+## Sound files
+
+| Line | Does |
+|---|---|
+| `clip FILE` | placed after the last thing on its track (default track `clips`) |
+| ` from=S to=S` | the part of the file to use (checked against its length) |
+| ` at=S` | a fixed time instead of "after the last" |
+| ` track=NAME` | another track (e.g. `voice`); each name is one track |
+| ` volume=dB` | the clip's gain (-60..24) |
+| ` fade-in=S fade-out=S` | fades (also `fadein=`/`fadeout=`) |
+| ` loop=N` | the clip N times in a row |
+| ` pitch=N` | semitones up/down (-24..24), same length |
+| ` reverse=true` | backwards |
+| `silence S` | a gap on the `clips` track |
+| `music FILE` | its own track `music`, from 0 (`at=` moves it); same settings as clip, but `volume=` is the track's fader |
+| ` duck=-N` | N dB quieter wherever any other track plays (0.15 s margins) |
+| ` under=TRACK` | duck only under that track |
+| ` fill=true` | loop it to the end of the longest other track |
+
+## Made sounds
+
+| Line | Does |
+|---|---|
+| `tone HZ seconds=S [wave=sine\|square\|saw\|triangle] [level=-12] [at=S] [track=sfx] [fade-in= fade-out=]` | a pure tone (level in dBFS peak) |
+| `noise seconds=S [color=white\|pink] [level=-18] ...` | noise (wind, hiss, explosions with EQ + reverb) |
+
+Tones and noises go one after another on track `sfx` unless `at=` is given.
+
+## Music
+
+| Line | Does |
+|---|---|
+| `tempo BPM` | once (default 120) |
+| `synth NAME [instrument=synth\|drums\|sampler] [volume=dB] [SETTING=VALUE...]` | an instrument track; settings from `soundcraft-lite instruments` (synth: osc1_wave=saw\|square\|sine\|triangle, cutoff, resonance, amp_attack, amp_release, glide...; drums: kick_tune, snare_snappy, hat_decay...) |
+| `synth NAME instrument=sampler file=SOUND.wav` | plays a sound on the keyboard (C4 = as recorded) |
+| `notes NAME TOKENS [length=1/8] [velocity=100] [repeat=N] [at=S]` | notes after the last ones on that synth |
+| tokens | `C4` (middle C), `F#3`, `Bb2`, `60` (MIDI number), `-` rest, `C4+E4+G4` chord, `C4:1/4` own length; lengths 1, 1/2, 1/4, 1/8, 1/16, dotted `1/4.` |
+| `drums NAME kick=PATTERN snare=... hat=... [step=1/16] [repeat=N] [at=S]` | one character per step: `x` hit, `X` loud, `o` soft, `.` or `-` rest, `\|` ignored |
+| drum names | kick, rim, snare, clap, hat, pedalhat, openhat, lowtom, tom, hightom, crash, ride |
+
+## Mixing and saving
+
+| Line | Does |
+|---|---|
+| `effect NAME on=TRACK\|all\|master [SETTING=VALUE...]` | a plug-in after the ones already on that track (10 at most); settings and ranges: `soundcraft-lite effects NAME`; choices by name (`type="High Pass"`) |
+| effects | eq_1band, eq_7band, compressor, expander_gate, de_esser, maximizer, channel_strip, room_reverb, plate_reverb, mod_delay, chorus, flanger, phaser, auto_pan, ring_mod, freq_shifter, saturator, lofi, pitch_shifter, gain, trim, invert, dc_offset_removal, time_shift, dither |
+| `track NAME [volume=dB] [pan=-1..1] [mute=true]` | the track's fader, balance, mute |
+| `loudness LUFS` | the saved file's loudness (-14 streaming, -16 podcasts, -23 broadcast): a Gain on the master, or, when peaks would pass -1 dB, a maximizer (peaks held at -1.5 dB) |
+| `normalize` | the loudest peak to -0.1 dB |
+| `bits 16\|24\|32f`, `rate 44100\|48000\|88200\|96000` | file format (default 16-bit, 48000 Hz) |
+| `step ID key=value` / `step ID {json}` | any SoundCraft command (`commands WORD`, `params ID`); positions as `{"seconds":S}` |
+
+Not allowed in a plan: bounce/save steps (OUT's ending decides). Track names `main` and
+`master` belong to SoundCraft.
