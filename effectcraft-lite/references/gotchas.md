@@ -67,6 +67,7 @@
    description, a file `path=`, any `folder=`/`outputDir=` name), run scripts (start-up
    scripts, script panels and their windows too) or effect helpers, or change
    EffectCraft's own folders: installs, downloads, `templates.delete`, `storage.clear`,
-   a disk-cache `edit.purge`, and settings (`prefs.set`, presets, shortcuts, workspaces;
+   a disk-cache `edit.purge` (the app reads what= missing, `null`, a number or a list as
+   all; `what=memory` is fine), and settings (`prefs.set`, presets, shortcuts, workspaces;
    headless keeps those for the run, the open app writes them to its settings files).
    `effectcraft-lite save OUT` is the live way to save.

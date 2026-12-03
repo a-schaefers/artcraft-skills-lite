@@ -392,6 +392,33 @@ class Headless(unittest.TestCase):
                env={"EFFECTCRAFT_LITE_STATE": str(self.tmp / "state")})
         self.assertIn(f'leave out "prefs.set": {prefs}', r.stdout)
 
+    def test_a_purge_of_the_disk_cache_is_refused_in_every_form(self):
+        # headless (disk cache seeded with 9 frames): what= missing, null, a number, true/false, a list or an
+        # object all purged "all" and deleted the files; so did "all", "memoryAndDisk" and "disk". Any other
+        # string ("memory", "3d", "Disk", "", "null") is used as given and left the disk cache alone
+        tail = "deletes EffectCraft's disk cache files (what=memory only empties memory); only OUT is saved, " \
+               "and no other file is changed"
+        refused = [("edit.purge what=null", "what=null is read as what=all: it also"),
+                   ('edit.purge {"what": null}', "what=null is read as what=all: it also"),
+                   ("edit.purge what=3", "what=3 is read as what=all: it also"),
+                   ("edit.purge what=false", "what=false is read as what=all: it also"),
+                   ('edit.purge what=["memory"]', 'what=["memory"] is read as what=all: it also'),
+                   ('edit.purge {"what": {"a": 1}}', 'what={"a": 1} is read as what=all: it also'),
+                   ("edit.purge what=all", "what=all"), ("edit.purge what=memoryAndDisk", "what=memoryAndDisk")]
+        passed = ["edit.purge what=memory", "edit.purge what=3d", "edit.purge what=Disk", 'edit.purge what="null"']
+        plan = "comp 320x180 seconds=1\n" + "".join(f"step {s}\n" for s, _ in refused) + \
+            "".join(f"step {s}\n" for s in passed)
+        r = ec("check", plan, self.tmp / "o.png", cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        for n, (s, why) in enumerate(refused, 2):
+            self.assertIn(f'line {n}: leave out "edit.purge": {why} {tail}', r.stdout)
+        for n in range(len(refused) + 2, len(refused) + 2 + len(passed)):
+            self.assertNotIn(f"line {n}:", r.stdout)
+        r = ec("do", "edit.purge", "what=null", env={"EFFECTCRAFT_LITE_STATE": str(self.tmp / "state")})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('leave out "edit.purge": what=null is read as what=all', r.stdout)  # before any app is asked
+        self.assertNotIn("not started", r.stdout)
+
     def test_lookups_and_seeing(self):
         self.assertIn("bar_color=", ec("templates").stdout)
         self.assertIn("blurriness", ec("effects", "Gaussian Blur").stdout)
