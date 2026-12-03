@@ -38,6 +38,12 @@ Only traps met while testing with FigCraft 0.19.0, with the exact text you will 
   holds for a raw `step`'s `path=`/`variables=` file, which FigCraft opens from the folder you run
   the tool in (not the plan's folder), and for the `NAME.variables.json` (else `variables.json`)
   FigCraft reads beside a REST `.json` DOC.
+- **Some raw steps write files of their own.** `step data.fill {... "dir": "shots"}` exported a
+  PNG per copy into `shots/`, and `step component.playground id=$C path=prev` wrote `prev`, both
+  past the save/export refusals (they could replace your files). The tool now refuses them:
+  `leave out dir= of "data.fill": FigCraft would write files there (...)`. Drop that setting:
+  `data.fill` without `dir=` still makes the copies; save a `.figcraft`, then
+  `figcraft-lite export OUT.figcraft shots/` gives a picture of each (`one.png`, `two.png`).
 - **Screen names become file names in a folder OUT.** `Home Page` and `Home-Page` both make
   `Home-Page.png`; the second is saved as `Home-Page-2.png` with a warning (it used to replace the
   first). Give screens distinct names when the files matter.

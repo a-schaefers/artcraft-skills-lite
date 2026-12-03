@@ -44,6 +44,11 @@ TOKENS = {".css": "css", ".json": "json", ".dart": "dart"}
 REFUSE = ("file.save", "file.saveAs", "file.export", "file.exportLayers", "file.exportSvg", "file.exportFramesPdf",
           "file.exportAssets", "file.open", "file.close", "file.new", "file.markSaved", "app.quit", "collab")
 REFUSE_MSG = "OUT's ending decides what is saved (make PLAN OUT...), and the tool opens files itself (--on DOC)"
+# The open app (do): its saves are `save OUT`'s job.
+LIVE_SAVES = ("file.save", "file.saveAs", "file.export", "file.exportLayers", "file.exportSvg", "file.exportFramesPdf",
+              "file.exportAssets")
+# Saves kept inside the document (written with it to OUT), though their names say save.
+IN_APP = ("file.saveVersion",)
 
 # ---------- names a plan can use ----------
 
@@ -563,6 +568,7 @@ class Plan:
         self.holder = None
         self.id_where: dict = {}
         self.dark = False
+        self.reads: list[Path] = []  # existing files the raw steps read (guarded as inputs)
 
     # ----- values -----
 
@@ -1938,8 +1944,7 @@ class Plan:
         s = parse_step(it.where, it.line.partition(" ")[2], self.chk)
         if not s:
             return
-        check_steps([s], self.cat["commands"], self.chk, refuse=REFUSE, refuse_msg=REFUSE_MSG,
-                    lookup="figcraft-lite commands WORD")
+        check_step(s, self.cat["commands"], self.chk, REFUSE, REFUSE_MSG, self.reads)
         if s["id"] == "node.set" and isinstance(s["params"].get("props"), dict):
             for k in s["params"]["props"]:
                 if k not in self.props:
@@ -2003,6 +2008,37 @@ class Plan:
             self.add("links", "proto.flow.add", {"start": self.ref(first), "name": "Flow 1"})
 
 
+# ---------- raw steps ----------
+
+def writing_params(doc) -> dict[str, str]:
+    """Params a command's doc says it writes files with: `dir? (export each copy there as ...)`,
+    `path? (write the preview there as a PNG)`, `dir? (folder to write into; ...)` -> {name: that note}."""
+    got = {}
+    for m in re.finditer(r"(\w+)\??\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)", doc if isinstance(doc, str) else ""):
+        note = m.group(2)
+        if re.search(r"(?i)\b(write|export)\b[^|;]*\bthere\b|\bfolder to write into\b", note):
+            got[m.group(1)] = re.split(r"[;,] (?:e\.g\.|other|else|without)", note)[0].strip()
+    return got
+
+
+def check_step(s: dict, commands: dict, chk: Problems, refuse, refuse_msg: str, reads: list | None = None,
+               ) -> None:
+    """One raw step: its id and params (lite.check_steps), refused when it would write a file: a param its
+    doc says writes there (data.fill dir=, component.playground path=, which FigCraft writes even without
+    a file ending), then lite's step_files() judgement. Existing files a reading step names go into reads."""
+    ident, params = s["id"], s["params"]
+    doc = commands.get(ident)
+    if isinstance(params, dict) and not any(ident == r or ident.startswith(r + ".") for r in refuse):
+        for k, note in writing_params(doc).items():
+            if params.get(k) not in (None, "", False):
+                chk.add(s["_where"], f'leave out {k}= of "{ident}": FigCraft would write files there ({note}); '
+                                     "only OUT is saved, and no other file is changed")
+                return
+    check_steps([s], commands, chk, refuse=refuse, refuse_msg=refuse_msg, lookup="figcraft-lite commands WORD",
+                inputs=reads if reads is not None else [], refuse_writes=False if ident in IN_APP else None,
+                base=Path.cwd())  # FigCraft opens a raw step's relative path from the working folder
+
+
 # ---------- running a plan ----------
 
 def load_plan(plan: str, on: str | None, chk: Problems) -> Plan:
@@ -2032,6 +2068,10 @@ def load_plan(plan: str, on: str | None, chk: Problems) -> Plan:
     p.plan_dir = base_dir
     Plan.__init__(p, text, base, chk)
     p.on_args = args
+    if args:  # the files it opens, for the wording of a raw step's refusal
+        p.reads.extend(f.resolve() for f in doc_inputs(Path(args[1])))
+    if "\n" not in plan and os.path.isfile(Path(plan).expanduser()):
+        p.reads.append(Path(plan).expanduser().resolve())
     p.compile()
     if not p.steps and not p.template and not chk.items:
         chk.add("plan", "the plan makes nothing: start with `screen NAME size=iphone` and indent lines under it")
@@ -2072,7 +2112,7 @@ def plan_inputs(plan: str, p: Plan) -> list[Path]:
 
     for st in p.steps:
         walk(st.get("params"))
-    return got
+    return got + p.reads  # and what lite's step check found the raw steps read
 
 
 def map_ids(res: list[dict], steps: list[dict]) -> dict:
@@ -2291,21 +2331,23 @@ def cmd_make(plan: str, outs: list[str], on: str | None, scale: str, only: str |
         it = next((i for i in walk_items(p.roots) if i.ref == r), None)
         names[json.dumps({"$ref": r})] = "Components" if r == "components" else (
             (it.arg or it.opts.get("name") or r) if it else r)
-    if only:
-        pick = [i for i in ids if names.get(json.dumps(i)) == only]
-        if not pick and p.base.layers.get(only):
-            hit = p.base.find(only, "--only", chk)
-            pick = [hit["id"]] if hit else []
-            names[json.dumps(pick[0])] = only if pick else only
-        if not pick:
-            chk.add("--only", f'no screen "{only}"{did_you_mean(only, list(names.values()))}')
+    if only:  # the Components frame too: pictures leave it out, --only Components shows it
+        pick = [i for r in p.top_refs for i in [{"$ref": r}] if names.get(json.dumps(i)) == only]
+        if not pick and p.base.layers.get(re.sub(r"#\d+$", "", only)):
+            hit = p.base.find(only, "--only", chk)  # says so when the name is several layers
+            if hit:
+                pick = [hit["id"]]
+                names[json.dumps(hit["id"])] = only
+        elif not pick:
+            chk.add("--only", f'no screen "{only}"'
+                              f'{did_you_mean(only, list(names.values()) + [h["path"] for h in base_tops(p)])}')
         ids = pick
     if p.base.layers and not only:  # an edit of a document: its frames, then the new ones
         tops = [h for h in base_tops(p) if h["type"] in ("FRAME", "COMPONENT", "COMPONENT_SET", "SECTION")]
         for h in tops:
             names[json.dumps(h["id"])] = h["path"]
         ids = [h["id"] for h in tops] + [i for i in ids if i != {"$ref": "components"}]
-    if not ids and any(k != "doc" for k, _ in targets):
+    if not ids and not only and any(k != "doc" for k, _ in targets):
         chk.add("plan", "nothing to picture: the plan has no screen (add `screen NAME size=...`)")
     report(chk)
     notes = guard(targets, ids, names, scales, as_kind, inputs + plan_inputs(plan, p))
@@ -2939,9 +2981,10 @@ def cmd_show(plan: str) -> None:
 def cmd_do(ident: str, rest: list[str]) -> None:
     chk = Problems()
     s = parse_step("do", " ".join([ident, *rest]), chk)
-    if s:
-        check_steps([s], catalog()["commands"], chk, refuse=("collab",), refuse_msg="sharing is never automatic",
-                    lookup="figcraft-lite commands WORD")
+    if s and any(s["id"] == r for r in LIVE_SAVES):
+        chk.add("do", f'leave out "{s["id"]}": save the open design with: figcraft-lite save OUT')
+    elif s:
+        check_step(s, catalog()["commands"], chk, ("collab",), "sharing is never automatic")
     report(chk, then="run")
     try:
         r = Live().run(s["id"], s["params"])

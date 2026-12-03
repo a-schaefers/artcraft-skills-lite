@@ -105,4 +105,6 @@ a hugging row it would collapse to nothing, so the tool only fills by itself whe
 `step ID key=value ...` or `step ID {json}`: any FigCraft command (`figcraft-lite commands
 WORD`, `figcraft-lite params ID`), checked by name and parameter names. `$NAME` (or
 `[$A,$B]`) stands for a layer named with `name=`, a screen, or a layer of the `--on`
-document. Save/export/open/collab steps are refused: OUT decides what is saved.
+document. Save/export/open/collab steps are refused: OUT decides what is saved. So is any step
+that would write a file itself (`data.fill dir=`, `component.playground path=`, `variable.export`):
+leave that setting out. In the open app, `do file.save` is refused too: use `save OUT`.

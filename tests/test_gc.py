@@ -220,6 +220,72 @@ class Headless(unittest.TestCase):
         self.assertIn(f"{side} is one of the input files", r.stdout)
         self.assertEqual(side.read_text(), before)
 
+    def test_only_names_one_layer_of_the_on_doc_or_the_components_frame(self):
+        doc = self.tmp / "d.figcraft"
+        r = gc("make", self.plan("component Chip fill=#00ff00 padding=8\n  text chip\n"
+                                 "screen A size=100x100 fill=#ffffff\n  text Hi\n"
+                                 "screen B size=100x100 fill=#ffffff\n  text Hi\n"), doc)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        # "Hi" is a text in both screens: once an IndexError traceback
+        edit = self.plan("set A fill=#ff0000\n", "e.txt")
+        out = self.tmp / "e.png"
+        r = gc("make", edit, out, "--on", doc, "--only", "Hi")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn('--only: "Hi" names 2 layers; say which with its path (A/Hi, B/Hi), or #N for the Nth: Hi#2',
+                      r.stdout)
+        self.assertNotIn("nothing to picture", r.stdout)
+        r = gc("make", edit, out, "--on", doc, "--only", "A")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(near(pixel(out, 50, 5), (255, 0, 0)))
+        # SKILL.md: pictures leave out the Components frame, `--only Components` shows it (make refused it,
+        # with 'did you mean "Components"?')
+        plan = self.plan("component Chip fill=#00ff00 padding=8\n  text chip\nscreen S size=100x100\n", "c.txt")
+        parts = self.tmp / "parts.png"
+        r = gc("make", plan, parts, "--only", "Components")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        w, h, px = lite.decode_png(parts.read_bytes())
+        self.assertNotEqual((w, h), (100, 100))  # the parts sheet, not screen S
+        self.assertTrue(any(near(c, (0, 255, 0)) for c in px))  # the green chip
+        r = gc("make", plan, self.tmp / "x.png", "--only", "Componets")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('--only: no screen "Componets"; did you mean "Components"?', r.stdout)
+        self.assertNotIn("nothing to picture", r.stdout)
+
+    def test_raw_steps_that_write_files_are_refused_and_taught_steps_still_run(self):
+        # data.fill dir= exported a picture per copy into the folder and component.playground path= wrote its
+        # preview, past the refusal list: both could replace the user's files
+        (self.tmp / "shots").mkdir()
+        r = gc("check", self.plan(
+            "component Chip fill=#00ff00 padding=8\n  text chip\n"
+            "screen Card size=100x60\n  text x name=T\n  use Chip name=C\n"
+            'step data.fill {"id": "$Card", "rows": [{"T": "a", "name": "one"}], "dir": "shots"}\n'
+            "step component.playground id=$C path=prev\n"
+            "step variable.export path=vars.json\n"
+            "step file.saveVersion name=v1\n"
+            'step data.fill {"id": "$Card", "rows": [{"T": "b", "name": "two"}]}\n'), cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAILED: 3 problem(s) in the plan:", r.stdout)
+        self.assertIn('line 6: leave out dir= of "data.fill": FigCraft would write files there (export each copy '
+                      'there as <name>.<format>); only OUT is saved', r.stdout)
+        self.assertIn('line 7: leave out path= of "component.playground": FigCraft would write files there '
+                      '(write the preview there as a PNG); only OUT is saved', r.stdout)
+        self.assertIn('line 8: leave out path= of "variable.export"', r.stdout)
+        self.assertEqual(list((self.tmp / "shots").iterdir()), [])
+        # live `do` gets the same check, before any app is looked for
+        r = gc("do", "data.fill", "id=1", "rows=[]", "dir=shots", env={"FIGCRAFT_LITE_STATE": str(self.tmp / "st")})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('do: leave out dir= of "data.fill"', r.stdout)
+        r = gc("do", "file.save", "path=x.figcraft", env={"FIGCRAFT_LITE_STATE": str(self.tmp / "st")})
+        self.assertIn('do: leave out "file.save": save the open design with: figcraft-lite save OUT', r.stdout)
+        # the step lines SKILL.md and the recipes teach still run (an in-app save too)
+        out = self.tmp / "ok.figcraft"
+        r = gc("make", self.plan("screen S size=200x100\n  grid cols=2 name=G\n    rect 10x10\n"
+                                 "  step layout.setTrack ids=[$G] axis=columns index=0 sizing=fixed\n"
+                                 "step file.saveVersion name=v1\n", "ok.txt"), out)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(out.exists())
+
     def test_components_variants_and_copies_with_overrides(self):
         plan = self.plan("variants Button\n"
                          "  variant state=normal fill=#0000ff padding=10,20\n    text Button color=#ffffff\n"
