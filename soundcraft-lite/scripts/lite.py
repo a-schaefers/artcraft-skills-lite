@@ -4,7 +4,8 @@ Edit shared/lite.py, then run `python3 shared/sync.py` to copy it into every ski
 tests/test_shared.py fails when a copy differs. Standard library only.
 
 What every tool gets from here:
-- App: run the Flatpak's headless CLI (sandboxed to home and /tmp), with plain errors.
+- App: find the app, however it is installed (Flatpak, AppImage, a package, a .tar.gz, macOS), and
+  run its headless CLI, its window or its MCP server through launch(), with plain errors.
 - Problems: collect EVERY mistake in a plan before anything runs, with did-you-mean.
 - parse_steps(): plan lines `ID key=value ...` or `ID {json}` (bullets and # comments ok).
 - check_steps(): step ids and parameter names against the app's own command list, and (step_files /
@@ -18,12 +19,14 @@ from __future__ import annotations
 
 import base64
 import difflib
+import hashlib
 import json
 import math
 import os
 import queue
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -58,8 +61,12 @@ ROOTS = _roots()
 
 
 def in_sandbox(p, home_only: bool = False) -> bool:
-    """Is p (~ expanded, resolved here) your home folder or /tmp, or inside one, where the app can read and
-    write? A $HOME (or /tmp) that is a symlink counts in its real place too. home_only: home, not /tmp."""
+    """Can the app read and write p? The Flatpak sees only your home folder and /tmp (p, ~ expanded and
+    resolved here, must be one of them or inside one; a $HOME or /tmp that is a symlink counts in its real
+    place too; home_only: home, not /tmp). Any other install reaches what you can, so every path is fine
+    (2026-12-03). Which install: the tool's App (the last one made), found on first ask."""
+    if CURRENT is not None and not CURRENT.sandboxed():
+        return True
     try:
         p = Path(os.path.expanduser(str(p))).resolve()
     except (OSError, RuntimeError, ValueError):
@@ -90,25 +97,490 @@ def fmt(x: float) -> str:
     return f"{x:.2f}".rstrip("0").rstrip(".") if x != int(x) else f"{int(x)}"
 
 
-# ---------- the Flatpak and its headless CLI ----------
+# ---------- the app: whichever install of it is here ----------
+# The owner, 2026-12-03: "i dont know why it wouldn't be supportive of more than one install method".
+# Every ArtCraft release ships the same binaries as a Flatpak, an AppImage, a .deb, .rpm and Arch
+# package, a .tar.gz (and for macOS a .dmg plus the CLI in its own .zip), so a tool runs whichever one
+# is here. Only the Flatpak is sandboxed to home and /tmp; every other install reaches what you can.
+
+KINDS = ("flatpak", "native", "appimage", "macos")
+TITLES = {"cadcraft": "CADCraft", "craft-anything": "Craft Anything"}  # the rest: photo+craft = PhotoCraft
+# Linux places a release's AppImage, unpacked .tar.gz folder or bare binaries are looked for (besides
+# PATH, which covers the .deb, .rpm and Arch package's /usr/bin); tests swap these for their own.
+SEARCH_DIRS = ("~/Applications", "~/.local/bin", "~/.local/opt", "/opt")
+MACOS = sys.platform == "darwin"
+MAC_DIRS = ("/Applications", "~/Applications")
+RELEASES = "https://github.com/storytold/{name}/releases"
+CURRENT: "App | None" = None  # the App this tool drives (the last one made): in_sandbox() asks it
+
+
+def title(name: str) -> str:
+    """photocraft -> PhotoCraft, cadcraft -> CADCraft, craft-anything -> Craft Anything."""
+    if name in TITLES:
+        return TITLES[name]
+    return " ".join(w[:-5].capitalize() + "Craft" if w.endswith("craft") and len(w) > 5 else w.capitalize()
+                    for w in name.split("-"))
+
+
+class Version(NamedTuple):
+    """What `<app>-cli --version` says: `photocraft-cli 0.23.1 (45066c482, 2026-11-12)`."""
+    number: str  # 0.23.1
+    commit: str  # the app's own source commit as printed (9 or 40 hex; the same in every install), or ""
+    text: str    # the whole line
+
+
+class Launch(NamedTuple):
+    """A command to run: argv, and the environment to run it in (os.environ plus what was asked for)."""
+    argv: list[str]
+    env: dict[str, str]
+
+
+_VERSIONS: dict[tuple, "Version | None"] = {}
+
+
+class Install:
+    """One install of an app, found by App.find(). kind: flatpak, native (a package, a .tar.gz folder,
+    binaries on PATH or named by <APP>_LITE_CLI/_GUI), appimage (unpacked once into ~/.cache/<app>-lite/
+    appimage/<its sha256[:12]>/squashfs-root and run from there: CADCraft's AppImage has no way to its
+    CLI) or macos (the .app's GUI, the CLI from PATH or its unzipped folder). where: for messages."""
+
+    def __init__(self, app: "App", kind: str, cli: str | None = None, gui: str | None = None,
+                 where: str = "", appimage: Path | None = None) -> None:
+        self.app, self.kind, self.where, self.appimage = app, kind, where, appimage
+        self._cli, self._gui = cli, gui
+
+    def __repr__(self) -> str:
+        return f"<Install {self.kind} {self.where}>"
+
+    @property
+    def sandboxed(self) -> bool:
+        return self.kind == "flatpak"
+
+    def _paths(self) -> tuple[str | None, str | None]:
+        if self.kind == "appimage" and self.appimage and (self._cli, self._gui) == (None, None):
+            usr = self._unpack() / "usr" / "bin"
+            self._cli = str(usr / self.app.cli_name) if (usr / self.app.cli_name).is_file() else None
+            self._gui = str(usr / self.app.gui_name) if (usr / self.app.gui_name).is_file() else None
+        return self._cli, self._gui
+
+    @property
+    def has_cli(self) -> bool:
+        """Without running anything: does this install have the headless CLI? (An AppImage: yes, both
+        binaries are in every release's.)"""
+        return self.kind in ("flatpak", "appimage") or bool(self._cli)
+
+    @property
+    def cli(self) -> list[str]:
+        """The headless CLI's argv prefix (Flatpak: flatpak run --die-with-parent ... --command=<cli> <id>)."""
+        if self.kind == "flatpak":
+            return self.command().argv
+        cli = self._paths()[0]
+        if not cli:
+            fail(f"found {self.app.title} at {self.where}, but not its {self.app.cli_name}, the part the tools "
+                 f"run: {self.app.get_it()}")
+        return [cli]
+
+    @property
+    def gui(self) -> list[str]:
+        """The app's window (the GUI) argv prefix (Flatpak: flatpak run --filesystem=home --filesystem=/tmp <id>)."""
+        if self.kind == "flatpak":
+            return self.command(gui=True).argv
+        gui = self._paths()[1]
+        if not gui:
+            fail(f"found {self.app.title} at {self.where}, but not the app itself ({self.app.gui_name}), which "
+                 f"start opens: {self.app.get_it()}")
+        return [gui]
+
+    def env(self, extra: dict | None = None) -> tuple[list[str], dict[str, str]]:
+        """extra environment variables as (Flatpak's --env=K=V arguments, the process environment). The
+        Flatpak gets both (its own --env survives Flatpak's filtering); any other install only the second."""
+        extra = {str(k): str(v) for k, v in (extra or {}).items() if v is not None}
+        args = [f"--env={k}={v}" for k, v in extra.items()] if self.kind == "flatpak" else []
+        return args, {**os.environ, **extra}
+
+    def command(self, *args, gui: bool = False, tool: str | None = None, env: dict | None = None,
+                secret_env: dict | None = None, die_with_parent: bool | None = None) -> Launch:
+        """See App.launch."""
+        flags, environ = self.env(env)
+        environ.update({str(k): str(v) for k, v in (secret_env or {}).items() if v is not None})
+        args = [str(a) for a in args]
+        if self.kind == "flatpak":
+            keep = (not gui) if die_with_parent is None else die_with_parent
+            argv = ["flatpak", "run", *(["--die-with-parent"] if keep else []), *SANDBOX, *flags]
+            if tool or not gui:
+                argv.append(f"--command={tool or self.app.cli_name}")
+            return Launch(argv + [self.app.id, *args], environ)
+        if tool:
+            path = shutil.which(tool)
+            if not path:
+                raise Failed(f"{tool} is not installed (with {self.app.title} installed natively the tools use "
+                             f"your system's {tool})")
+            return Launch([path, *args], environ)
+        return Launch([*(self.gui if gui else self.cli), *args], environ)
+
+    def version(self) -> Version | None:
+        """`<cli> --version`, read once per binary; None when it can't be run or read."""
+        key = tuple(self.cli)
+        if key not in _VERSIONS:
+            try:
+                proc = subprocess.run([*key, "--version"], capture_output=True, text=True, timeout=120,
+                                      stdin=subprocess.DEVNULL)
+                text = (proc.stdout.strip() or proc.stderr.strip()).splitlines()
+            except (OSError, subprocess.SubprocessError):
+                text = []
+            line = next((ln.strip() for ln in text if re.search(r"\d+\.\d+", ln)), "")
+            m = re.search(r"(\d+\.\d+(?:\.\d+)?[\w.+~-]*)(?:\s*\(([0-9a-f]{7,40})\b)?", line)
+            _VERSIONS[key] = Version(m[1], m[2] or "", line) if m else None
+        return _VERSIONS[key]
+
+    def stamp(self) -> str:
+        """A cheap key that changes when the install changes (for caches of what the app lists): the
+        Flatpak's commit (flatpak info, no app started), else the binary's (or AppImage's) path, size and
+        modification time."""
+        if self.kind == "flatpak":
+            try:
+                out = subprocess.run(["flatpak", "info", "--show-commit", self.app.id], capture_output=True,
+                                     text=True, timeout=30).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                out = ""
+            return f"flatpak:{out}"
+        f = Path(self.appimage or self._cli or self._gui)
+        try:
+            st = f.stat()
+        except OSError:
+            return f"{self.kind}:{f}"
+        return f"{self.kind}:{f}:{st.st_size}:{st.st_mtime_ns}"
+
+    def _unpack(self) -> Path:
+        """The AppImage's files, unpacked once (`--appimage-extract` only unpacks; it runs nothing of the
+        app) into ~/.cache/<app>-lite/appimage/<sha256[:12]>/squashfs-root. The sha is remembered by the
+        file's path, size and time, so it is hashed once; folders of AppImages that are gone or changed
+        are deleted when a new one is unpacked."""
+        img = self.appimage
+        cache = Path.home() / ".cache" / f"{self.app.name}-lite" / "appimage"
+        index_file = cache / "index.json"
+        try:
+            index = json.loads(index_file.read_text())
+        except (OSError, ValueError):
+            index = {}
+        index = index if isinstance(index, dict) else {}
+        st = img.stat()
+        key = f"{img}:{st.st_size}:{st.st_mtime_ns}"
+        sha = index.get(key)
+        if isinstance(sha, str) and (cache / sha / "squashfs-root").is_dir():
+            return cache / sha / "squashfs-root"
+        h = hashlib.sha256()
+        with open(img, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        sha = h.hexdigest()[:12]
+        root = cache / sha / "squashfs-root"
+        if not root.is_dir():
+            print(f"unpacking {img.name} once into {cache / sha} ...", file=sys.stderr)
+            tmp = cache / f".unpack-{os.getpid()}-{secrets.token_hex(4)}"
+            tmp.mkdir(parents=True)
+            try:
+                try:
+                    proc = subprocess.run([str(img), "--appimage-extract"], cwd=tmp, capture_output=True, text=True,
+                                          timeout=900, stdin=subprocess.DEVNULL)
+                    said = (proc.stderr or proc.stdout).strip().splitlines()
+                    bad = proc.returncode != 0 or not (tmp / "squashfs-root").is_dir()
+                except (OSError, subprocess.SubprocessError) as e:
+                    said, bad = [str(e)], True
+                if bad:
+                    fail(f"couldn't unpack {img}: {said[-1] if said else 'it made no squashfs-root'}")
+                (cache / sha).mkdir(exist_ok=True)
+                try:
+                    (tmp / "squashfs-root").rename(root)
+                except OSError:
+                    if not root.is_dir():  # another run unpacked it first: theirs is the same
+                        raise
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        keep = {key: sha}
+        for k, v in index.items():  # other AppImages still there and unchanged keep their folders
+            path = str(k).rsplit(":", 2)[0]  # path:size:mtime_ns
+            try:
+                pst = Path(path).stat()
+            except OSError:
+                continue
+            if isinstance(v, str) and k == f"{path}:{pst.st_size}:{pst.st_mtime_ns}":
+                keep[k] = v
+        for d in cache.iterdir():
+            if re.fullmatch(r"[0-9a-f]{12}", d.name) and d.name not in keep.values():
+                shutil.rmtree(d, ignore_errors=True)
+        tmp_index = cache / f".index-{os.getpid()}.json"
+        tmp_index.write_text(json.dumps(keep, indent=1))
+        tmp_index.replace(index_file)
+        return root
+
+
+def _version_key(name: str, prefix: str) -> tuple:
+    """photocraft-0.23.1-linux-x86_64.AppImage -> (0, 23, 1): the newest first; no version sorts last."""
+    m = re.match(re.escape(prefix) + r"[-_]v?(\d+(?:\.\d+)*)", name, re.I)
+    return tuple(int(x) for x in m[1].split(".")) if m else ()
+
+
+def _executable(p: Path) -> bool:
+    return p.is_file() and os.access(p, os.X_OK)
+
+
+def _runs_flatpak(p) -> bool:
+    """A script that only runs the Flatpak (`exec flatpak run ... <cli>`, such as the ~/.local/bin
+    wrappers found on the owner's machine, 2026-12-03) is not a native install: it is sandboxed."""
+    try:
+        with open(p, "rb") as f:
+            head = f.read(4096)
+    except OSError:
+        return False
+    return head.startswith(b"#!") and b"flatpak" in head
+
 
 class App:
-    def __init__(self, app_id: str, cli_name: str) -> None:
+    """An ArtCraft app, run from whichever install is here (App.find()). Every command a tool runs goes
+    through launch() (or cli()/json() for one headless call), never a hand-made `flatpak run`."""
+
+    def __init__(self, app_id: str, cli_name: str, gui_name: str | None = None) -> None:
+        global CURRENT
         self.id, self.cli_name = app_id, cli_name
+        self.name = app_id.rsplit(".", 1)[-1]                      # photocraft, craft-anything
+        self.gui_name = gui_name or cli_name.removesuffix("-cli")  # the app's window: photocraft
+        self.title = title(self.name)                              # PhotoCraft
+        self.env_prefix = self.name.upper().replace("-", "_")      # PHOTOCRAFT, CRAFT_ANYTHING
+        self._found: Install | None = None
+        self._searched = False
+        self._looked: list[str] = []
+        self._notes: list[str] = []
+        CURRENT = self
+
+    # -- finding it --
+
+    def mode(self) -> str:
+        """"" (any install), "flatpak" or "native": <APP>_LITE_INSTALL, else ARTCRAFT_LITE_INSTALL."""
+        for var in (f"{self.env_prefix}_LITE_INSTALL", "ARTCRAFT_LITE_INSTALL"):
+            v = os.environ.get(var, "").strip().lower()
+            if v:
+                if v not in ("flatpak", "native"):
+                    raise Failed(f"{var}={v}: use flatpak or native (or leave it unset for whichever is installed)")
+                return v
+        return ""
+
+    def find(self) -> Install | None:
+        """The install to run, looked for once: <APP>_LITE_CLI / <APP>_LITE_GUI when set; else the
+        Flatpak (user or system); else a native one: on PATH, then an unpacked .tar.gz folder, bare
+        binaries or an AppImage in ~/Applications, ~/.local/bin, ~/.local/opt or /opt (the newest version
+        first), then on macOS the .app. <APP>_LITE_INSTALL or ARTCRAFT_LITE_INSTALL = flatpak or native
+        keeps to that kind. None when nothing is found (install fails with what was looked for)."""
+        if not self._searched:
+            self._found, self._searched = self._search(), True
+        return self._found
+
+    def _search(self) -> Install | None:
+        mode = self.mode()
+        self._looked, self._notes = [], []
+        if mode != "flatpak":
+            given = self._given()
+            if given:
+                return given
+        if mode != "native":
+            self._looked.append(f"the Flatpak {self.id}")
+            if shutil.which("flatpak"):
+                try:
+                    ok = subprocess.run(["flatpak", "info", self.id], capture_output=True, timeout=30,
+                                        stdin=subprocess.DEVNULL).returncode == 0
+                except (OSError, subprocess.SubprocessError):
+                    ok = False
+                if ok:
+                    return Install(self, "flatpak", where=f"the Flatpak {self.id}")
+        if mode == "flatpak":
+            return None
+        found = list(self._native())
+        for want in (lambda i: i.has_cli and (i._gui or i.kind == "appimage"), lambda i: i.has_cli, lambda i: True):
+            for i in found:
+                if want(i):
+                    return i
+        return None
+
+    def _given(self) -> Install | None:
+        cli = os.environ.get(f"{self.env_prefix}_LITE_CLI", "").strip()
+        gui = os.environ.get(f"{self.env_prefix}_LITE_GUI", "").strip()
+        if not (cli or gui):
+            return None
+        paths = []
+        for var, v in ((f"{self.env_prefix}_LITE_CLI", cli), (f"{self.env_prefix}_LITE_GUI", gui)):
+            p = Path(os.path.expanduser(v)) if v else None
+            if p and not _executable(p):
+                raise Failed(f"{var}={v}: no such program (it must be an executable file)")
+            paths.append(p)
+        cli_p, gui_p = paths
+        image = next((p for p in paths if p and p.name.lower().endswith(".appimage")), None)
+        if image:
+            return Install(self, "appimage", where=str(image), appimage=image)
+        if cli_p and not gui_p and _executable(cli_p.parent / self.gui_name):
+            gui_p = cli_p.parent / self.gui_name
+        if gui_p and not cli_p and _executable(gui_p.parent / self.cli_name):
+            cli_p = gui_p.parent / self.cli_name
+        return Install(self, "native", str(cli_p) if cli_p else None, str(gui_p) if gui_p else None,
+                       where=str(cli_p or gui_p))
+
+    def _native(self):
+        """Native installs, in the order they are preferred."""
+        self._looked.append(f"{self.cli_name} on PATH")
+        cli, gui = shutil.which(self.cli_name), shutil.which(self.gui_name)
+        for found in (cli, gui):
+            if found and _runs_flatpak(found):
+                self._notes.append(f"{found} only runs the Flatpak, so it isn't counted")
+        cli, gui = (None if not x or _runs_flatpak(x) else x for x in (cli, gui))
+        if cli or gui:
+            yield Install(self, "native", cli, gui, where=cli or gui)
+        dirs = [Path(os.path.expanduser(d)) for d in SEARCH_DIRS]
+        self._looked.append(f"an AppImage or an unpacked {self.name}-* folder in {', '.join(SEARCH_DIRS)}")
+        found = []  # (version, rank, Install): a folder before an AppImage of the same version
+        for d in dirs:
+            if not d.is_dir():
+                continue
+            c, g = (x if _executable(x) and not _runs_flatpak(x) else None
+                    for x in (d / self.cli_name, d / self.gui_name))
+            if c or g:
+                found.append(((), 0, Install(self, "native", str(c) if c else None, str(g) if g else None,
+                                             where=str(c or g))))
+            try:
+                entries = sorted(d.iterdir())
+            except OSError:
+                continue
+            for e in entries:
+                low = e.name.lower()
+                if not low.startswith(self.name + "-") or low.startswith(self.cli_name + "-"):
+                    continue
+                ver = _version_key(e.name, self.name)
+                if low.endswith(".appimage") and e.is_file():
+                    if os.access(e, os.X_OK):
+                        found.append((ver, 1, Install(self, "appimage", where=str(e), appimage=e)))
+                    else:
+                        self._notes.append(f"{e} isn't executable: chmod +x {e}")
+                elif e.is_dir():
+                    for b in (e / "bin", e):
+                        c, g = b / self.cli_name, b / self.gui_name
+                        if _executable(c) or _executable(g):
+                            found.append((ver, 0, Install(self, "native", str(c) if _executable(c) else None,
+                                                          str(g) if _executable(g) else None, where=str(e))))
+                            break
+        found.sort(key=lambda t: (t[0], -t[1]), reverse=True)
+        yield from (i for _, _, i in found)
+        if MACOS:
+            yield from self._mac()
+
+    def _mac(self):
+        """macOS (untested: no Mac here): the .dmg's /Applications/<App>.app, and the CLI from its own .zip,
+        unzipped to ~/Applications/<app>-cli-<version>-macos-universal/<app>-cli (or on PATH)."""
+        self._looked.append(f"{self.title}.app in /Applications or ~/Applications, and {self.cli_name} on PATH "
+                            f"or in ~/Applications/{self.cli_name}-*/")
+        cli = shutil.which(self.cli_name)
+        if not cli:
+            zips = []
+            for d in MAC_DIRS:
+                d = Path(os.path.expanduser(d))
+                if d.is_dir():
+                    for e in d.glob(f"{self.cli_name}-*"):
+                        if _executable(e / self.cli_name):
+                            zips.append((_version_key(e.name, self.cli_name), str(e / self.cli_name)))
+            cli = max(zips)[1] if zips else None
+        for d in MAC_DIRS:
+            d = Path(os.path.expanduser(d))
+            for bundle in (d / f"{self.title}.app", d / f"{self.title.replace(' ', '')}.app"):
+                macos = bundle / "Contents" / "MacOS"
+                for exe in (macos / self.gui_name, macos / self.title, macos / self.title.replace(" ", "")):
+                    if _executable(exe):
+                        yield Install(self, "macos", cli, str(exe), where=str(bundle))
+                        return
+        if cli:
+            yield Install(self, "macos", cli, None, where=cli)
+
+    def get_it(self) -> str:
+        """How to install the app, said plainly."""
+        return (f"install it with install.sh (the Flatpak), or get a release from {RELEASES.format(name=self.name)}: "
+                f"the .AppImage (into ~/Applications, chmod +x), the .deb, .rpm or Arch package, or the .tar.gz "
+                f"(unpack it in ~/.local/opt); on macOS the .dmg plus the {self.cli_name} .zip (unzip it in "
+                f"~/Applications). Or set {self.env_prefix}_LITE_CLI to its {self.cli_name}")
+
+    def missing(self) -> str:
+        """The not-installed message: what was looked for, and how to install it."""
+        self.find()
+        mode = self.mode()
+        looked = "; ".join(self._looked) or "nothing"
+        only = f" ({self.env_prefix}_LITE_INSTALL or ARTCRAFT_LITE_INSTALL is {mode}, so only that kind)" if mode else ""
+        notes = "".join(f"; {n}" for n in self._notes)
+        return f"{self.title} isn't installed: looked for {looked}{only}{notes}. To use it, {self.get_it()}"
+
+    @property
+    def install(self) -> Install:
+        """The found install, or fail saying what was looked for and how to install it."""
+        try:
+            found = self.find()
+        except Failed as e:
+            fail(str(e))
+        if found is None:
+            fail(self.missing())
+        return found
+
+    def installed(self) -> bool:
+        """Is there an install with the headless CLI? (Never fails.)"""
+        try:
+            found = self.find()
+        except Failed:
+            return False
+        return found is not None and found.has_cli
+
+    def sandboxed(self) -> bool:
+        """Does the app see only home and /tmp? True for the Flatpak, and when nothing is found (the limits
+        stay until an install says otherwise)."""
+        try:
+            found = self.find()
+        except Failed:
+            return True
+        return found is None or found.sandboxed
+
+    # -- running it --
+
+    def launch(self, *args, gui: bool = False, tool: str | None = None, env: dict | None = None,
+               secret_env: dict | None = None, die_with_parent: bool | None = None) -> Launch:
+        """A command for the found install: the headless CLI (the default), the app's window (gui=True),
+        or a helper program the Flatpak runtime carries (tool="fc-list": natively your system's, Failed
+        when it isn't on PATH). env: settings (Flatpak: --env=K=V arguments as well as the process
+        environment; natively the process environment). secret_env: tokens, only ever in the process
+        environment, never argv (Flatpak passes the environment in). die_with_parent: the Flatpak's
+        --die-with-parent, on for the CLI and tools, off for the window (a live app outlives the tool);
+        natively there is none, so the tools' own kill paths cover it. Run it as
+        subprocess.Popen(run.argv, env=run.env, ...)."""
+        return self.install.command(*args, gui=gui, tool=tool, env=env, secret_env=secret_env,
+                                    die_with_parent=die_with_parent)
 
     def flatpak(self, *args: str, command: str | None = None) -> list[str]:
-        cmd = ["flatpak", "run", "--die-with-parent", *SANDBOX]
-        if command:
-            cmd.append(f"--command={command}")
-        return cmd + [self.id, *args]
+        """The old name, kept until every tool calls launch(): command=<cli> the CLI, None the window,
+        another name a helper. It runs whichever install is found, Flatpak or not."""
+        if command in (None, self.gui_name):
+            return self.launch(*args, gui=True, die_with_parent=True).argv
+        if command == self.cli_name:
+            return self.launch(*args).argv
+        return self.launch(*args, tool=command).argv
 
-    def cli(self, *args: str, input: str | None = None, timeout: int = 900, ok_codes=(0,)) -> str:
+    def version(self) -> Version | None:
+        """The found install's version and source commit, from `<cli> --version` (read once)."""
+        return self.install.version()
+
+    def stamp(self) -> str:
+        """A cheap key that changes when the found install does (see Install.stamp)."""
+        return self.install.stamp()
+
+    def cli(self, *args: str, input: str | None = None, timeout: int = 900, ok_codes=(0,),
+            env: dict | None = None) -> str:
         """One headless CLI call: its stdout, or fail with its last error line."""
+        run = self.launch(*args, env=env)
         try:
-            proc = subprocess.run(self.flatpak(*args, command=self.cli_name), input=input,
-                                  capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run(run.argv, input=input, capture_output=True, text=True, timeout=timeout,
+                                  env=run.env)
         except FileNotFoundError:
-            fail("flatpak is not installed")
+            fail(f"can't run {run.argv[0]}: {self.missing()}")
         except subprocess.TimeoutExpired:
             fail(f"{self.cli_name} took longer than {timeout} s")
         if proc.returncode not in ok_codes:
@@ -125,8 +597,10 @@ class App:
             raise Failed(f"{self.cli_name} did not answer in JSON: {out.strip()[:200]}")
 
     def check_installed(self, stderr: str) -> None:
+        """Flatpak's own "not installed" (the app removed since it was found): say so plainly."""
         if self.id in (stderr or "") and "not installed" in stderr:
-            fail(f"{self.id} is not installed: run install.sh, or flatpak install --user artcraft-oci {self.id}")
+            self._searched = False
+            fail(self.missing())
 
 
 # ---------- files ----------
@@ -946,19 +1420,22 @@ def check_steps(steps: list[dict], commands: dict, chk: Problems, refuse: tuple[
 class Mcp:
     """An app's MCP server on stdio, one process for a whole job.
 
-    Mcp(cmd, app=None, timeout=900): timeout is how many seconds one call may wait for its answer; every
+    Mcp(cmd, app=None, timeout=900, env=None): cmd is APP.launch(...) (its argv and environment) or an argv
+    list run in env; timeout is how many seconds one call may wait for its answer; every
     call (rpc, tool, tool_json, image, tools) also takes timeout= for itself. A call that gets no answer
     in time stops the app and fails plainly, naming the call. The app's stderr is read in the background
     (its last 200 lines kept for messages), so a chatty app never blocks on a full pipe; stdout lines that
     are not JSON-RPC are log noise, skipped (and shown if the app stops). close() ends the process."""
 
-    def __init__(self, cmd: list[str], app: App | None = None, timeout: float = 900) -> None:
+    def __init__(self, cmd, app: App | None = None, timeout: float = 900, env: dict | None = None) -> None:
         self.app, self.timeout = app, timeout
+        if isinstance(cmd, Launch):  # Mcp(APP.launch("mcp")): its environment too
+            cmd, env = cmd.argv, cmd.env
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                         text=True, bufsize=1, errors="replace")
+                                         text=True, bufsize=1, errors="replace", env=env)
         except FileNotFoundError:
-            fail("flatpak is not installed")
+            fail(f"can't run {cmd[0]}" + (f": {app.missing()}" if app else ""))
         self.n, self.eof = 0, False
         self.err: deque[str] = deque(maxlen=200)
         self.noise: deque[str] = deque(maxlen=50)
@@ -1102,9 +1579,11 @@ class Control:
             return False
 
     def start(self, app: App, args_for_port, token_env: str | None, port: int | None = None,
-              token_arg=None) -> None:
-        """Launch the app with remote control. args_for_port(port) -> its command-line flags. The token
-        goes through token_env (never argv) unless the app only takes a token file (token_arg(path))."""
+              token_arg=None, env: dict | None = None) -> None:
+        """Launch the app's window with remote control, from whichever install is found. args_for_port(port)
+        -> its command-line flags. The token goes through token_env (never argv) unless the app only takes a
+        token file (token_arg(path)). env: the app's settings (config folders...), see App.launch. The
+        launcher's pid goes in state.json (natively it is the app itself; under Flatpak it is flatpak run)."""
         port = port or self.default_port
         running = self.port()
         if running and self.port_open(running):
@@ -1116,18 +1595,17 @@ class Control:
         old = os.umask(0o077)
         self.token_file.write_text(secrets.token_hex(32))
         os.umask(old)
-        env = dict(os.environ)
         extra = list(args_for_port(port))
-        if token_env:
-            env[token_env] = self.token_file.read_text()
         if token_arg:
             extra += token_arg(str(self.token_file))
+        run = app.launch(*extra, gui=True, env=env,
+                         secret_env={token_env: self.token_file.read_text()} if token_env else None)
         log = open(self.dir / "app.log", "w")
-        subprocess.Popen(["flatpak", "run", *SANDBOX, app.id, *extra], env=env, stdout=log,
-                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
         for _ in range(90):
             if self.port_open(port):
-                self.state.write_text(json.dumps({"port": port}))
+                self.state.write_text(json.dumps({"port": port, "pid": proc.pid}))
                 print(f"{app.id.split('.')[-1]} is running, remote control on port {port}")
                 return
             time.sleep(0.5)
@@ -1349,3 +1827,22 @@ def wav_levels(path: Path, windows: int = 0) -> dict:
     if windows:
         out["slices_db"] = [db(rms(sl_sq[k], sl_len[k])) for k in range(windows)]
     return out
+
+
+if __name__ == "__main__":
+    # `python3 lite.py find <app>` (photocraft, craft-anything...): which install the tools would run, for
+    # install.sh and people. Exit 0 with "<kind> <where>" (and the version, with --version), else 1 with
+    # the not-installed message.
+    if len(sys.argv) >= 3 and sys.argv[1] == "find":
+        _app = App(f"ai.storyteller.{sys.argv[2]}", f"{sys.argv[2]}-cli")
+        try:
+            _found = _app.find()
+        except Failed as e:
+            fail(str(e))
+        if _found is None:
+            fail(_app.missing())
+        _ver = _found.version() if "--version" in sys.argv[3:] else None
+        print(f"{_found.kind} {_found.where}" + (f" ({_ver.text})" if _ver else ""))
+        sys.exit(0)
+    print("usage: python3 lite.py find APP [--version]   (APP: photocraft, craft-anything, ...)")
+    sys.exit(2)

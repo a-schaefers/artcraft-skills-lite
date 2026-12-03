@@ -80,7 +80,9 @@ PC_LIVE=1 FC_LIVE=1 python3 -m unittest discover -s tests   # also live apps (op
 python3 -m unittest tests.test_fc.Headless.test_a_cut_keeps_only_the_part_asked_for  # one test
 ```
 
-Tests run against the real Flatpaks and skip when one isn't installed. They assert on
+Tests run against the real apps and skip when one isn't installed (any install:
+`tests/installs.py`'s `needs_app("<app>")`/`have_app("<app>")`, the tools' own finder;
+`tests/test_finder.py` tests the finder with fake installs). They assert on
 exact output strings (error wording, `"  <subcommand>"` in help, `FAILED at line N` and
 `nothing was saved` for pc.py, `nothing was saved` for fc.py) and exact fixture colours, so changing message
 wording means updating the tests. Fixtures are original generated media: `colors.mp4` is
@@ -184,8 +186,15 @@ Pipeline:
 
 - Never overwrite an input; refuse OUT == any input (checked before `--replace`). An
   existing OUT is refused unless `--replace` (`lite.out_path`/`refuse_existing`).
-- Flatpak sandbox: tools pass `--filesystem=home --filesystem=/tmp`; paths elsewhere fail
-  with a "copy it into your home folder" error.
+- Any install: `lite.App` finds the app (`<APP>_LITE_CLI`/`_GUI`, else the Flatpak, else a
+  package or `.tar.gz` on PATH or in `~/Applications`, `~/.local/bin`, `~/.local/opt`, `/opt`, an
+  AppImage there (unpacked once into `~/.cache/<app>-lite/appimage/`), macOS's .app;
+  `ARTCRAFT_LITE_INSTALL` or `<APP>_LITE_INSTALL` = `flatpak`|`native` picks). Every command goes
+  through `APP.launch()` (`cli()`/`json()`, `Mcp(APP.launch(...))`, `Control.start`), never a
+  hand-made `flatpak run`; `python3 shared/lite.py find <app>` says which install is used.
+- Flatpak sandbox: only the Flatpak gets `--filesystem=home --filesystem=/tmp`, and only there do
+  paths elsewhere fail (`in_sandbox`, `resolve`, `out_path` ask the found install); a native app
+  reaches what the user can.
 - Output contract: a few plain lines, exit 0 or 1, errors naming the next thing to do.
   Adding a subcommand means updating `HELP`, the `need` arg-count dict and dispatch in
   `main`, the tool table in SKILL.md, and the test that lists every help command.
