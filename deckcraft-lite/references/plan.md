@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a deckcraft/ -->
+<!-- app: DeckCraft 0.20.0 (92c3ac174) -->
 # deckcraft-lite plan words
 
 A plan is lines, read top to bottom; `#` starts a comment. Settings are `key=value` at the

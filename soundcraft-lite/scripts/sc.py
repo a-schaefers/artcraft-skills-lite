@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a soundcraft/
+# app: SoundCraft 0.21.0 (6771649f1)
 """soundcraft-lite: audio and music with SoundCraft (ArtCraft's Audition / Logic) from plain plan lines.
 
 A plan is lines like `clip voice.wav from=2 to=30`, `music song.mp3 duck=-12`, `notes lead C4 E4 G4`,

@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a figcraft/ -->
+<!-- app: FigCraft 0.19.0 (8346287e4) -->
 # figcraft-lite gotchas
 
 Only traps met while testing with FigCraft 0.19.0, with the exact text you will see.

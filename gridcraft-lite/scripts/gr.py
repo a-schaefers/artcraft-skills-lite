@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a gridcraft/
+# app: GridCraft 0.20.0 (e4f2aea7a)
 """gridcraft-lite: spreadsheets with GridCraft (ArtCraft's Excel) from plain plan lines.
 
 A plan is lines like `row Item, Qty, Price`, `formula D2:D9 =B2*C2`, `format C2:D9 currency`,

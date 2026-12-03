@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a soundcraft/ -->
+<!-- app: SoundCraft 0.21.0 (6771649f1) -->
 # soundcraft-lite gotchas (met in testing, SoundCraft 0.21.0)
 
 1. **SoundCraft saves only .wav, .flac and .aif.** `.mp3`/`.ogg`/`.m4a` are converted with

@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a deckcraft/ -->
+<!-- app: DeckCraft 0.20.0 (92c3ac174) -->
 # deckcraft-lite recipes (each one ran on DeckCraft 0.20.0)
 
 Picture names are examples: use the user's real files (the runs used a 400x300 PNG).

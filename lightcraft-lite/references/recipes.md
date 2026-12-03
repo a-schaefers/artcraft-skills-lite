@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a lightcraft/ -->
+<!-- app: LightCraft 0.22.0 (85807710f) -->
 # lightcraft-lite recipes (each one ran on LightCraft 0.22.0)
 
 Instagram portrait post, moody:

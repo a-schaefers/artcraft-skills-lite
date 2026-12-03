@@ -1,6 +1,9 @@
 ---
 name: figcraft-lite
 description: Design screens and UI with FigCraft (ArtCraft's Figma-like interface designer, Flatpak on Linux) through one small tool, figcraft-lite. Use for app and website mockups (mobile, tablet, desktop, landing pages, dashboards), game UI (title menus, HUDs, health bars, inventory grids), wireframes, components and variants, auto layout, design tokens (colours, light/dark mode, text styles), icons, social media graphics and banners, clickable prototypes, opening .fig .sketch .penpot files, exporting frames to PNG/SVG/PDF at any scale, code from a design (HTML/React/SwiftUI...), or describing what is in a design - or when the user mentions FigCraft or Figma.
+metadata:
+  upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a figcraft/
+  app: FigCraft 0.19.0 (8346287e4)
 ---
 
 # FigCraft (lite)

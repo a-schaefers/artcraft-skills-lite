@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a deckcraft/
+# app: DeckCraft 0.20.0 (92c3ac174)
 """deckcraft-lite: slide decks with DeckCraft (ArtCraft's PowerPoint) from plain plan lines.
 
 A plan is lines like `theme Ember`, `title Acme sub=Series A`, `slide The problem`, `- a bullet`,

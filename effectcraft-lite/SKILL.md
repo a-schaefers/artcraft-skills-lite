@@ -1,6 +1,9 @@
 ---
 name: effectcraft-lite
 description: Make motion graphics with EffectCraft (ArtCraft's After Effects-like compositor, Flatpak on Linux) through one small tool, effectcraft-lite. Use for animated titles, lower thirds, logo reveals, ad and commercial bumpers, social-media promos (square, 9:16 stories), kinetic typography, animated text over video, glowing or blurred effects, sliding or spinning shapes, transparent overlays (.mov/.png) for a video editor, animated stickers, GIFs and PNG frame sequences for games - or when the user mentions EffectCraft or After Effects.
+metadata:
+  upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a effectcraft/
+  app: EffectCraft 0.26.0 (0d9180bc6)
 ---
 
 # EffectCraft (lite)

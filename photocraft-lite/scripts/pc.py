@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a photocraft/
+# app: PhotoCraft 0.23.1 (e83520e2f)
 """pc.py: drive PhotoCraft (the ArtCraft Flatpak) with short commands.
 
 Built for small models: every subcommand prints a few plain lines, exits 0 on

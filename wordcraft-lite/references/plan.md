@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a wordcraft/ -->
+<!-- app: WordCraft 0.19.1 (1dc718877) -->
 # The plan, every word
 
 One item per line: `word TEXT key=value ...`. Settings are peeled off the end of the line, so

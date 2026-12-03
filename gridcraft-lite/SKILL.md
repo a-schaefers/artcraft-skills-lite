@@ -1,6 +1,9 @@
 ---
 name: gridcraft-lite
 description: Make and edit spreadsheets with GridCraft (ArtCraft's Excel, Flatpak on Linux) through one small tool, gridcraft-lite. Use for any spreadsheet job - budgets, invoices, trackers, schedules, sales reports, game stat and balance tables; formulas (SUM, AVERAGE, IF, VLOOKUP, XLOOKUP...) checked to compute; currency, percent and date formats; bold headers, colours, borders, column widths, freeze panes; sorting, filtering, removing duplicates, cleaning messy CSV files (trim, split columns); conditional formatting; pivot tables; bar/line/pie charts saved as pictures; several sheets; converting between xlsx, csv, json, html and pdf; reading back what a workbook holds - or when the user mentions GridCraft, Excel or a spreadsheet.
+metadata:
+  upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a gridcraft/
+  app: GridCraft 0.20.0 (e4f2aea7a)
 ---
 
 # GridCraft (lite)

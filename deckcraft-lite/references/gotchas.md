@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a deckcraft/ -->
+<!-- app: DeckCraft 0.20.0 (92c3ac174) -->
 # deckcraft-lite gotchas (met in testing, DeckCraft 0.20.0)
 
 1. **DeckCraft accepts names it doesn't know, silently.** `insert.chart type=bogus` draws a

@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a materialcraft/ -->
+<!-- app: MaterialCraft 0.4.1 (f932c413b) -->
 # materialcraft-lite gotchas (met in testing, MaterialCraft 0.4.1)
 
 1. **MaterialCraft ships no materials.** Its library categories (Bricks, Wood, Stone...)

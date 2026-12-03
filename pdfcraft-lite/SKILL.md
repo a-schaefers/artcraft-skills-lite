@@ -1,6 +1,9 @@
 ---
 name: pdfcraft-lite
 description: Work on PDFs with PdfCraft (ArtCraft's Acrobat, Flatpak on Linux) through one small tool, pdfcraft-lite. Use for any PDF job - merge or combine PDFs, split, extract, reorder, rotate or delete pages, compress, watermark, stamp, page numbers, headers and footers, Bates numbers, fill and flatten forms, sign (typed or digital ID), redact names, emails and numbers for real, OCR a scan, password protect or unlock, highlight and add notes, add text or a logo to a page, PDF/A, pictures to PDF, pages to PNG/JPG, PDF to text, Word or Markdown, reading a PDF's text, pages and form fields - or when the user mentions PdfCraft or Acrobat.
+metadata:
+  upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a pdfcraft/
+  app: PdfCraft 0.23.2 (6ab40c5f0)
 ---
 
 # PdfCraft (lite)

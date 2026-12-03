@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a wordcraft/ -->
+<!-- app: WordCraft 0.19.1 (1dc718877) -->
 # Recipes
 
 Every plan here ran with WordCraft 0.19.1 and was checked with `wordcraft-lite read` and a

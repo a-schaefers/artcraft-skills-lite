@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a texturecraft/ -->
+<!-- app: TextureCraft 0.6.1 (edc45c75a) -->
 # texturecraft-lite plan words
 
 A plan is lines, applied top to bottom; `#` starts a comment. Settings are `key=value` at

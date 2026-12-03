@@ -1,6 +1,9 @@
 ---
 name: materialcraft-lite
 description: Make tileable (seamless) PBR materials and texture maps for games with MaterialCraft (ArtCraft's Substance 3D Designer-like app, Flatpak on Linux) through one small tool, materialcraft-lite. Use for procedural materials and textures - bricks, tiles, wooden planks, cobblestone, hexagon tiles, riveted metal plates, brushed metal, woven fabric, dirt ground with pebbles, concrete, checker, stripes, sand - base colour, normal, roughness, metallic, height and AO maps, packed ORM maps for Godot, Unity, Unreal or glTF, 3D previews, or when the user mentions MaterialCraft or Substance Designer.
+metadata:
+  upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a materialcraft/
+  app: MaterialCraft 0.4.1 (f932c413b)
 ---
 
 # MaterialCraft (lite)

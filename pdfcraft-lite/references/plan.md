@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a pdfcraft/ -->
+<!-- app: PdfCraft 0.23.2 (6ab40c5f0) -->
 # pdfcraft-lite plan words
 
 A plan is lines, done top to bottom; `#` starts a comment. Settings are `key=value` at the

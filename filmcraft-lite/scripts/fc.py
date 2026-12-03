@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a filmcraft/
+# app: FilmCraft 0.21.0 (47fe40129)
 """fc.py: make videos with FilmCraft (the ArtCraft Flatpak) from a short plan.
 
 Built for small models: the model writes a plan (which clips, which part of each,

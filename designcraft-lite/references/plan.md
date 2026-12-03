@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a designcraft/ -->
+<!-- app: DesignCraft 0.22.0 (1cb148f92) -->
 # designcraft-lite plan: every word
 
 A plan is lines, one thing per line, run top to bottom. Each line starts with a word; settings are

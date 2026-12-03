@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a lightcraft/
+# app: LightCraft 0.22.0 (85807710f)
 """lightcraft-lite: develop photos with LightCraft (ArtCraft's Lightroom) from plain plan lines.
 
 A plan is lines like `look teal-orange`, `exposure 0.5`, `crop 4x5`, `size 1080`; `edit` checks every

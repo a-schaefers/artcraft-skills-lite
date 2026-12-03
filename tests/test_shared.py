@@ -1,5 +1,6 @@
 """The shared core: every skill's scripts/lite.py is a copy of shared/lite.py, and its plan
 helpers behave. Headless and fast (no app needed)."""
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -69,6 +70,24 @@ class Shared(unittest.TestCase):
             # a folder OUT with no ending is left alone
             self.assertEqual(lite.plan_and_out(["material bricks", "/tmp/x/bricks"]),
                              ["material bricks", "/tmp/x/bricks"])
+
+    def test_every_skill_says_which_upstream_and_app_build_it_came_from(self):
+        up = re.compile(r"upstream: midasmatterhorn/artcraft-skills@[0-9a-f]{40} [a-z-]+/$")
+        app = re.compile(r"app: [A-Za-z ]+ \d+\.\d+\.\d+ \([0-9a-f]{9}\)$")
+        skills = sorted(ROOT.glob("*-lite"))
+        self.assertGreaterEqual(len(skills), 17)
+        for d in skills:
+            front = (d / "SKILL.md").read_text().split("\n---\n", 1)[0]
+            meta = [line.strip() for line in front.splitlines() if line.startswith("  ")]
+            ups = [m for m in meta if up.match(m)]
+            apps = [m for m in meta if app.match(m)]
+            self.assertTrue(ups and apps, f"{d.name}/SKILL.md needs metadata upstream: and app: lines")
+            self.assertTrue(ups[0].endswith(" " + d.name.removesuffix("-lite") + "/"), d.name)
+            files = [*(d / "scripts").glob("[a-z][a-z].py"), *(d / "references").glob("*.md")]
+            for f in files:
+                head = f.read_text().splitlines()[:4]
+                for want in ups + apps:
+                    self.assertTrue(any(want in line for line in head), f"{f} lacks: {want}")
 
     def test_png_round_trip(self):
         px = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (10, 20, 30)]

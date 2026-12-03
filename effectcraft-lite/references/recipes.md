@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a effectcraft/ -->
+<!-- app: EffectCraft 0.26.0 (0d9180bc6) -->
 # effectcraft-lite recipes (each one ran on EffectCraft 0.26.0)
 
 Lower third from the built-in template, plus a tag (to .png: one frame, or .mp4):

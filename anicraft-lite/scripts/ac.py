@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a anicraft/
+# app: AniCraft 0.3.0 (86bf7d6bd)
 """anicraft-lite: 2D animation and game sprites with AniCraft (ArtCraft's Adobe Animate) from plan lines.
 
 A plan is lines like `stage 320x240 fps=12 frames=24`, `circle 20 at=40,120 color=#ff3300`,

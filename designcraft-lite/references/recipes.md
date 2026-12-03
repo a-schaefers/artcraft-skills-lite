@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a designcraft/ -->
+<!-- app: DesignCraft 0.22.0 (1cb148f92) -->
 # Recipes (each ran with DesignCraft 0.22.0)
 
 Swap in your own words, colours and pictures. `photo.jpg` stands for the user's picture.

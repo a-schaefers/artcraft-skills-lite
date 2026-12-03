@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a vectorcraft/ -->
+<!-- app: VectorCraft 0.25.1 (513f45a44) -->
 # vectorcraft-lite gotchas (met in testing, VectorCraft 0.25.1)
 
 1. **New shapes take the last paint used.** VectorCraft's default is a white fill and a 1 pt

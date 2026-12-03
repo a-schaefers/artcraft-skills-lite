@@ -40,6 +40,21 @@ to drive the apps at all: the control channels and their handshakes, the command
 registries, the headless CLIs, and the rule to verify every result because the apps are
 alpha. Most of what is right here started there. It's MIT-licensed; go star it.
 
+Every skill here is based on upstream at commit
+[`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a)
+(v2.3.0, 2026-11-28). Each skill's files say so in two machine-readable lines, in the
+SKILL.md frontmatter's `metadata`, as `#` comments at the top of the tool, and as HTML
+comments at the top of each reference:
+
+```
+upstream: midasmatterhorn/artcraft-skills@<full sha> <app>/
+app: <App> <version> (<Flatpak commit, 9 characters>)
+```
+
+`upstream` is the upstream folder the skill drew on, at that commit; `app` is the build the
+tests passed against. Comparing that folder at the sha with upstream's HEAD shows what
+upstream learned since.
+
 This repo is a different cut of the same ground, for a different reader. That depth makes
 each upstream skill 45–60 KB, and a small local model spends much of its context reading it
 before any work starts, then has to speak the control protocol by hand. So here:

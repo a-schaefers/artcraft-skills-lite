@@ -1,6 +1,9 @@
 ---
 name: wordcraft-lite
 description: Write and edit documents with WordCraft (ArtCraft's Microsoft Word, Flatpak on Linux) through one tool, wordcraft-lite. Use for letters, CVs and resumes, reports with a table of contents, essays, screenplays, invoices, templates filled from key=value, mail merge, documents from Markdown, tables, pictures, headers and page numbers, footnotes, find and replace, tracked changes and comments, converting .docx .odt .pdf .md .html .txt, and reading a document back - or when the user mentions WordCraft, Word or a .docx.
+metadata:
+  upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a wordcraft/
+  app: WordCraft 0.19.1 (1dc718877)
 ---
 
 # WordCraft (lite)

@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a filmcraft/ -->
+<!-- app: FilmCraft 0.21.0 (47fe40129) -->
 # Editing in the open app, with the user
 
 Use this when the user wants to watch, or to edit the same timeline with you. Every

@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a filmcraft/ -->
+<!-- app: FilmCraft 0.21.0 (47fe40129) -->
 # Recipes
 
 Every plan below ran in FilmCraft 0.21.0 (`tests/test_fc.py` runs each kind).

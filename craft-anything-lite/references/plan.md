@@ -1,3 +1,5 @@
+<!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a craft-anything/ -->
+<!-- app: Craft Anything 0.6.1 (c57d3bb70) -->
 # craft-anything-lite plan words
 
 A plan is lines, run top to bottom in one Craft Anything process; `#` starts a comment.

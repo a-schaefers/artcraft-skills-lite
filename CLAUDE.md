@@ -20,7 +20,12 @@ default, `deep`/`allow-run` only as explicit plan lines, and it never runs chat,
 setup or engine installs. Each is a
 slimmed-down cut of the upstream midasmatterhorn/artcraft-skills (MIT, a sibling checkout
 at `../artcraft-skills` is the reference for app internals); credit it in the README when
-borrowing from it.
+borrowing from it. Provenance lines (Workbench parses them; `tests/test_shared.py` pins
+them): `upstream: midasmatterhorn/artcraft-skills@<full sha> <app>/` and `app: <App>
+<version> (<9-char Flatpak commit>)`, in SKILL.md frontmatter `metadata`, as `# ` comments
+after the tool's shebang, and as `<!-- -->` comments opening each `references/*.md`, the
+same in every file of a skill. All skills are based on 3d9d630 (v2.3.0). Re-basing on newer
+upstream or re-testing on a new app build means updating them in every file of that skill.
 
 Conventions every skill follows (other tools, e.g. Workbench, rely on them): folder and
 command named `<app>-lite`, SKILL.md well under 8 KB, `scripts/<x>.py` is the tool, it is

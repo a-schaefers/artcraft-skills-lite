@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a wordcraft/
+# app: WordCraft 0.19.1 (1dc718877)
 """wordcraft-lite: write and edit documents with WordCraft (ArtCraft's Word) from plain plan lines.
 
 A plan is lines like `title My Report`, `h1 Introduction`, `p Some **bold** text.`, `row A | B`,
