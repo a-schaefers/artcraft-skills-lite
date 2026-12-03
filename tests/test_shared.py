@@ -1,0 +1,45 @@
+"""The shared core: every skill's scripts/lite.py is a copy of shared/lite.py, and its plan
+helpers behave. Headless and fast (no app needed)."""
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "shared"))
+import lite  # noqa: E402
+
+
+class Shared(unittest.TestCase):
+    def test_every_copy_matches_the_core(self):
+        core = (ROOT / "shared" / "lite.py").read_bytes()
+        copies = sorted(ROOT.glob("*-lite/scripts/lite.py"))
+        self.assertTrue(copies)
+        for c in copies:
+            self.assertEqual(c.read_bytes(), core, f"{c} is out of date: run python3 shared/sync.py")
+
+    def test_settings_peel_off_the_end(self):
+        opts, rest = lite.settings(" clip My File.mp4 from=1:05 to=20 title=\"a b\"")
+        self.assertEqual(rest.strip(), "clip My File.mp4")
+        self.assertEqual(opts, {"from": "1:05", "to": 20, "title": "a b"})
+
+    def test_prose_signatures_give_parameter_names(self):
+        self.assertEqual(lite.prose_params("{control?: id, value?: number, values?: {id: n}, ids?: [photo]} — x"),
+                         {"control", "value", "values", "ids"})
+        self.assertEqual(lite.prose_params("{path?: file (.jpg/.png) | dir?, ids?}"), {"path", "dir", "ids"})
+        self.assertIsNone(lite.prose_params("{kind, ...shape params}"))
+        self.assertIsNone(lite.prose_params("{}"))
+
+    def test_problems_are_all_collected_with_did_you_mean(self):
+        chk = lite.Problems()
+        steps = lite.parse_steps("develop.set valu=1\nnope.cmd\n", chk)
+        lite.check_steps(steps, {"develop.set": "{control?, value?}"}, chk)
+        self.assertEqual(len(chk.items), 2)
+        self.assertIn('did you mean "value"', chk.items[0])
+
+    def test_png_round_trip(self):
+        px = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (10, 20, 30)]
+        self.assertEqual(lite.decode_png(lite.encode_png(2, 2, px)), (2, 2, px))
+
+
+if __name__ == "__main__":
+    unittest.main()

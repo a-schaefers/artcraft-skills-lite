@@ -1,0 +1,724 @@
+#!/usr/bin/env python3
+"""lightcraft-lite: develop photos with LightCraft (ArtCraft's Lightroom) from plain plan lines.
+
+A plan is lines like `look teal-orange`, `exposure 0.5`, `crop 4x5`, `size 1080`; `edit` checks every
+line against LightCraft's own lists, runs them in one headless LightCraft and saves OUT.
+Run with no arguments for help. Standard library only; lite.py sits next to this file.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
+                  fail, fmt, out_path, parse_step, plan_lines, read_plan_text, report, resolve, settings,
+                  sheet)
+
+APP = App("ai.storyteller.lightcraft", "lightcraft-cli")
+STATE = Path(os.environ.get("LIGHTCRAFT_LITE_STATE") or Path.home() / ".cache" / "lightcraft-lite")
+LIVE_PORT = 7981  # not LightCraft's usual 7980, so the user's own open app is never driven
+KINDS = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".avif", ".jxl", ".psd", ".dng")
+FORMAT = {".jpg": "jpeg", ".jpeg": "jpeg", ".png": "png", ".tif": "tiff", ".tiff": "tiff", ".webp": "webp",
+          ".avif": "avif", ".jxl": "jxl", ".psd": "psd", ".dng": "dng"}
+PICTURES = KINDS + (".heic", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2", ".pef", ".srw", ".gif", ".bmp")
+
+# Short names a model reaches for -> develop control ids (any full id from `controls` works too).
+CONTROL_WORDS = {
+    "exposure": "light.exposure", "contrast": "light.contrast", "highlights": "light.highlights",
+    "shadows": "light.shadows", "whites": "light.whites", "blacks": "light.blacks",
+    "saturation": "color.saturation", "vibrance": "color.vibrance", "texture": "effects.texture",
+    "clarity": "effects.clarity", "dehaze": "effects.dehaze", "vignette": "vignette.amount",
+    "grain": "grain.amount", "sharpen": "detail.sharpenAmount", "noise": "detail.nrLuminance",
+    "temp": "wb.temp", "temperature": "wb.temp", "tint": "wb.tint",
+}
+# Look names shared with photocraft-lite and filmcraft-lite's grade -> LightCraft presets.
+LOOKS = {"warm": "lc.warm-glow", "cool": "lc.cool-morning", "vintage": "lc.instant-70s", "fade": "lc.faded-matte",
+         "bw": "lc.bw-high-contrast", "noir": "lc.bw-high-contrast", "sepia": "lc.bw-sepia", "vivid": "lc.vivid-pop",
+         "teal-orange": "lc.teal-orange", "cinematic": "lc.cinematic", "moody": "lc.moody"}
+ASPECTS = ("1x1", "4x5", "5x4", "8.5x11", "5x7", "7x5", "2x3", "3x2", "4x3", "3x4", "16x9", "9x16", "16x10",
+           "original", "free")
+WB = ("asShot", "auto", "daylight", "cloudy", "shade", "tungsten", "fluorescent", "flash")
+AREAS = ("center", "top", "bottom", "left", "right")
+AREA_VALUES = ("exposure", "contrast", "highlights", "shadows", "whites", "blacks", "temp", "tint", "texture",
+               "clarity", "dehaze", "hue", "saturation", "sharpness", "noise")
+ANCHORS = {"top-left": "topLeft", "top": "top", "top-right": "topRight", "left": "left", "middle": "center",
+           "center": "center", "right": "right", "bottom-left": "bottomLeft", "bottom": "bottom",
+           "bottom-right": "bottomRight"}
+CHANNELS = ("master", "red", "green", "blue")
+GRADES = ("shadows", "midtones", "highlights", "global")
+
+USAGE = {
+    "look": "look NAME [strength=0-200]   (names: lightcraft-lite looks)",
+    "profile": "profile NAME [amount=0-200]   (names: lightcraft-lite looks)",
+    "auto": "auto   (LightCraft's automatic tone)",
+    "bw": "bw   (black and white)",
+    "wb": "wb " + "|".join(WB) + ", or wb temp=K [tint=N]",
+    "crop": "crop 1x1|4x5|16x9|9x16|..., or crop X0,Y0,X1,Y1 (0-1 from the top left) [angle=DEG]",
+    "straighten": "straighten DEGREES (-45 to 45), or straighten auto",
+    "rotate": "rotate left|right",
+    "flip": "flip horizontal|vertical",
+    "area": "area center|top|bottom|left|right|X,Y,R [exposure=] [saturation=] ... [invert=true] [size=0-1]",
+    "heal": "heal X,Y [size=0.03]   (X,Y from 0 to 1, from the top left)",
+    "dust": "dust   (find and heal sensor-dust spots)",
+    "curve": "curve master|red|green|blue X,Y X,Y ...   (0-1, e.g. curve master 0,0 0.25,0.2 0.75,0.8 1,1)",
+    "grade": "grade shadows|midtones|highlights|global HUE(0-360) SAT(0-100) [lum=-100..100]",
+    "size": "size LONG_EDGE, or size WxH (exact; crops to that shape), or size percent=50",
+    "quality": "quality 1-100",
+    "watermark": "watermark TEXT [where=bottom-right] [size=0.035] [opacity=0.7]",
+    "metadata": "metadata all|copyright|none",
+    "step": "step ID key=value ...   (any LightCraft command: lightcraft-lite commands WORD)",
+    "control": "CONTROL VALUE, e.g. exposure 0.5 or grading.shadows.hue 200   (lightcraft-lite controls)",
+}
+
+HELP = """lightcraft-lite: edit photos with LightCraft (ArtCraft's Lightroom), checked before anything runs.
+
+  edit IN OUT PLAN       develop IN with the PLAN (a file, or the lines in quotes) and save OUT
+                         (.jpg .png .tif .webp .avif .jxl .psd .dng); IN is never changed
+  batch FOLDER OUTDIR PLAN [--as jpg]   the same PLAN on every picture in FOLDER (skips done ones)
+  check PLAN             report every mistake in a PLAN without running it
+  look FILE [FILE...]    describe pictures: size, brightness, average colour, 3x3 colour grid
+  looks                  list the looks (presets) and profiles
+  looks IN OUT.png [NAME...]   a contact sheet of IN in every look (or the NAMEs), names printed per row
+  controls [WORD]        list develop controls with their ranges (WORD filters)
+  commands [WORD]        list LightCraft's commands (for `step` lines)
+  params ID              one command's parameters
+  start [FILE]           open LightCraft with remote control (its own window and library)
+  show PLAN              apply a PLAN to the photo open in the started app (no saving)
+  do ID [key=value ...]  run one command in the started app
+  save OUT               export the open photo from the started app
+  quit                   close the app that start opened
+
+Plan lines (one per line; # comments ok):
+  look teal-orange            exposure 0.4          contrast 15         crop 4x5
+  wb daylight                 area top exposure=-0.8                    size 1080
+  grade shadows 200 30        curve master 0,0 0.25,0.2 0.75,0.85 1,1   watermark (c) Ann
+  step ID key=value           (any LightCraft command; see: commands WORD)
+Exit status 0 on success, 1 on any problem (the message says what to do next)."""
+
+
+# ---------- what LightCraft offers ----------
+
+_CAT: dict = {}
+
+
+def catalog() -> dict:
+    """Develop controls, presets, profiles and command ids, from LightCraft itself (one process each)."""
+    if not _CAT:
+        lines = APP.cli("run", "develop.controls", "presets.list", "profiles.list", "export.presets")
+        res = {}
+        for ln in lines.splitlines():
+            if ln.startswith("{"):
+                d = json.loads(ln)
+                res[d["command"]] = d.get("result")
+        _CAT["controls"] = {c["id"]: c for c in res["develop.controls"]}
+        _CAT["presets"] = {p["id"]: p for p in res["presets.list"]}
+        _CAT["profiles"] = {p["id"]: p for p in res["profiles.list"]}
+        _CAT["commands"] = {c["id"]: c.get("params") for c in APP.json("commands", "--json")}
+    return _CAT
+
+
+def preset_id(name: str, table: dict) -> str | None:
+    """A preset/profile by id (lc.moody), short id (moody), shared look name (warm) or display name."""
+    low = name.lower().strip()
+    for cand in (low, "lc." + low, LOOKS.get(low, "")):
+        if cand in table:
+            return cand
+    for pid, p in table.items():
+        if p["name"].lower() == low or p["name"].lower().replace(" & ", "-").replace(" ", "-") == low:
+            return pid
+    return None
+
+
+def control_id(word: str) -> str | None:
+    controls = catalog()["controls"]
+    if word in controls:
+        return word
+    if word.lower() in CONTROL_WORDS:
+        return CONTROL_WORDS[word.lower()]
+    tails = [c for c in controls if c.split(".")[-1].lower() == word.lower()]
+    return tails[0] if len(tails) == 1 else None
+
+
+def num(s, where, what, chk, low=None, high=None):
+    try:
+        v = float(s)
+    except (TypeError, ValueError):
+        chk.add(where, f"{what} must be a number, not {json.dumps(s)}")
+        return None
+    if (low is not None and v < low) or (high is not None and v > high):
+        chk.add(where, f"{what} must be from {fmt(low)} to {fmt(high)}, not {fmt(v)}")
+        return None
+    return v
+
+
+def point(s: str, n: int):
+    parts = s.split(",")
+    try:
+        vals = [float(p) for p in parts]
+    except ValueError:
+        return None
+    return vals if len(vals) == n else None
+
+
+# ---------- the plan ----------
+
+def compile_plan(text: str, chk: Problems) -> tuple[list[dict], dict]:
+    """Plan lines -> LightCraft steps [{_where, command, params}] and export options."""
+    cat = catalog()
+    steps, export, seen = [], {}, set()
+    add = lambda where, cmd, **p: steps.append({"_where": where, "command": cmd, "params": p})  # noqa: E731
+
+    for where, line in plan_lines(text):
+        opts, rest = settings(" " + line)
+        rest = rest.strip()
+        head, _, arg = rest.partition(" ")
+        word, arg = head.lower(), arg.strip()
+        if not word:
+            word, arg = rest.lower(), ""
+
+        def no_opts(allowed=()):
+            chk.keys({k: v for k, v in opts.items()}, allowed, where, USAGE.get(word, ""))
+
+        if word == "look":
+            no_opts(("strength",))
+            pid = preset_id(arg, cat["presets"])
+            if not arg:
+                chk.add(where, f"which look? usage: {USAGE['look']}")
+            elif not pid:
+                names = [p.removeprefix("lc.") for p in cat["presets"]] + list(LOOKS)
+                chk.add(where, f'no look "{arg}"{did_you_mean(arg, names)}; list them: lightcraft-lite looks')
+            else:
+                amount = num(opts.get("strength", 100), where, "strength", chk, 0, 200)
+                if amount is not None:
+                    add(where, "preset.apply", id=pid, amount=amount)
+        elif word == "profile":
+            no_opts(("amount",))
+            pid = preset_id(arg, cat["profiles"])
+            if not pid:
+                names = [p.removeprefix("lc.") for p in cat["profiles"]]
+                chk.add(where, f'no profile "{arg}"{did_you_mean(arg, names)}; list them: lightcraft-lite looks')
+            elif (amount := num(opts.get("amount", 100), where, "amount", chk, 0, 200)) is not None:
+                add(where, "develop.profile", id=pid, amount=amount)
+        elif word in ("auto", "bw", "dust"):
+            no_opts()
+            if arg:
+                chk.add(where, f'"{word}" takes nothing after it; usage: {USAGE[word]}')
+            add(where, {"auto": "develop.auto", "bw": "develop.treatment", "dust": "spot.findDust"}[word],
+                **({"bw": True} if word == "bw" else {}))
+        elif word == "wb":
+            no_opts(("temp", "tint"))
+            if arg:
+                mode = {m.lower(): m for m in WB}.get(arg.lower())
+                if not mode:
+                    chk.add(where, f'wb must be one of: {", ".join(WB)} (not "{arg}"){did_you_mean(arg, WB)}')
+                else:
+                    add(where, "develop.wb", mode=mode)
+            else:
+                t = num(opts.get("temp", 6500), where, "temp", chk, 2000, 50000)
+                tint = num(opts.get("tint", 0), where, "tint", chk, -150, 150)
+                if "temp" not in opts and "tint" not in opts:
+                    chk.add(where, f"usage: {USAGE['wb']}")
+                elif t is not None and tint is not None:
+                    add(where, "develop.wb", mode="custom", temp=t, tint=tint)
+        elif word == "crop":
+            no_opts(("angle",))
+            seen.add("crop")
+            rect = point(arg, 4)
+            if rect:
+                if not (all(0 <= v <= 1 for v in rect) and rect[0] < rect[2] and rect[1] < rect[3]):
+                    chk.add(where, "crop X0,Y0,X1,Y1 are fractions 0-1 of the picture, left/top first "
+                                   "(e.g. crop 0.1,0.1,0.9,0.9)")
+                else:
+                    p = {"rect": rect}
+                    if "angle" in opts and (a := num(opts["angle"], where, "angle", chk, -45, 45)) is not None:
+                        p["angle"] = a
+                    add(where, "crop.set", **p)
+            elif re.fullmatch(r"\d+(\.\d+)?x\d+(\.\d+)?", arg):  # as written: 4x5 is portrait, 16x9 wide
+                w, h = (float(v) for v in arg.split("x"))
+                add(where, "crop.aspect", aspect=[w, h])
+            elif arg in ("original", "free"):
+                add(where, "crop.aspect", aspect=arg)
+            else:
+                chk.add(where, f'crop "{arg}"? usage: {USAGE["crop"]}{did_you_mean(arg, ASPECTS)}')
+        elif word == "straighten":
+            no_opts()
+            if arg == "auto":
+                add(where, "crop.autoStraighten")
+            elif (a := num(arg, where, "straighten", chk, -45, 45)) is not None:
+                add(where, "crop.straighten", angle=a)
+        elif word == "rotate":
+            no_opts()
+            if arg not in ("left", "right"):
+                chk.add(where, f"usage: {USAGE['rotate']}  (for a small tilt: straighten DEGREES)")
+            else:
+                add(where, "photo.rotateLeft" if arg == "left" else "photo.rotateRight")
+        elif word == "flip":
+            no_opts()
+            if arg not in ("horizontal", "vertical"):
+                chk.add(where, f"usage: {USAGE['flip']}")
+            else:
+                add(where, "photo.flipHorizontal" if arg == "horizontal" else "photo.flipVertical")
+        elif word == "area":
+            area(where, arg, opts, chk, add)
+        elif word == "heal":
+            no_opts(("size",))
+            pt = point(arg, 2)
+            size = num(opts.get("size", 0.03), where, "size", chk, 0.002, 0.5)
+            if not pt or not all(0 <= v <= 1 for v in pt):
+                chk.add(where, f"usage: {USAGE['heal']}")
+            elif size is not None:
+                add(where, "spot.add", mode="heal", points=[pt], size=size)
+        elif word == "curve":
+            no_opts()
+            chan, _, pts = arg.partition(" ")
+            points = [point(p, 2) for p in pts.split()]
+            if chan not in CHANNELS:
+                chk.add(where, f'curve channel must be one of: {", ".join(CHANNELS)}; usage: {USAGE["curve"]}')
+            elif len(points) < 2 or None in points or not all(0 <= v <= 1 for p in points for v in p):
+                chk.add(where, f"curve needs two or more X,Y points from 0 to 1; usage: {USAGE['curve']}")
+            else:
+                add(where, "develop.curve", channel=chan, points=points)
+        elif word == "grade":
+            no_opts(("lum",))
+            parts = arg.split()
+            if len(parts) != 3 or parts[0] not in GRADES:
+                chk.add(where, f"usage: {USAGE['grade']}")
+            else:
+                hue = num(parts[1], where, "hue", chk, 0, 360)
+                sat = num(parts[2], where, "saturation", chk, 0, 100)
+                vals = {f"grading.{parts[0]}.hue": hue, f"grading.{parts[0]}.sat": sat}
+                if "lum" in opts:
+                    vals[f"grading.{parts[0]}.lum"] = num(opts["lum"], where, "lum", chk, -100, 100)
+                if None not in vals.values():
+                    add(where, "develop.set", values=vals)
+        elif word == "size":
+            no_opts(("percent",))
+            if "percent" in opts:
+                if (p := num(opts["percent"], where, "percent", chk, 1, 400)) is not None:
+                    export.update(percent=p, dontEnlarge=False)
+            elif m := re.fullmatch(r"(\d+)x(\d+)", arg):
+                w, h = int(m.group(1)), int(m.group(2))
+                export.update(width=w, height=h, fit="widthHeight", dontEnlarge=False)
+                export["_exact"] = (w, h, where)
+            elif arg.isdigit():
+                export.update(longEdge=int(arg), dontEnlarge=False)
+            else:
+                chk.add(where, f"usage: {USAGE['size']}")
+        elif word == "quality":
+            no_opts()
+            if (q := num(arg, where, "quality", chk, 1, 100)) is not None:
+                export["quality"] = int(q)
+        elif word == "watermark":
+            no_opts(("where", "size", "opacity"))
+            if not arg:
+                chk.add(where, f"usage: {USAGE['watermark']}")
+            mark = {"text": arg.strip('"')}
+            if "where" in opts:
+                if opts["where"] not in ANCHORS:
+                    chk.add(where, f'where must be one of: {", ".join(ANCHORS)}{did_you_mean(str(opts["where"]), ANCHORS)}')
+                else:
+                    mark["anchor"] = ANCHORS[opts["where"]]
+            if "size" in opts and (s := num(opts["size"], where, "size", chk, 0.005, 0.5)) is not None:
+                mark["size"] = s
+            if "opacity" in opts and (o := num(opts["opacity"], where, "opacity", chk, 0, 1)) is not None:
+                mark["opacity"] = o
+            export["watermark"] = mark
+        elif word == "metadata":
+            no_opts()
+            choice = {"all": "all", "copyright": "copyright", "none": "none"}.get(arg)
+            if not choice:
+                chk.add(where, f"usage: {USAGE['metadata']}")
+            else:
+                export["metadata"] = choice
+        elif word in ("step", "steps"):
+            s = parse_step(where, line.partition(" ")[2], chk)
+            if s:
+                if s["id"] in ("app.export", "export.contactSheet"):
+                    chk.add(where, f'leave out "{s["id"]}": OUT\'s ending decides the file, and size/quality lines '
+                                   "set the rest")
+                else:
+                    check_steps([s], cat["commands"], chk, lookup="lightcraft-lite commands WORD")
+                    steps.append({"_where": where, "command": s["id"], "params": s["params"]})
+        elif cid := control_id(head):
+            no_opts()
+            c = cat["controls"][cid]
+            if (v := num(arg, where, head, chk, c["min"], c["max"])) is not None:
+                add(where, "develop.set", control=cid, value=v)
+        else:
+            words = list(USAGE) + list(CONTROL_WORDS)
+            hint = did_you_mean(head, words + list(cat["controls"]))
+            chk.add(where, f'"{head}" is not a plan word{hint}. Words: {", ".join(w for w in USAGE if w != "control")}, '
+                           f"or a control such as exposure/contrast/saturation (lightcraft-lite controls)")
+    if "_exact" in export and "crop" not in seen:
+        w, h, where = export["_exact"]
+        steps.append({"_where": where, "command": "crop.aspect", "params": {"aspect": [w, h]}})
+    export.pop("_exact", None)
+    return steps, export
+
+
+def area(where, arg, opts, chk, add):
+    """A local adjustment: a soft circle (center, or X,Y,R) or a gradient from an edge to the middle."""
+    allowed = AREA_VALUES + ("invert", "size", "feather")
+    chk.keys({k: v for k, v in opts.items()}, allowed, where, USAGE["area"])
+    vals = {}
+    for k in AREA_VALUES:
+        if k in opts:
+            low, high = (-5, 5) if k == "exposure" else (-100, 100)
+            if (v := num(opts[k], where, k, chk, low, high)) is not None:
+                vals[k] = v
+    if not vals:
+        chk.add(where, f"say what to change in the area, e.g. exposure=0.5; usage: {USAGE['area']}")
+        return
+    size = num(opts.get("size", 0.35), where, "size", chk, 0.02, 1) or 0.35
+    feather = num(opts.get("feather", 50), where, "feather", chk, 0, 100) or 50
+    xyr = point(arg, 3)
+    if arg == "center" or xyr:
+        cx, cy, r = xyr if xyr else (0.5, 0.5, size)
+        add(where, "mask.add", kind="radial", center=[cx, cy], rx=r, ry=r, feather=feather)
+    elif arg in ("top", "bottom", "left", "right"):
+        start = {"top": [0.5, 0], "bottom": [0.5, 1], "left": [0, 0.5], "right": [1, 0.5]}[arg]
+        end = {"top": [0.5, size + 0.15], "bottom": [0.5, 0.85 - size], "left": [size + 0.15, 0.5],
+               "right": [0.85 - size, 0.5]}[arg]
+        add(where, "mask.add", kind="linear", start=start, end=end)
+    else:
+        chk.add(where, f'area "{arg}"? usage: {USAGE["area"]}')
+        return
+    if opts.get("invert") is True:
+        add(where, "mask.invert")
+    add(where, "mask.adjust", values=vals)
+
+
+# ---------- running LightCraft ----------
+
+def run_steps(args: list[str], steps: list[dict]) -> list[dict]:
+    """Run steps in one headless LightCraft; fail naming the plan line of the step that failed."""
+    script = "".join(json.dumps({"command": s["command"], "params": s["params"]}) + "\n" for s in steps)
+    try:
+        out = APP.cli("run", *args, "--script", "-", input=script, ok_codes=(0, 1))
+    except Failed as e:
+        fail(str(e))
+    results = [json.loads(ln) for ln in out.splitlines() if ln.startswith("{")]
+    for s, r in zip(steps, results):
+        if not r.get("ok"):
+            print(f"FAILED at {s['_where']}: {r.get('error')}")
+            print("nothing was saved; fix that line and run again.")
+            sys.exit(1)
+    if len(results) < len(steps):
+        fail("LightCraft stopped early: " + (out.strip().splitlines() or ["no message"])[-1])
+    return results
+
+
+def export_step(dst: Path, export: dict) -> dict:
+    p = {"path": str(dst), "format": FORMAT[dst.suffix.lower()], "longEdge": 0, **export}
+    if "width" in p or "percent" in p:
+        p.pop("longEdge")
+    return {"_where": "saving", "command": "app.export", "params": p}
+
+
+def load_plan(arg: str) -> tuple[list[dict], dict]:
+    text, _ = read_plan_text(arg, words=set(USAGE) | set(CONTROL_WORDS))
+    chk = Problems()
+    steps, export = compile_plan(text, chk)
+    report(chk)
+    return steps, export
+
+
+def cmd_edit(src: str, out: str, plan: str) -> None:
+    try:
+        inp = resolve(src, Path.cwd(), "IN")
+    except Failed as e:
+        fail(str(e))
+    dst = out_path(out, [inp], KINDS)
+    steps, export = load_plan(plan)
+    res = run_steps(["--import", str(inp)], steps + [export_step(dst, export)])
+    done = res[-1]["result"]
+    if not dst.exists():
+        fail(f"LightCraft reported success but {dst} is not there")
+    print(f"saved {dst} ({done['width']}x{done['height']}, {dst.stat().st_size // 1024} KB)")
+
+
+def cmd_batch(folder: str, outdir: str, plan: str, ext: str) -> None:
+    src = Path(folder).expanduser().resolve()
+    dst = Path(outdir).expanduser().resolve()
+    if not src.is_dir():
+        fail(f"no such folder: {src}")
+    if src == dst:
+        fail("OUTDIR must be a different folder from FOLDER, so no picture is overwritten")
+    if "." + ext.lower().lstrip(".") not in KINDS:
+        fail(f"--as {ext}? use one of: {' '.join(k.lstrip('.') for k in KINDS)}")
+    files = sorted(p for p in src.iterdir() if p.suffix.lower() in PICTURES)
+    if not files:
+        fail(f"no pictures in {src}")
+    dst.mkdir(parents=True, exist_ok=True)
+    steps, export = load_plan(plan)
+    made = skipped = 0
+    for f in files:
+        target = dst / (f.stem + "." + ext.lower().lstrip("."))
+        if target.exists():
+            skipped += 1
+            continue
+        res = run_steps(["--import", str(f)], steps + [export_step(target, export)])
+        r = res[-1]["result"]
+        print(f"saved {target} ({r['width']}x{r['height']})")
+        made += 1
+    print(f"done: {made} saved, {skipped} already there (delete them to redo)")
+
+
+def cmd_check(plan: str) -> None:
+    steps, export = load_plan(plan)
+    print(f"ok: {len(steps)} step(s), nothing wrong found")
+
+
+def thumb(path: Path, tmp: Path, size: int = 240) -> tuple[int, int, list]:
+    out = tmp / (path.stem + "-look.png")
+    APP.cli("render", str(path), "-o", str(out), "--size", str(size))
+    return decode_png(out.read_bytes())
+
+
+def cmd_look(files: list[str]) -> None:
+    with tempfile.TemporaryDirectory(dir=STATE_TMP()) as t:
+        for f in files:
+            try:
+                p = resolve(f, Path.cwd(), "FILE")
+                info = picture_size(p)
+                w, h, px = thumb(p, Path(t))
+            except Failed as e:
+                fail(str(e))
+            describe(f"{p.name} ({info})", w, h, px)
+
+
+def picture_size(p: Path) -> str:
+    out = APP.cli("run", "--import", str(p), "catalog.query")
+    for ln in out.splitlines():
+        if ln.startswith("{"):
+            ph = json.loads(ln)["result"]["photos"][0]
+            return f"{ph['width']}x{ph['height']} {ph.get('format', '')}".strip()
+    return "?"
+
+
+def STATE_TMP() -> str:
+    d = STATE / "tmp"
+    d.mkdir(parents=True, exist_ok=True)
+    return str(d)
+
+
+def cmd_looks(args: list[str]) -> None:
+    cat = catalog()
+    if not args:
+        groups: dict = {}
+        for pid, p in cat["presets"].items():
+            groups.setdefault(p["group"], []).append(pid.removeprefix("lc."))
+        print("looks (look NAME [strength=0-200]):")
+        for g, names in groups.items():
+            print(f"  {g}: {', '.join(names)}")
+        print("  short names: " + ", ".join(f"{k}={v.removeprefix('lc.')}" for k, v in LOOKS.items()))
+        print("profiles (profile NAME [amount=0-200]): " + ", ".join(p.removeprefix("lc.") for p in cat["profiles"]))
+        print("see them on your picture: lightcraft-lite looks IN.jpg OUT.png")
+        return
+    if len(args) < 2:
+        fail("usage: looks IN OUT.png [NAME ...]")
+    try:
+        inp = resolve(args[0], Path.cwd(), "IN")
+    except Failed as e:
+        fail(str(e))
+    dst = out_path(args[1], [inp], (".png",))
+    names = args[2:] or [p.removeprefix("lc.") for p in cat["presets"]]
+    ids = []
+    for n in names:
+        pid = preset_id(n, cat["presets"])
+        if not pid:
+            fail(f'no look "{n}"{did_you_mean(n, [p.removeprefix("lc.") for p in cat["presets"]])}')
+        ids.append(pid)
+    with tempfile.TemporaryDirectory(dir=STATE_TMP()) as t:
+        steps = []
+        for i, pid in enumerate(ids):
+            steps += [{"_where": pid, "command": "develop.reset", "params": {}},
+                      {"_where": pid, "command": "preset.apply", "params": {"id": pid}},
+                      {"_where": pid, "command": "app.export",
+                       "params": {"path": f"{t}/{i:03d}.png", "format": "png", "longEdge": 240}}]
+        run_steps(["--import", str(inp)], steps)
+        frames = [decode_png(Path(f"{t}/{i:03d}.png").read_bytes()) for i in range(len(ids))]
+    cols = 6 if len(ids) > 12 else 4 if len(ids) > 4 else len(ids)
+    W, H, px = sheet(frames, cols)
+    dst.write_bytes(encode_png(W, H, px))
+    print(f"saved {dst} ({len(ids)} looks, {cols} per row, left to right):")
+    for r in range(0, len(ids), cols):
+        print(f"  row {r // cols + 1}: " + ", ".join(p.removeprefix("lc.") for p in ids[r:r + cols]))
+
+
+def cmd_controls(word: str | None) -> None:
+    rows = [c for c in catalog()["controls"].values()
+            if not word or word.lower() in c["id"].lower() or word.lower() in c["label"].lower()]
+    if not rows:
+        fail(f'no control matches "{word}"; run controls with no word to list all')
+    short = {v: k for k, v in CONTROL_WORDS.items()}
+    for c in rows:
+        alias = f"  (or: {short[c['id']]})" if c["id"] in short else ""
+        print(f"{c['id']:32} {fmt(c['min'])} to {fmt(c['max'])}, default {fmt(c['default'])}{alias}")
+
+
+def cmd_commands(word: str | None) -> None:
+    cmds = catalog()["commands"]
+    ids = [c for c in cmds if not word or word.lower() in c.lower()]
+    if not ids:
+        fail(f'no command matches "{word}"')
+    for c in ids:
+        print(c)
+
+
+def cmd_params(ident: str) -> None:
+    cmds = catalog()["commands"]
+    if ident not in cmds:
+        fail(f'no command "{ident}"{did_you_mean(ident, cmds)}')
+    print(f"{ident} {cmds[ident]}")
+
+
+# ---------- the open app ----------
+
+def live_port() -> int:
+    try:
+        return json.loads((STATE / "state.json").read_text())["port"]
+    except (OSError, ValueError, KeyError):
+        fail("the app is not started: run lightcraft-lite start")
+
+
+def live(args: list[str], script: str | None = None) -> str:
+    try:
+        return APP.cli("run", "--connect", f"127.0.0.1:{live_port()}", *args, input=script, ok_codes=(0, 1))
+    except Failed as e:
+        fail(f"{e} (is the app still open? run start)")
+
+
+def cmd_start(file: str | None, port: int) -> None:
+    import socket
+    import subprocess
+    import time
+    try:
+        p = (STATE / "state.json")
+        old = json.loads(p.read_text())["port"]
+        socket.create_connection(("127.0.0.1", old), timeout=1).close()
+        print(f"already running on port {old}")
+        return
+    except (OSError, ValueError, KeyError):
+        pass
+    extra = []
+    if file:
+        try:
+            extra.append(str(resolve(file, Path.cwd(), "FILE")))
+        except Failed as e:
+            fail(str(e))
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "config").mkdir(exist_ok=True)
+    log = open(STATE / "app.log", "w")
+    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp",
+                             f"--env=LIGHTCRAFT_CONFIG_DIR={STATE / 'config'}", APP.id, "--memory", "--no-demo",
+                             "--control", str(port), *extra], stdout=log, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(90):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            (STATE / "state.json").write_text(json.dumps({"port": port, "pid": proc.pid}))
+            print(f"LightCraft is open, remote control on port {port}")
+            return
+        except OSError:
+            time.sleep(0.5)
+    fail(f"LightCraft did not start in 45 s; see {STATE / 'app.log'}")
+
+
+def cmd_show(plan: str) -> None:
+    steps, export = load_plan(plan)
+    if export:
+        print("note: size/quality/watermark/metadata lines only matter when saving (save OUT)")
+    script = "".join(json.dumps({"command": s["command"], "params": s["params"]}) + "\n" for s in steps)
+    out = live(["--script", "-"], script)
+    for s, ln in zip(steps, [ln for ln in out.splitlines() if ln.startswith("{")]):
+        r = json.loads(ln)
+        if not r.get("ok"):
+            fail(f"FAILED at {s['_where']}: {r.get('error')}")
+    print(f"ok: {len(steps)} step(s) applied to the open photo")
+
+
+def cmd_do(ident: str, rest: list[str]) -> None:
+    chk = Problems()
+    s = parse_step("do", " ".join([ident, *rest]), chk)
+    if s:
+        check_steps([s], catalog()["commands"], chk, lookup="lightcraft-lite commands WORD")
+    report(chk, then="run")
+    out = live(["--script", "-"], json.dumps({"command": s["id"], "params": s["params"]}) + "\n")
+    for ln in out.splitlines():
+        if ln.startswith("{"):
+            r = json.loads(ln)
+            if not r.get("ok"):
+                fail(r.get("error"))
+            print(json.dumps(r.get("result"))[:2000])
+
+
+def cmd_save(out: str) -> None:
+    dst = out_path(out, [], KINDS)
+    script = json.dumps({"command": "app.export", "params": export_step(dst, {})["params"]}) + "\n"
+    out_ = live(["--script", "-"], script)
+    for ln in out_.splitlines():
+        if ln.startswith("{"):
+            r = json.loads(ln)
+            if not r.get("ok"):
+                fail(r.get("error"))
+            res = r.get("result") or {}
+            if not dst.exists():
+                fail(f"LightCraft reported success but {dst} is not there")
+            dims = f"{res['width']}x{res['height']}, " if "width" in res else ""
+            print(f"saved {dst} ({dims}{dst.stat().st_size // 1024} KB)")
+
+
+def cmd_quit() -> None:
+    import signal
+    try:
+        st = json.loads((STATE / "state.json").read_text())
+    except (OSError, ValueError):
+        fail("no app was started by lightcraft-lite")
+    try:
+        os.killpg(st["pid"], signal.SIGTERM)
+    except (ProcessLookupError, KeyError, PermissionError):
+        pass
+    (STATE / "state.json").unlink(missing_ok=True)
+    print("closed")
+
+
+def main(argv: list[str]) -> None:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(HELP)
+        return
+    cmd, args = argv[0], argv[1:]
+    need = {"edit": 3, "batch": 3, "check": 1, "look": 1, "looks": 0, "controls": 0, "commands": 0, "params": 1,
+            "start": 0, "show": 1, "do": 1, "save": 1, "quit": 0}
+    if cmd not in need:
+        fail(f'no command "{cmd}"{did_you_mean(cmd, need)}; run lightcraft-lite with no arguments for help')
+    port = LIVE_PORT
+    if "--port" in args:
+        i = args.index("--port")
+        port = int(args[i + 1]) if i + 1 < len(args) and args[i + 1].isdigit() else fail("--port needs a number")
+        del args[i:i + 2]
+    ext = "jpg"
+    if "--as" in args:
+        i = args.index("--as")
+        ext = args[i + 1] if i + 1 < len(args) else fail("--as needs an ending, e.g. --as jpg")
+        del args[i:i + 2]
+    if len(args) < need[cmd]:
+        fail(f"{cmd} needs {need[cmd]} argument(s); run lightcraft-lite with no arguments for help")
+    try:
+        {"edit": lambda: cmd_edit(*args[:3]), "batch": lambda: cmd_batch(*args[:3], ext),
+         "check": lambda: cmd_check(args[0]), "look": lambda: cmd_look(args), "looks": lambda: cmd_looks(args),
+         "controls": lambda: cmd_controls(args[0] if args else None),
+         "commands": lambda: cmd_commands(args[0] if args else None), "params": lambda: cmd_params(args[0]),
+         "start": lambda: cmd_start(args[0] if args else None, port), "show": lambda: cmd_show(args[0]),
+         "do": lambda: cmd_do(args[0], args[1:]), "save": lambda: cmd_save(args[0]), "quit": cmd_quit}[cmd]()
+    except Failed as e:
+        fail(str(e))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

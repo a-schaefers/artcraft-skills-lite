@@ -3,7 +3,7 @@
 # Claude Code and/or OpenCode. Safe to run again: it refreshes what it installed.
 #
 # Usage: ./install.sh [--claude] [--opencode] [--skip-app] [--force] [SKILL...]
-#   SKILL       photocraft-lite, filmcraft-lite (default: all)
+#   SKILL       photocraft-lite, filmcraft-lite, lightcraft-lite, ... (default: all; see all_skills)
 #   no --claude/--opencode: both
 #   --skip-app  don't touch Flatpak (the apps are already installed)
 #   --force     replace a skill folder of the same name that this script didn't make
@@ -14,7 +14,8 @@ remote="artcraft-oci"
 remote_url="https://getartcraft.com/artcraft-oci.flatpakrepo"
 # skill  Flatpak app id  tool script
 all_skills="photocraft-lite:ai.storyteller.photocraft:pc.py
-filmcraft-lite:ai.storyteller.filmcraft:fc.py"
+filmcraft-lite:ai.storyteller.filmcraft:fc.py
+lightcraft-lite:ai.storyteller.lightcraft:lc.py"
 
 claude=false; opencode=false; skip_app=false; force=false; wanted=()
 for arg in "$@"; do
