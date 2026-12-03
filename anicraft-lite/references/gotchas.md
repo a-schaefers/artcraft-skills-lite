@@ -19,3 +19,10 @@
    empty 640x480 document instead.
 9. **The open app only writes inside one folder per connection** ("outside the folder
    automation may write to"); `save` asks for OUT's own folder.
+10. **Things turn about their centre by default.** A leg spun without `pivot=top` swings
+    from mid-thigh. AniCraft keeps a transformation point per object; `pivot=` sets it.
+11. **A loop doubles its first frame** when the last frame equals frame 1 (a 360° spin,
+    a move that returns). `stage ... loop=true` builds the extra frame and leaves it out.
+12. **`look`'s x/y/centre covers every object together**, so a still background hides a
+    moving object. `look OUT FRAMES --only NAME` shows one object alone.
+13. **`shake` is random jitter;** for a smooth back-and-forth turn use `wiggle`.

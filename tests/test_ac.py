@@ -101,7 +101,7 @@ class Headless(unittest.TestCase):
                 "frame 2\ncircle 10 at=48,32 color=#ff0000\nframe 3 keep=true\nrect 8x8 at=32,8 color=#000000")
         r = self.ac("make", plan, str(out) + "/")
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("3 PNG frames", r.stdout)
+        self.assertIn("3 PNG frames: frame_00001.png, frame_00002.png, frame_00003.png", r.stdout)
         self.assertAlmostEqual(red_centre(out / "frame_00001.png")[0], 16, delta=2)
         self.assertAlmostEqual(red_centre(out / "frame_00002.png")[0], 48, delta=2)
         self.assertAlmostEqual(red_centre(out / "frame_00003.png")[0], 48, delta=2)  # kept frame 2
@@ -140,16 +140,60 @@ class Headless(unittest.TestCase):
         plan = ("stage 320x240 fps=12 frame=24\ncirle 20\ncircle 20 at=40 colour=#ff0000\n"
                 "move to=280 frames=12-1 ease=quadinout\nfade to=150\neffect sparkle\ntext\nimage nothere.png\n"
                 "step draw.rect x=1 y=2 w=3 hh=4\nstep file.export_gif path=/tmp/x.gif\nwobble\n"
-                "text Hi font=DejaVu")
+                "text Hi font=DejaVu\nstar 10 color=red\nscale to=50 frames=1-40 ease=Bouncy")
         r = self.ac("make", plan, out)
         self.assertEqual(r.returncode, 1)
         for text in ('did you mean "frames"', 'did you mean "circle"', 'did you mean "color"',
                      "at must be X,Y", "frames must be A-B", "move needs to=X,Y", "to must be at most 100",
                      "effect must be one of", "text needs words", "no such file", 'did you mean "h"',
                      'leave out "file.export_gif"', '"wobble" is not a plan word', 'did you mean "DejaVu Sans"',
+                     "red is color=#ff0000", 'did you mean "BounceOut"',
                      "nothing was saved"):
             self.assertIn(text, r.stdout)
+        lines = r.stdout.splitlines()
+        self.assertEqual(sum(1 for x in lines if x.strip().startswith("line 5:")), 1)  # fade to=150: one message
+        self.assertNotIn("Words:", next(x for x in lines if '"cirle"' in x))
+        r = self.ac("check", "stage 100x100 frames=24\ncircle 5\nmove to=9,9 frames=1-40")
+        self.assertIn("line 3: this uses frame 40 but the stage has frames=24", r.stdout)
         self.assertFalse(out.exists())
+
+    def test_pivot_turns_about_the_point_given(self):
+        out = self.tmp / "leg.gif"
+        plan = ("stage 100x100 fps=10 frames=10\nrect 10x60 at=50,50 color=#ff0000 name=leg pivot=top\n"
+                "spin degrees=90 frames=1-10")
+        self.assertEqual(self.ac("make", plan, out).returncode, 0)
+        self.ac("frame", out, 10, self.tmp / "f10.png")
+        x, y = red_centre(self.tmp / "f10.png")
+        self.assertAlmostEqual(x, 25, delta=3)  # turned about its top (50,20), not its centre
+        self.assertAlmostEqual(y, 20, delta=3)
+
+    def test_wiggle_loops_without_a_doubled_frame(self):
+        out = self.tmp / "walk"
+        plan = ("stage 100x100 fps=12 frames=12 background=none loop=true\n"
+                "rect 10x50 at=50,45 color=#ff0000 pivot=top\nwiggle degrees=30 times=1")
+        r = self.ac("make", plan, str(out) + "/")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("12 frame(s)", r.stdout)
+        self.assertIn("loops without a doubled frame", r.stdout)
+        self.assertEqual(len(list(out.glob("*.png"))), 12)
+        c = [red_centre(out / f"frame_{n:05}.png") for n in (1, 4, 7, 10, 12)]
+        self.assertAlmostEqual(c[0][0], c[2][0], delta=1)       # back at the start halfway
+        self.assertLess(c[1][0], c[0][0] - 5)                   # swings one way...
+        self.assertGreater(c[3][0], c[0][0] + 5)                # ...then the other
+        self.assertGreater(c[4][0], c[0][0] + 2)                # frame 12 is not frame 1 again
+
+    def test_look_one_object_and_transparency(self):
+        out = self.tmp / "b.gif"
+        self.ac("make", "stage 200x100 frames=10\nrect 200x20 at=100,90 color=#00aa00\n" + BALL.split("\n", 1)[1], out)
+        r = self.ac("look", out, 1, 10, "--only", "ball").stdout
+        self.assertIn("solid background", r)
+        self.assertIn("ball: x 10-29", r)
+        self.assertIn("ball: x 170-189", r)
+        self.assertIn('no object named "bal"', self.ac("look", out, 1, "--only", "bal").stdout)
+        sheet = self.tmp / "s.png"
+        self.ac("make", BALL.replace("#ffffff", "none"), sheet)
+        self.assertRegex(self.ac("look", sheet).stdout, r"s.png \(the saved file\): \d+% transparent")
+        self.assertIn("no such file", self.ac("look", self.tmp / "nope.gif").stdout)
 
     def test_overlapping_changes_are_refused(self):
         r = self.ac("check", BALL + "shake frames=3-6\n")

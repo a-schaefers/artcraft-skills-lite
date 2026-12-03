@@ -9,14 +9,31 @@ every mistake without running.
 
 | Line | Does |
 |---|---|
-| `stage WxH [fps=24] [frames=N \| seconds=S] [background=#rrggbb\|none]` | the picture size (default 640x480), speed and length. Without frames/seconds the animation is as long as its last change. `none`: see-through PNG frames, sprite sheets, WebP, APNG and Lottie (GIF and MP4 can't be see-through) |
-| `output [scale=1] [loop=true\|false\|N] [columns=8] [padding=0]` | saving: scale every frame, how a GIF/WebP/APNG loops, sprite-sheet columns and the gap between frames |
+| `stage WxH [fps=24] [frames=N \| seconds=S] [background=#rrggbb\|none] [loop=true]` | the picture size (default 640x480), speed and length. Without frames/seconds the animation is as long as its last change. `none`: see-through PNG frames, sprite sheets, WebP, APNG and Lottie (GIF and MP4 can't be see-through). `loop=true`: for anything that repeats; see Loops below |
+| `output [scale=1] [repeat=true\|false\|N] [columns=8] [padding=0]` | saving: scale every frame, how often a GIF/WebP/APNG plays (true = forever, the default), sprite-sheet columns and the gap between frames |
+
+## Loops
+
+A repeating animation must not show the same picture twice where it wraps around (frame
+N equal to frame 1 makes a hitch). With `stage ... loop=true` the tool builds one extra
+frame after the last, equal to frame 1, and doesn't save it: every change that ends on the
+stage's last frame (or covers all frames) ends on that unsaved frame instead. So
+`spin turns=1`, `wiggle`, or `move` out over 1-12 and back over 13-24 loop smoothly. Without
+`loop=true`, the last frame equals the first.
 
 ## Objects
 
 Each object line is one object on its own layer; later lines are in front. Common
-settings: `at=X,Y`, `name=` (to animate it later with `on=NAME`), `rotate=DEG`,
-`opacity=0-100`, `size=PERCENT` (starting scale; for text, `size` is the font size).
+settings: `at=X,Y`, `name=` (to animate it later with `on=NAME`, and to `look --only`
+it), `rotate=DEG`, `opacity=0-100`, `size=PERCENT` (starting scale; for text, `size` is
+the font size), `pivot=` (below). Colours are `#rrggbb`; a name like `red` is refused with
+its hex.
+
+`pivot=center|top|bottom|left|right|top-left|top-right|bottom-left|bottom-right|X,Y` is the
+point the object turns and scales about (default: its centre). Named points are on the
+object's box as drawn (for a line also `start` and `end`; for text give X,Y). A leg or arm
+needs `pivot=top`, a pendulum rod `pivot=start`, something growing from the ground
+`pivot=bottom`. `spin`, `wiggle` and `scale` also take `pivot=`; an object has one pivot.
 
 | Line | Settings |
 |---|---|
@@ -41,8 +58,9 @@ Before a change starts, the property holds its starting value (or `from=`).
 | Line | Does |
 |---|---|
 | `move to=X,Y [from=X,Y]` | travel (the centre) |
-| `spin [turns=1 \| degrees=360]` | turn, added to the current angle (negative: the other way) |
-| `scale to=P [from=P]` | grow/shrink, percent of the drawn size; `to=5,100` scales width and height apart (a coin flip) |
+| `spin [turns=1 \| degrees=360] [pivot=]` | turn, added to the current angle (negative: the other way) |
+| `wiggle [degrees=15] [times=2] [pivot=]` | swing back and forth `times` times (+degrees, then -degrees), smoothly, ending where it began: legs, arms, pendulums, a waving hand, a wobbling sign. Negative degrees swing the other way first (the second leg) |
+| `scale to=P [from=P] [pivot=]` | grow/shrink, percent of the drawn size; `to=5,100` scales width and height apart (a coin flip) |
 | `fade to=0-100 [from=]` | opacity |
 | `tint to=#rrggbb [amount=100]` | colour wash |
 | `brightness to=-100..100` | darker/lighter |

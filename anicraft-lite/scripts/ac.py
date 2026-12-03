@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -37,12 +38,17 @@ EASE_ALIASES = {"in": "QuadIn", "out": "QuadOut", "inout": "QuadInOut", "in-out"
                 "easeinout": "QuadInOut", "bounce": "BounceOut", "elastic": "ElasticOut", "back": "BackOut",
                 "none": "Linear"}
 SHAPES = ("rect", "ellipse", "circle", "star", "polygon", "line", "path", "text", "image")
-ANIMS = ("move", "spin", "scale", "fade", "tint", "brightness", "shake", "morph")
+ANIMS = ("move", "spin", "wiggle", "scale", "fade", "tint", "brightness", "shake", "morph")
 EFFECTS = {"glow": "glow", "shadow": "drop_shadow", "blur": "blur", "bevel": "bevel"}
-COMMON = ("at", "name", "rotate", "opacity", "size")  # size = starting scale, percent
+COMMON = ("at", "name", "rotate", "opacity", "size", "pivot")  # size = starting scale, percent
+PIVOTS = {"center": (0.5, 0.5), "middle": (0.5, 0.5), "top": (0.5, 0), "bottom": (0.5, 1), "left": (0, 0.5), "right": (1, 0.5),
+          "top-left": (0, 0), "top-right": (1, 0), "bottom-left": (0, 1), "bottom-right": (1, 1)}
+NAMED_COLORS = {"red": "#ff0000", "green": "#00aa00", "blue": "#0000ff", "yellow": "#ffff00", "orange": "#ff8800",
+                "purple": "#8800cc", "pink": "#ff66aa", "black": "#000000", "white": "#ffffff", "gray": "#808080",
+                "grey": "#808080", "cyan": "#00ffff", "magenta": "#ff00ff", "brown": "#8b4513", "gold": "#ffcc00"}
 
 USAGE = {
-    "stage": "stage WxH [fps=24] [frames=N | seconds=S] [background=#ffffff|none]",
+    "stage": "stage WxH [fps=24] [frames=N | seconds=S] [background=#ffffff|none] [loop=true]",
     "rect": "rect WxH [at=X,Y] [color=#rrggbb] [stroke=#rrggbb] [thick=2] [radius=0] [name=] [rotate=] [opacity=]",
     "ellipse": "ellipse WxH [at=X,Y] [color=] [stroke=] [thick=] [name=]",
     "circle": "circle RADIUS [at=X,Y] [color=] [stroke=] [thick=] [name=]",
@@ -53,7 +59,8 @@ USAGE = {
     "text": "text WORDS [size=32] [color=#000000] [font=] [bold=true] [italic=true] [at=X,Y] [name=]",
     "image": "image FILE (.png .jpg .svg) [width=W | size=PERCENT] [at=X,Y] [name=]",
     "move": "move to=X,Y [from=X,Y] [frames=A-B] [ease=QuadInOut] [on=NAME]",
-    "spin": "spin [turns=1 | degrees=360] [frames=A-B] [ease=] [on=NAME]",
+    "spin": "spin [turns=1 | degrees=360] [pivot=top|bottom|...|X,Y] [frames=A-B] [ease=] [on=NAME]",
+    "wiggle": "wiggle [degrees=15] [times=2] [pivot=top|bottom|...|X,Y] [frames=A-B] [on=NAME]   (swing back and forth)",
     "scale": "scale to=PERCENT [from=PERCENT] [frames=A-B] [ease=] [on=NAME]   (or to=X,Y for width,height %)",
     "fade": "fade to=0-100 [from=0-100] [frames=A-B] [ease=] [on=NAME]   (opacity %)",
     "tint": "tint to=#rrggbb [amount=100] [frames=A-B] [on=NAME]",
@@ -62,7 +69,7 @@ USAGE = {
     "morph": "morph rect WxH|ellipse WxH|circle R|star R|polygon R [at=X,Y] [color=] frames=A-B [ease=] [on=NAME]",
     "effect": "effect glow|shadow|blur|bevel [color=] [blur=8] [strength=100] [distance=4] [angle=45] [on=NAME]",
     "frame": "frame N [keep=true]   (then draw that frame's pictures; `frame end` stops)",
-    "output": "output [scale=1] [loop=true|false|N] [columns=8] [padding=2]",
+    "output": "output [scale=1] [repeat=true|false|N] [columns=8] [padding=0]",
     "step": "step ID key=value ...   (any AniCraft command: anicraft-lite commands WORD)",
 }
 
@@ -74,7 +81,8 @@ HELP = """anicraft-lite: 2D animation and game sprites with AniCraft (ArtCraft's
   check PLAN             report every mistake in a PLAN without running it
   export DOC OUT         save a .anicraft document as any of the OUT kinds above
   info FILE              size, frame rate, frames and layers of a document (or of what make saved)
-  look FILE [FRAME...]   colours of frames (1 = first): brightness, average, 3x3 grid
+  look FILE [FRAME...] [--only NAME]   colours of frames (1 = first), 3x3 grid, where things are;
+                         --only NAME: one object alone (its name= on its drawing line)
   frame FILE N OUT.png   save frame N as a picture
   sheet FILE OUT.png [N] N frames in one picture to look at (default 8), frames printed per row
   commands [WORD]        AniCraft's commands (for `step` lines)
@@ -119,9 +127,20 @@ def ease(v, where: str, chk: Problems):
         return low[key]
     if key in EASE_ALIASES:
         return EASE_ALIASES[key]
+    fam = [f for f in EASE_FAMILIES if key[:4] == f.lower()[:4]]
+    hint = f'; did you mean "{fam[0]}Out"?' if fam else did_you_mean(s, EASES)
     chk.add(where, f'ease must be one of: Linear, Smooth, or {"/".join(EASE_FAMILIES)} + In/Out/InOut '
-                   f'such as QuadInOut or BounceOut (not "{s}"){did_you_mean(s, EASES)}')
+                   f'such as QuadInOut or BounceOut (not "{s}"){hint}')
     return None
+
+
+def color(chk: Problems, d: dict, key: str, where: str, default=None):
+    """#rrggbb, with the hex for a colour name ("red" -> #ff0000)."""
+    v = d.get(key, default)
+    if isinstance(v, str) and v.lower() in NAMED_COLORS:
+        chk.add(where, f"{key} must look like #rrggbb: {v} is {key}={NAMED_COLORS[v.lower()]}")
+        return default
+    return chk.color(d, key, where, default)
 
 
 def nums(s, n: int):
@@ -180,7 +199,8 @@ class Plan:
         self.output = {}
         self.names: dict = {}
         self.existing = existing      # info of a document given with --on
-        self.ends = [1]
+        self.ends = [(1, "")]        # (frame, line) of every frame the plan reaches
+        self.loop = False
         frames_block, current = None, None
         last_obj = None
         for where, line in plan_lines(text):
@@ -222,7 +242,7 @@ class Plan:
                     continue
                 current = {"n": n, "keep": chk.flag(opts, "keep", where), "where": where, "draws": []}
                 entries.append(current)
-                self.ends.append(n)
+                self.ends.append((n, where))
             elif word in SHAPES:
                 o = self.shape(where, word, arg, opts, in_frame=current is not None)
                 if o is None:
@@ -251,18 +271,20 @@ class Plan:
                     self.anim(where, word, arg, opts, target)
             else:
                 words = list(USAGE)
-                chk.add(where, f'"{word}" is not a plan word{did_you_mean(word, words)}. Words: {", ".join(words)}')
-        self.length = self.frames or max(self.ends)
-        for e in self.ends:
+                hint = did_you_mean(word, words)
+                chk.add(where, f'"{word}" is not a plan word{hint}' +
+                        ("" if hint else f'. Words: {", ".join(words)}'))
+        self.length = self.frames or max(e for e, _ in self.ends)
+        for e, at in self.ends:
             if self.frames and e > self.frames:
-                chk.add("stage", f"the plan uses frame {e} but the stage has frames={self.frames}: "
-                                 f"raise frames= or end the animation sooner")
-                break
+                chk.add(at or "stage", f"this uses frame {e} but the stage has frames={self.frames}: "
+                                       f"raise frames= on the stage line or end it sooner")
 
     # --- lines ---
     def stage(self, where, arg, opts):
         chk = self.chk
-        chk.keys(opts, ("fps", "frames", "seconds", "background"), where, USAGE["stage"])
+        chk.keys(opts, ("fps", "frames", "seconds", "background", "loop"), where, USAGE["stage"])
+        self.loop = chk.flag(opts, "loop", where)
         if arg:
             wh = size_wh(arg)
             if not wh or not (16 <= wh[0] <= 8192 and 16 <= wh[1] <= 8192):
@@ -278,20 +300,22 @@ class Plan:
         bg = opts.get("background", "#ffffff")
         if bg == "none":
             self.bg = None
-        elif chk.color(opts, "background", where, "#ffffff"):
+        elif color(chk, opts, "background", where, "#ffffff"):
             self.bg = bg
 
     def out_line(self, where, arg, opts):
         chk = self.chk
-        chk.keys(opts, ("scale", "loop", "columns", "padding"), where, USAGE["output"])
+        if "loop" in opts and "repeat" not in opts:  # an older name for repeat=
+            opts["repeat"] = opts.pop("loop")
+        chk.keys(opts, ("scale", "repeat", "columns", "padding"), where, USAGE["output"])
         if arg:
             chk.add(where, f'"{arg}"? usage: {USAGE["output"]}')
         if "scale" in opts:
             self.output["scale"] = chk.number(opts, "scale", where, 1, 0.05, 16)
-        if "loop" in opts:
-            v = opts["loop"]
+        if "repeat" in opts:
+            v = opts["repeat"]
             if not (isinstance(v, bool) or (isinstance(v, int) and v >= 1)):
-                chk.add(where, "loop must be true, false or how many times it plays")
+                chk.add(where, "repeat must be true (forever), false (play once) or how many times it plays")
             else:
                 self.output["loop"] = v
         for k in ("columns", "padding"):
@@ -320,8 +344,8 @@ class Plan:
                 chk.add(where, f"at must be X,Y (the centre, from the top left), like at=160,120")
             else:
                 cx, cy = at
-        fill = chk.color(opts, "color", where, "#000000" if kind in ("text", "line") else "#3080ff")
-        stroke = chk.color(opts, "stroke", where, None)
+        fill = color(chk, opts, "color", where, "#000000" if kind in ("text", "line") else "#3080ff")
+        stroke = color(chk, opts, "stroke", where, None)
         thick = chk.number(opts, "thick", where, 3 if kind == "line" else 2, 0.1, 200)
         style = {"fill": fill, "stroke": stroke, "stroke_width": thick, "object": True}
         if kind in ("rect", "ellipse"):
@@ -333,11 +357,13 @@ class Plan:
             if kind == "rect" and "radius" in opts:
                 p["radius"] = chk.number(opts, "radius", where, 0, 0, 10000)
             o.draw.append((f"draw.{kind}", p))
+            o.box = wh
         elif kind == "circle":
             r = self.positive(arg, where, kind)
             if r is None:
                 return None
             o.draw.append(("draw.ellipse", {"x": cx - r, "y": cy - r, "w": 2 * r, "h": 2 * r, **style}))
+            o.box = (2 * r, 2 * r)
         elif kind in ("star", "polygon"):
             r = self.positive(arg, where, kind)
             if r is None:
@@ -348,6 +374,7 @@ class Plan:
             if kind == "star" and "inner" in opts:
                 p["point_size"] = chk.number(opts, "inner", where, 0.5, 0.05, 1)
             o.draw.append(("draw.star", p))
+            o.box = (2 * r, 2 * r)
         elif kind == "line":
             pts = arg.split()
             a = nums(pts[0], 2) if len(pts) == 2 else None
@@ -358,6 +385,8 @@ class Plan:
             o.draw.append(("draw.line", {"x0": a[0], "y0": a[1], "x1": b[0], "y1": b[1], "stroke": fill,
                                          "stroke_width": thick, "object": True}))
             cx, cy = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+            o.box = (abs(b[0] - a[0]), abs(b[1] - a[1]))
+            o.ends = (a, b)
         elif kind == "path":
             if not re.match(r"^[Mm]\s*-?\d", arg):
                 chk.add(where, f"path needs SVG path data starting with M; usage: {USAGE['path']}")
@@ -398,6 +427,8 @@ class Plan:
                     chk.add(where, "width= works for .png/.jpg pictures; for .svg use size=PERCENT")
                 elif w:
                     scale = w / wh[0]
+            if image_size(f):
+                o.box = image_size(f)  # as drawn; the starting scale is applied in pivot()
             o.draw.append(("file.import", {"path": str(f), "cx": cx, "cy": cy}))
             o.state["scale"] = scale * 100
         start = 100.0 if kind == "text" else chk.number(opts, "size", where, 100, 1, 10000)
@@ -406,11 +437,38 @@ class Plan:
         o.state.update({"x": cx, "y": cy, "scale_x": start, "scale_y": start,
                         "rotation": chk.number(opts, "rotate", where, 0, -36000, 36000),
                         "alpha": chk.number(opts, "opacity", where, 100, 0, 100)})
+        if "pivot" in opts:
+            self.pivot(where, o, opts["pivot"])
         if in_frame:
             o.state["in_frame"] = True
         else:
             self.names[name] = o
         return o
+
+    def pivot(self, where, o, v):
+        """pivot=top|bottom|...|X,Y: the point it turns and scales about (stage X,Y as drawn)."""
+        xy = nums(v, 2)
+        if xy:
+            pt = xy
+        elif str(v) in ("start", "end") and getattr(o, "ends", None):
+            pt = o.ends[0] if v == "start" else o.ends[1]
+        elif str(v) in PIVOTS:
+            box = getattr(o, "box", None)
+            if not box:
+                self.chk.add(where, f"pivot={v} needs a known size: for {o.kind} give pivot=X,Y")
+                return
+            fx, fy = PIVOTS[str(v)]
+            sc = o.state.get("scale_x", 100) / 100
+            pt = (o.state["x"] + (fx - 0.5) * box[0] * sc, o.state["y"] + (fy - 0.5) * box[1] * sc)
+        else:
+            names = list(PIVOTS) + (["start", "end"] if o.kind == "line" else [])
+            self.chk.add(where, f'pivot must be X,Y or one of: {", ".join(names)} (not "{v}")'
+                                f"{did_you_mean(str(v), names)}")
+            return
+        if getattr(o, "pivot_at", None) and tuple(o.pivot_at) != tuple(pt):
+            self.chk.add(where, f'"{o.name}" already has another pivot: give pivot= once, on its drawing line')
+            return
+        o.pivot_at = tuple(pt)
 
     def positive(self, arg, where, kind):
         try:
@@ -432,12 +490,13 @@ class Plan:
                                 f"usage: {USAGE[word]}")
             return None
         a, b = int(m.group(1)), int(m.group(2))
-        self.ends.append(b)
+        self.ends.append((b, where))
         return a, b
 
     def anim(self, where, word, arg, opts, o):
         chk = self.chk
-        allowed = {"move": ("to", "from"), "spin": ("turns", "degrees"), "scale": ("to", "from"),
+        allowed = {"move": ("to", "from"), "spin": ("turns", "degrees", "pivot"), "scale": ("to", "from", "pivot"),
+                   "wiggle": ("degrees", "times", "pivot"),
                    "fade": ("to", "from"), "tint": ("to", "amount"), "brightness": ("to",), "shake": ("amount",),
                    "morph": ("at", "color", "points", "inner", "sides")}[word]
         chk.keys(opts, allowed + ("frames", "ease", "on"), where, USAGE[word])
@@ -445,6 +504,8 @@ class Plan:
             chk.add(where, f'"{arg}" is not key=value; usage: {USAGE[word]}')
         sp = self.span(where, opts, word)
         e = ease(opts.get("ease"), where, chk)
+        if "pivot" in opts and word in ("spin", "scale", "wiggle"):
+            self.pivot(where, o, opts["pivot"])
         if word == "morph":
             if o.kind not in ("rect", "ellipse", "circle", "star", "polygon"):
                 chk.add(where, "morph works on rect, ellipse, circle, star and polygon (not text, image or path)")
@@ -486,6 +547,9 @@ class Plan:
             turns = chk.number(opts, "turns", where, None, -1000, 1000)
             d = deg if deg is not None else 360 * (turns if turns is not None else 1)
             vals = {"rotation": (None, ("+", d))}
+        elif word == "wiggle":
+            vals = {"wiggle": (chk.number(opts, "degrees", where, 15, -360, 360),
+                               chk.number(opts, "times", where, 2, 0.5, 1000))}
         elif word == "scale":
             def pct(v):
                 p = nums(v, 2) or ([nums(v, 1)[0]] * 2 if nums(v, 1) else None)
@@ -499,21 +563,24 @@ class Plan:
             to = chk.number(opts, "to", where, None, 0, 100)
             fr = chk.number(opts, "from", where, None, 0, 100)
             if to is None:
-                chk.add(where, f"fade needs to=0-100 (opacity %); usage: {USAGE['fade']}")
+                if "to" not in opts:
+                    chk.add(where, f"fade needs to=0-100 (opacity %); usage: {USAGE['fade']}")
                 return
             vals = {"alpha": (fr, to)}
         elif word == "tint":
-            col = chk.color(opts, "to", where, None)
+            col = color(chk, opts, "to", where, None)
             amount = chk.number(opts, "amount", where, 100, 0, 100)
             if not col:
-                chk.add(where, f"tint needs to=#rrggbb; usage: {USAGE['tint']}")
+                if "to" not in opts:
+                    chk.add(where, f"tint needs to=#rrggbb; usage: {USAGE['tint']}")
                 return
             r, g, b = (int(col[i:i + 2], 16) for i in (1, 3, 5))
             vals = {"tint": (None, amount), "tint_red": (None, r), "tint_green": (None, g), "tint_blue": (None, b)}
         elif word == "brightness":
             to = chk.number(opts, "to", where, None, -100, 100)
             if to is None:
-                chk.add(where, f"usage: {USAGE['brightness']}")
+                if "to" not in opts:
+                    chk.add(where, f"brightness needs to=-100..100; usage: {USAGE['brightness']}")
                 return
             vals = {"brightness": (None, to)}
         elif word == "shake":
@@ -534,7 +601,7 @@ class Plan:
         blur = chk.number(opts, "blur", where, 8, 0, 255)
         f["blur_x"] = f["blur_y"] = blur
         if arg != "blur":
-            if "color" in opts and chk.color(opts, "color", where):
+            if "color" in opts and color(chk, opts, "color", where):
                 f["color"] = opts["color"] if arg != "bevel" else None
                 if arg == "bevel":
                     f.pop("color")
@@ -547,7 +614,9 @@ class Plan:
 
     # --- AniCraft script ---
     def steps(self) -> list[dict]:
-        L = self.length
+        # loop=true: one more frame is built, equal to frame 1, and left out when saving, so the
+        # saved frames repeat without a doubled frame. Changes ending on the last frame end there.
+        L = self.length + 1 if self.loop else self.length
         out: list[dict] = []
         add = lambda where, cmd, **p: out.append({"_where": where, "cmd": cmd, "params": p})  # noqa: E731
         if self.existing is None:
@@ -598,7 +667,7 @@ class Plan:
                 add(w, "timeline.resize_span", frames=L, frame=0)
             for where, _, a in o.anims:
                 (A, B), e = a["span"], a["ease"]
-                B = B or L
+                B = self.end(B, L)
                 if A > 1:
                     add(where, "timeline.insert_keyframe", frame=A - 1)
                 add(where, "timeline.insert_blank_keyframe", frame=B - 1)
@@ -616,8 +685,13 @@ class Plan:
             tr.update(sx=st["scale_x"] / 100, sy=st["scale_y"] / 100)
         if st["rotation"]:
             tr["rotation"] = st["rotation"]
+        rot = tr.pop("rotation", None)
         if tr:
             add(w, "element.set_transform", **tr)
+        if getattr(o, "pivot_at", None):
+            add(w, "modify.transformation_point", x=o.pivot_at[0], y=o.pivot_at[1])
+        if rot:
+            add(w, "element.set_transform", rotation=rot)
         if st["alpha"] != 100:
             add(w, "element.set_alpha", alpha=st["alpha"] / 100)
         if o.effects:
@@ -634,7 +708,16 @@ class Plan:
         last_end: dict = {}
         for where, word, a in o.anims:
             A, B = a["span"]
-            B = B or L
+            B = self.end(B, L)
+            if word == "wiggle":  # a key every frame: a sine swing that ends where it began
+                deg, times = a["vals"]["wiggle"]
+                self.key(add, where, "rotation", cur["rotation"], A - 1, last_end)
+                for f in range(A, B):
+                    t = (f - (A - 1)) / (B - A)
+                    add(where, "motion.set_key", property="rotation", frame=f,
+                        value=round(cur["rotation"] + deg * math.sin(2 * math.pi * times * t), 3))
+                last_end["rotation"] = B
+                continue
             if word == "shake":
                 amt = a["vals"]["shake"][1]
                 pattern = [(1, 0.4), (-0.8, -0.6), (0.6, 0.9), (-1, 0.2), (0.3, -1), (-0.5, 0.7)]
@@ -659,6 +742,13 @@ class Plan:
                 last_end[prop] = B
                 if a["ease"]:
                     add(where, "motion.set_ease", easing=a["ease"], property=prop)
+
+    def end(self, B, L):
+        """The last frame of a change: the whole animation when not given; with loop=true a change
+        ending on the stage's last frame ends one frame later, on the copy of frame 1."""
+        if not B:
+            return L
+        return L if self.loop and B == L - 1 else B
 
     def key(self, add, where, prop, value, frame, last_end):
         """Pin a property's value where a change starts, so it holds still until then."""
@@ -768,7 +858,7 @@ def out_kind(out: str) -> tuple[Path, str]:
     return dst, kind
 
 
-def export(doc: Path, dst: Path, kind: str, output: dict, bg: bool, frames: int) -> str:
+def export(doc: Path, dst: Path, kind: str, output: dict, bg: bool, frames: int, last: int | None = None) -> str:
     """Save the document as kind; returns a short description of what was written."""
     if kind == "document":
         shutil.copyfile(doc, dst)
@@ -786,25 +876,41 @@ def export(doc: Path, dst: Path, kind: str, output: dict, bg: bool, frames: int)
     if kind == "png-sequence":
         dst.mkdir(exist_ok=True)
     args = ["export", str(doc), "--format", kind, "--out", str(dst), "--overwrite", "yes"]
+    if last and kind not in ("svg",):  # loop=true: the extra copy of frame 1 is not saved
+        args += ["--from", "1", "--to", str(last)]
     if opts:
         args += ["--options", json.dumps(opts)]
     res = json.loads(APP.cli(*args) or "{}")
     if kind == "png-sequence":
-        n = len(list(dst.glob("frame_*.png")))
-        return f"{n} PNG frames"
+        names = sorted(f.name for f in dst.glob("frame_*.png"))
+        listed = ", ".join(names) if len(names) <= 12 else f"{names[0]}, {names[1]} ... {names[-1]}"
+        return f"{len(names)} PNG frames: {listed}"
     if not dst.exists():
         fail(f"AniCraft reported success but {dst} is not there")
     extra = ""
     if kind == "sprite-sheet":
-        extra = (f", sheet {res.get('width')}x{res.get('height')}, {res.get('columns')} columns x {res.get('rows')} rows, "
-                 f"frame map {dst.with_suffix('.json').name}")
+        extra = (f", sheet {res.get('width')}x{res.get('height')}, {res.get('columns')} columns x {res.get('rows')} rows; "
+                 f"frame map {dst.with_suffix('.json')} (each frame's x, y, w, h and duration in ms)")
     return f"{max(1, dst.stat().st_size // 1024)} KB{extra}"
 
 
-def keep_doc(dst: Path, doc: Path) -> None:
-    d = STATE / "docs"
-    d.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(doc, d / (hashlib.sha1(str(dst).encode()).hexdigest()[:16] + ".anicraft"))
+def kept(dst: Path) -> Path:
+    return STATE / "docs" / (hashlib.sha1(str(dst).encode()).hexdigest()[:16] + ".anicraft")
+
+
+def keep_doc(dst: Path, doc: Path, frames: int, see: bool | None, kind: str) -> None:
+    """Keep the document behind OUT (and how it was saved), so look/sheet/frame/info work on OUT."""
+    k = kept(dst)
+    k.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(doc, k)
+    k.with_suffix(".json").write_text(json.dumps({"frames": frames, "see_through": see, "kind": kind}))
+
+
+def meta(doc: Path) -> dict:
+    try:
+        return json.loads(doc.with_suffix(".json").read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 def find_doc(name: str) -> Path | None:
@@ -812,8 +918,8 @@ def find_doc(name: str) -> Path | None:
     p = Path(name).expanduser().resolve()
     if p.suffix == ".anicraft" and p.exists():
         return p
-    kept = STATE / "docs" / (hashlib.sha1(str(p).encode()).hexdigest()[:16] + ".anicraft")
-    return kept if kept.exists() else None
+    k = kept(p)
+    return k if k.exists() else None
 
 
 def load(arg: str, base_doc: Path | None) -> tuple[Plan, Path]:
@@ -857,13 +963,16 @@ def cmd_make(plan_arg: str, out: str, on: str | None) -> None:
         results = run_script(doc, steps, built)
         text_fits(plan, steps, results)
         info = doc_info(built)
-        frames = info.get("frames", 1)
-        what = export(built, dst, kind, plan.output, plan.bg is not None, frames)
-        keep_doc(dst, built)
+        frames = plan.length if plan.loop else info.get("frames", 1)
+        what = export(built, dst, kind, plan.output, plan.bg is not None, frames, frames if plan.loop else None)
+        see = plan.bg is None and kind in ("webp", "apng", "sprite-sheet", "png-sequence", "lottie")
+        keep_doc(dst, built, frames, see, kind)
     finally:
         shutil.rmtree(t, True)
     st = info["stage"]
-    print(f"saved {dst} ({st['width']}x{st['height']}, {frames} frame(s) at {fmt(st['fps'])} fps, {what})")
+    loop = ", loops without a doubled frame" if plan.loop else ""
+    see = ", see-through background" if see else ""
+    print(f"saved {dst} ({st['width']}x{st['height']}, {frames} frame(s) at {fmt(st['fps'])} fps{loop}{see}, {what})")
 
 
 def cmd_check(plan_arg: str) -> None:
@@ -885,12 +994,14 @@ def cmd_export(doc: str, out: str) -> None:
     info = doc_info(src)
     bg = True
     what = export(src, dst, kind, {}, bg, info.get("frames", 1))
-    keep_doc(dst, src)
+    keep_doc(dst, src, info.get("frames", 1), False, kind)
     print(f"saved {dst} ({info['stage']['width']}x{info['stage']['height']}, {info.get('frames', 1)} frame(s), {what})")
 
 
 def need_doc(name: str) -> Path:
     d = find_doc(name)
+    if not d and not Path(name).expanduser().exists():
+        fail(f"no such file: {Path(name).expanduser().resolve()}")
     if not d:
         fail(f"{name}: not a .anicraft document, and not something anicraft-lite make saved "
              "(for a .png use look FILE)")
@@ -916,10 +1027,25 @@ def render(doc: Path, frame: int, out: Path) -> tuple[int, int, list]:
     return decode_png(out.read_bytes())
 
 
-def frames_of(name: str, wanted: list[int]):
+def only_layer(doc: Path, name: str, t: Path) -> Path:
+    """A copy of the document showing one object's layer only (the stage colour stays)."""
+    layers = {l["name"]: l["id"] for l in doc_info(doc).get("layers", [])}
+    if name not in layers:
+        fail(f'no object named "{name}"{did_you_mean(name, layers)} (objects: {", ".join(layers)})')
+    script = t / "only.json"
+    script.write_text(json.dumps([{"cmd": "layer.toggle_visible", "params": {"all": True, "on": False}},
+                                  {"cmd": "layer.toggle_visible", "params": {"layer": layers[name], "on": True}}]))
+    out = t / "only.anicraft"
+    APP.cli("run", str(doc), str(script), "--save", str(out))
+    return out
+
+
+def frames_of(name: str, wanted: list[int], only: str | None = None):
     """[(label, (w, h, px))] for the frames asked, from a document or PNG files."""
     p = Path(name).expanduser().resolve()
-    if p.is_dir():
+    if not p.exists() and not find_doc(name):
+        fail(f"no such file: {p}")
+    if p.is_dir() and not only:
         files = sorted(p.glob("*.png"))
         if not files:
             fail(f"no PNG frames in {p}")
@@ -932,18 +1058,20 @@ def frames_of(name: str, wanted: list[int]):
                         decode_png(files[n - 1].read_bytes())))
         return out
     doc = find_doc(name)
-    if doc is None and p.suffix == ".png" and p.exists():
+    if doc is None and p.suffix == ".png" and p.exists() and not only:
         return [(p.name + see_through(p), decode_png(p.read_bytes()))]
     doc = doc or need_doc(name)
-    total = doc_info(doc).get("frames", 1)
+    total = meta(doc).get("frames") or doc_info(doc).get("frames", 1)
     wanted = wanted or sorted({1, (total + 1) // 2, total})
     t = tmpdir()
     try:
+        if only:
+            doc = only_layer(doc, only, t)
         out = []
         for n in wanted:
             if not 1 <= n <= total:
                 fail(f"frame {n}? it has {total} frame(s) (frames count from 1)")
-            out.append((f"frame {n} of {total}", render(doc, n, t / f"{n}.png")))
+            out.append((f"frame {n} of {total}" + (f", {only} only" if only else ""), render(doc, n, t / f"{n}.png")))
         return out
     finally:
         shutil.rmtree(t, True)
@@ -958,17 +1086,29 @@ def see_through(p: Path) -> str:
     return f", {a * 100:.0f}% transparent, shown as black" if a else ""
 
 
-def cmd_look(name: str, frames: list[str]) -> None:
+def cmd_look(name: str, frames: list[str], only: str | None) -> None:
     try:
         wanted = [int(f) for f in frames]
     except ValueError:
         fail("frame numbers are whole numbers from 1")
-    for label, (w, h, px) in frames_of(name, wanted):
+    p = Path(name).expanduser().resolve()
+    doc = find_doc(name)
+    if p.is_file() and p.suffix.lower() == ".png":
+        tr = see_through(p)
+        print(f"{p.name} (the saved file): " + (tr.strip(", ").replace(", shown as black", "") if tr
+                                                 else "no transparent pixels"))
+    elif doc and doc != p and meta(doc).get("kind") in ("webp", "apng", "lottie"):
+        print(f"{p.name} (the saved file): " + ("see-through background (background=none)"
+                                                 if meta(doc).get("see_through") else "solid background"))
+    elif doc and doc != p and meta(doc).get("kind") in ("gif", "video"):
+        print(f"{p.name} (the saved file): solid background (GIF and video can't be see-through)")
+    for label, (w, h, px) in frames_of(name, wanted, only):
         describe(f"{label} ({w}x{h})", w, h, px)
         opaque = [i for i, c in enumerate(px) if c != px[0]]
         if opaque:
             xs, ys = [i % w for i in opaque], [i // w for i in opaque]
-            print(f"  things other than the corner colour span x {min(xs)}-{max(xs)}, y {min(ys)}-{max(ys)}, "
+            what = only if only else "everything not the corner colour (all objects together; one object: --only NAME)"
+            print(f"  {what}: x {min(xs)}-{max(xs)}, y {min(ys)}-{max(ys)}, "
                   f"centre {sum(xs) // len(xs)},{sum(ys) // len(ys)}")
 
 
@@ -989,7 +1129,8 @@ def cmd_sheet(name: str, out: str, count: str | None) -> None:
         fail("OUT must end in .png")
     doc = find_doc(name)
     p = Path(name).expanduser().resolve()
-    total = doc_info(doc).get("frames", 1) if doc else len(list(p.glob("*.png"))) if p.is_dir() else 0
+    total = (meta(doc).get("frames") or doc_info(doc).get("frames", 1)) if doc else \
+        len(list(p.glob("*.png"))) if p.is_dir() else 0
     if not total:
         need_doc(name)
     k = min(int(count) if count and count.isdigit() else 8, total)
@@ -1191,7 +1332,13 @@ def main(argv: list[str]) -> None:
             "save": 1, "quit": 0}
     if cmd not in need:
         fail(f'no command "{cmd}"{did_you_mean(cmd, need)}; run anicraft-lite with no arguments for help')
-    port, on = LIVE_PORT, None
+    port, on, only = LIVE_PORT, None, None
+    if "--only" in args:
+        i = args.index("--only")
+        if i + 1 >= len(args):
+            fail("--only needs an object's name (its name= on its drawing line)")
+        only = args[i + 1]
+        del args[i:i + 2]
     if "--port" in args:
         i = args.index("--port")
         if i + 1 >= len(args) or not args[i + 1].isdigit():
@@ -1209,7 +1356,7 @@ def main(argv: list[str]) -> None:
     try:
         {"make": lambda: cmd_make(args[0], args[1], on), "check": lambda: cmd_check(args[0]),
          "export": lambda: cmd_export(args[0], args[1]), "info": lambda: cmd_info(args[0]),
-         "look": lambda: cmd_look(args[0], args[1:]), "frame": lambda: cmd_frame(*args[:3]),
+         "look": lambda: cmd_look(args[0], args[1:], only), "frame": lambda: cmd_frame(*args[:3]),
          "sheet": lambda: cmd_sheet(args[0], args[1], args[2] if len(args) > 2 else None),
          "commands": lambda: cmd_commands(args[0] if args else None), "params": lambda: cmd_params(args[0]),
          "eases": cmd_eases, "fonts": cmd_fonts, "formats": cmd_formats, "guide": lambda: cmd_guide(args),

@@ -68,3 +68,30 @@ image photo.png width=100 at=50,75
 move to=150,75 frames=1-10 ease=SineInOut
 shake amount=4 frames=10-14
 ```
+
+A walking figure that loops (legs and arm swing from the hip and shoulder):
+```
+stage 160x160 fps=12 frames=12 background=#ffffff loop=true
+rect 10x44 at=74,112 color=#334488 name=back-leg pivot=top
+wiggle degrees=25 times=1
+rect 10x44 at=86,112 color=#334488 name=front-leg pivot=top
+wiggle degrees=-25 times=1
+rect 24x46 at=80,68 color=#ee5522 name=body
+circle 14 at=80,32 color=#ffcc99 name=head
+rect 8x40 at=80,64 color=#aa3311 name=arm pivot=top
+wiggle degrees=-30 times=1
+```
+Check one leg: `anicraft-lite look walk.gif 1 4 7 --only front-leg` (its centre moves out
+at frame 4 and back at frame 7). To walk across, add `move to=...` lines to each part.
+
+A swinging pendulum, a see-through looping sprite sheet:
+```
+stage 120x120 fps=12 frames=16 background=none loop=true
+line 60,10 60,80 color=#555555 thick=3 name=rod pivot=start
+wiggle degrees=30 times=1
+circle 12 at=60,90 color=#dd3333 name=bob pivot=60,10
+wiggle degrees=30 times=1
+output columns=8
+```
+`make pend.txt pend.png` writes a 960x240 sheet and `pend.json`; `look pend.png` says it
+is 95% transparent.
