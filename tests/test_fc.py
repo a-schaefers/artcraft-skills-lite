@@ -232,6 +232,54 @@ class Headless(unittest.TestCase):
         self.assertIn("can't save .mkv", r.stdout)
         self.assertEqual(list(self.tmp.glob("*x.mkv*")), [])
 
+    def test_an_existing_out_needs_replace_and_an_input_never_gets_it(self):
+        out, plan = self.tmp / "out.mp4", f"clip {COLORS} to=1"
+        out.write_bytes(b"the user's video")
+        for args in (("make", plan, out), ("frame", COLORS, 0.5, out), ("sheet", COLORS, out)):
+            if args[0] != "make":
+                out = out.with_suffix(".png")
+                out.write_bytes(b"the user's picture")
+                args = (*args[:-1], out)
+            before = out.read_bytes()
+            r = fc(*args)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn(f"{out} already exists: pick a new name (or add --replace to replace it)", r.stdout)
+            self.assertEqual(out.read_bytes(), before)
+        r = fc("make", plan, "--replace", self.tmp / "out.mp4")  # --replace goes anywhere on the line
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("video, 1 s", fc("info", self.tmp / "out.mp4").stdout)
+        r = fc("--replace", "frame", COLORS, 0.5, out)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(out.read_bytes()[:4], b"\x89PNG")
+        copy = self.tmp / "in.mp4"
+        shutil.copy(COLORS, copy)
+        r = fc("make", f"clip {copy}", copy, "--replace")  # an input stays refused, even with --replace
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(copy.read_bytes(), COLORS.read_bytes())
+
+    def test_export_and_frame_never_overwrite_the_projects_own_footage(self):
+        src, pic = self.tmp / "src.mp4", self.tmp / "pic.png"
+        shutil.copy(COLORS, src)
+        shutil.copy(FIGURE, pic)
+        (self.tmp / "sub").mkdir()
+        proj = self.make(f"clip {src} to=1\nclip {pic} seconds=1", "sub/p.fcproj")  # stored as ../src.mp4
+        for args in (("export", proj, src), ("export", proj, src, "--replace"), ("frame", proj, 0.5, pic, "--replace")):
+            r = fc(*args)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(src.read_bytes(), COLORS.read_bytes())
+        self.assertEqual(pic.read_bytes(), FIGURE.read_bytes())
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["pic.png", "plan.txt", "src.mp4", "sub"])
+        again = self.tmp / "again.mp4"
+        again.write_bytes(b"older")
+        r = fc("export", proj, again)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("already exists", r.stdout)
+        r = fc("export", proj, again, "--replace")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("video, 2 s", fc("info", again).stdout)
+
     def test_reverse_then_freeze_the_last_frame(self):
         out = self.make(f"clip {COLORS} reverse=true freeze=1")
         self.assertRegex(fc("info", out).stdout, r"video, (4.9\d|5) s")

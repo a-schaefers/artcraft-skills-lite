@@ -34,6 +34,9 @@ DEFAULT_PORT = 7879
 # The sandbox sees only these, so files outside them can't be opened or saved.
 SANDBOX = ["--filesystem=home", "--filesystem=/tmp"]
 ROOTS = (HOME, Path("/tmp"))
+# `--replace` anywhere on the command line (main() takes it off) lets OUT replace an existing file.
+# Without it an existing OUT is refused; an input is refused even with it.
+REPLACE = False
 
 # Output file extension -> export preset (see `filmcraft-cli export --list-presets`).
 PRESETS = {
@@ -91,6 +94,9 @@ seconds, settings as key=value at the end of the line:
   text Hello there at=0 for=3 in=typewriter
   subtitles ~/Videos/a.srt
 Every line is checked before anything runs. (A JSON object plan works too.)
+
+OUT is never one of the inputs (a project's own footage counts). An OUT that already
+exists is refused; add --replace (anywhere on the line) to replace your own earlier output.
 """
 
 
@@ -377,15 +383,15 @@ def hexcol(c) -> str:
 
 
 def cmd_frame(path: str, t: str, out: str) -> None:
-    dst = Path(out).expanduser().resolve()
+    dst = out_path(out, app_writes=False)
     if dst.suffix.lower() != ".png":
         fail("OUT must end in .png")
     eng = Headless()
     try:
         p = resolve(path, Path.cwd(), "frame")
-        if p == dst:
-            fail("OUT is the same file as the input: pick a new name")
-        s = frame_time(t, open_for_frames(eng, p))
+        length = open_for_frames(eng, p)
+        guard_outputs([dst], [p, *(project_media(eng, p) if is_project(p) else [])])
+        s = frame_time(t, length)
         st = eng.run("sequence.inspect", {})["settings"]
         dst.write_bytes(eng.render(s, max(st["width"], st["height"])))
     except Failed as e:
@@ -1677,7 +1683,7 @@ def save_out(eng, dst: Path, extra: dict, spec: dict | None = None) -> None:
     if spec.get("loudness") is not None and ext != ".gif":
         params["loudnessLufs"] = spec["loudness"]
     params.update(extra)
-    tmp = dst.with_name(f".{dst.stem}.part{dst.suffix}")
+    tmp = part_name(dst)
     params["path"] = str(tmp)
     started = time.time()
     try:
@@ -1702,39 +1708,127 @@ def save_out(eng, dst: Path, extra: dict, spec: dict | None = None) -> None:
           f"{time.time() - started:.0f} s to export)")
 
 
-def out_path(out: str, inputs: list[Path]) -> Path:
+def out_path(out: str, app_writes: bool = True) -> Path:
+    """Where OUT goes (its folder must exist; FilmCraft writes only in home and /tmp). It is checked
+    against the inputs and for an existing file by guard_outputs(), once the inputs are known."""
     dst = Path(out).expanduser().resolve()
-    if dst in inputs:
-        fail("OUT is one of the input files: pick a new name, inputs are never overwritten")
     if not dst.parent.is_dir():
         fail(f"no such folder: {dst.parent}")
-    if not any(r in dst.parents for r in ROOTS):
+    if app_writes and not any(r in dst.parents for r in ROOTS):
         fail(f"{dst.parent} is outside your home folder and /tmp, where FilmCraft can't write")
     return dst
 
 
-def video_out(out: str, inputs: list[Path]) -> Path:
-    dst = out_path(out, inputs)
+def part_name(dst: Path) -> Path:
+    """The hidden name an export is written to, renamed to OUT on success."""
+    return dst.with_name(f".{dst.stem}.part{dst.suffix}")
+
+
+def same_file(a: Path, b: Path) -> bool:
+    return a == b or (a.exists() and b.exists() and os.path.samefile(a, b))
+
+
+def refuse_inputs(targets, inputs) -> None:
+    """No file the job writes may be one it reads, even with --replace."""
+    ins = [Path(p).expanduser().resolve() for p in inputs]
+    for t in targets:
+        t = Path(t).expanduser().resolve()
+        if any(same_file(t, i) for i in ins):
+            fail(f"{t} is one of the input files: pick a new name, inputs are never overwritten")
+
+
+def guard_outputs(targets, inputs) -> None:
+    """EVERY file a job writes (OUT and an export's hidden .part name), checked before anything is
+    written: none may be an input (the plan, its media, a project and the footage it uses), even with
+    --replace; then an existing OUT is refused unless --replace."""
+    targets = [Path(t).expanduser().resolve() for t in targets]
+    refuse_inputs([*targets, *(part_name(t) for t in targets)], inputs)
+    for t in targets:
+        if (t.is_file() or (t.is_dir() and any(t.iterdir()))) and not REPLACE:
+            fail(f"{t} already exists: pick a new name (or add --replace to replace it)")
+
+
+def project_media(eng, proj: Path | None = None) -> list[Path]:
+    """Every file the open project reads: FilmCraft's own list (media and proxies), and, for a project
+    file, every path stored in it (relative ones are next to the project)."""
+    found: list[Path] = []
+    try:
+        for m in eng.run("media.status", {}) or []:
+            for v in (m.get("path"), (m.get("proxy") or {}).get("path") if isinstance(m.get("proxy"), dict)
+                      else m.get("proxy")):
+                if isinstance(v, str) and v:
+                    found.append(Path(v))
+    except Failed:
+        pass
+    if proj:
+        def walk(x, key=""):
+            if isinstance(x, dict):
+                for k, v in x.items():
+                    walk(v, k)
+            elif isinstance(x, list):
+                for v in x:
+                    walk(v, key)
+            elif isinstance(x, str) and x and key.lower().endswith("path"):
+                p = Path(os.path.expanduser(x))
+                found.append(p if p.is_absolute() else proj.parent / p)
+        try:
+            walk(json.loads(proj.read_text()))
+        except (OSError, UnicodeDecodeError, ValueError):
+            pass
+    return found
+
+
+def video_out(out: str) -> Path:
+    dst = Path(out).expanduser()
     ext = dst.suffix.lower()
     if ext not in PRESETS and ext not in (".gif", ".fcproj"):
         fail(f"can't save {ext or 'a file without an extension'}: use {OUT_KINDS} "
              "(.mov is ProRes, for editing; .mp4 for everything else)")
-    return dst
+    return out_path(out)
 
 
-def plan_inputs(spec: dict) -> list[Path]:
-    return [e["path"] for k in ("clips", "music", "overlays", "subtitles") for e in spec[k]]
+def plan_file(arg: str) -> list[Path]:
+    """The plan itself, when it was given as a file (read_plan's rule)."""
+    p = Path(arg).expanduser()
+    return [p] if not arg.lstrip().startswith("{") and "\n" not in arg and os.path.isfile(p) else []
+
+
+def plan_inputs(spec: dict, base: Path) -> list[Path]:
+    """Every file the plan reads: its media lines, and any existing file named in a step's settings."""
+    found = [e["path"] for k in ("clips", "music", "overlays", "subtitles") for e in spec[k]]
+
+    def walk(v):
+        if isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+        elif isinstance(v, str) and v and len(v) < 4096 and not v.startswith("$"):
+            p = Path(os.path.expanduser(v))
+            for c in ([p] if p.is_absolute() else [base / p, Path.cwd() / p]):
+                try:
+                    if c.is_file():
+                        found.append(c)
+                except OSError:
+                    pass
+    for s in spec["steps"]:
+        walk(s["params"])
+    return found
 
 
 def cmd_make(plan_arg: str, out: str) -> None:
     plan, base, chk = read_plan(plan_arg)
     spec = prepare(plan, base, chk)
-    dst = video_out(out, plan_inputs(spec))
+    dst = video_out(out)
+    inputs = [*plan_file(plan_arg), *plan_inputs(spec, base)]
+    guard_outputs([dst], inputs)
     eng = Headless()
     check_media(eng, spec, chk)
     report(chk, "saved")
     try:
         build(eng, spec)
+        refuse_inputs([dst, part_name(dst)], project_media(eng))  # what the built project reads, steps too
         save_out(eng, dst, spec["export"], spec)
     except Failed as e:
         print(f"FAILED: {e}")
@@ -1749,10 +1843,11 @@ def cmd_export(src: str, out: str) -> None:
         fail(str(e))
     if not is_project(p):
         fail('export takes a .fcproj project; to cut a video use make with a plan')
-    dst = out_path(out, [p])
+    dst = video_out(out)
     eng = Headless()
     try:
         eng.run("file.open", {"path": str(p)})
+        guard_outputs([dst], [p, *project_media(eng, p)])  # never the footage the project cuts from
         save_out(eng, dst, {})
     except Failed as e:
         fail(str(e))
@@ -1884,7 +1979,7 @@ def encode_png(w: int, h: int, px: list) -> bytes:
 
 def cmd_sheet(path: str, out: str, count: str | None) -> None:
     """A contact sheet: COUNT frames spread over the video, in a grid, left to right, top to bottom."""
-    dst = Path(out).expanduser().resolve()
+    dst = out_path(out, app_writes=False)
     if dst.suffix.lower() != ".png":
         fail("OUT must end in .png")
     if count is not None and not (count.isdigit() and 2 <= int(count) <= 48):
@@ -1893,9 +1988,8 @@ def cmd_sheet(path: str, out: str, count: str | None) -> None:
     eng = Headless()
     try:
         p = resolve(path, Path.cwd(), "sheet")
-        if p == dst:
-            fail("OUT is the same file as the input: pick a new name")
         length = open_for_frames(eng, p)
+        guard_outputs([dst], [p, *(project_media(eng, p) if is_project(p) else [])])
         if not length:
             raise Failed("a picture has one frame: use frame or look")
         times = [round(length * (i + 0.5) / n, 2) for i in range(n)]
@@ -1994,20 +2088,24 @@ def cmd_do(ident: str, raw: str | None) -> None:
 
 
 def cmd_shot(out: str) -> None:
-    dst = out_path(out, [])
+    dst = out_path(out)
     try:
-        Live().run("ui.screenshot", {"path": str(dst)})
+        live = Live()
+        guard_outputs([dst], project_media(live))
+        live.run("ui.screenshot", {"path": str(dst)})
     except Failed as e:
         fail(str(e))
     print(f"saved {dst}")
 
 
 def cmd_save(out: str) -> None:
-    dst = out_path(out, [])
+    dst = out_path(out)
     if dst.suffix.lower() != ".fcproj":
         fail("save writes a .fcproj project; for a video run: fc.py save X.fcproj, then fc.py export X.fcproj OUT.mp4")
     try:
-        Live().run("file.saveAs", {"path": str(dst)})
+        live = Live()
+        guard_outputs([dst], project_media(live))
+        live.run("file.saveAs", {"path": str(dst)})
     except Failed as e:
         fail(str(e))
     print(f"saved {dst}")
@@ -2023,6 +2121,9 @@ def cmd_quit() -> None:
 
 
 def main(argv: list[str]) -> None:
+    global REPLACE
+    REPLACE = "--replace" in argv
+    argv = [a for a in argv if a != "--replace"]
     if not argv or argv[0] in ("help", "-h", "--help"):
         print(HELP)
         return

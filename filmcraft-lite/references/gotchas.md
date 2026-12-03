@@ -84,3 +84,8 @@ only means the command ran, not that the video looks right. Check every result.
 21. **No automatic reframing.** FilmCraft 0.21.0's Auto Reframe effect letterboxes the
     picture at real sizes (720x1280 and up), so there is no `fit=smart`. For wide to
     vertical, `fit=fill` (with `pan` when the subject is off-centre) or `fit=blur`.
+
+22. **A project's footage is an input too.** A `.fcproj` keeps reading the files it was
+    cut from, so `export` (and `frame`, `sheet`) refuse any of them as OUT, even with
+    `--replace`: exporting a 1 s cut over its 4 s source would lose the source. An OUT
+    that already exists is refused until you add `--replace` (only for your own output).
