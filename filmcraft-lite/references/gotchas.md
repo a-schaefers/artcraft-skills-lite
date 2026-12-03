@@ -3,8 +3,9 @@
 Each one below happened while testing FilmCraft 0.21.0. FilmCraft is early alpha: `ok`
 only means the command ran, not that the video looks right. Check every result.
 
-1. **Videos are written as `.mp4` only.** FilmCraft adds `.mp4` to any other name, so
-   `make` refuses `.mov` and `.mkv`. Tell the user the file is an `.mp4`.
+1. **Videos are `.mp4`, or `.mov` for ProRes.** H.264 always gets `.mp4` (FilmCraft adds
+   it to any other name), so `.mkv` is refused. `.mov` is ProRes 422: high quality, about
+   ten times bigger. Give users `.mp4` unless they ask for an editing format.
 
 2. **`from`/`to` are times in the file, not in the new video.** `from=20:00 to=20:05` (or
    `from=1200 to=1205`) is twenty minutes into that file. The `ok` lines show where each
@@ -47,3 +48,37 @@ only means the command ran, not that the video looks right. Check every result.
 12. **A plan that won't run is rewritten, not repaired by code.** `make` lists every
     problem with its line number. Fix those lines with your editor and run `make` again.
     Writing Python to find a plan's mistakes wastes the time `make` already saves.
+
+13. **There is no speech-to-text.** This FilmCraft build has no transcription, so
+    subtitles can't be made from speech, and pauses or filler words can't be cut
+    automatically. Subtitles come from an `.srt` file the user has.
+
+14. **Only two voices are installed:** `basic-female` and `basic-male`, robotic but
+    clear. The natural voices (`filmcraft-lite voices` lists them) are a 335 MB download
+    in FilmCraft that only the user should decide on.
+
+15. **Text and subtitles share the edges.** Subtitles sit at the bottom (or `where=top`):
+    put `text` lines at the other edge or in the middle, or they overlap.
+
+16. **`follow=true` drifts.** Tracking keeps an area roughly on a moving face but can lag
+    when the head turns. Make the area bigger than the face, and check with `sheet` at
+    several times. A dark, flat area (hair, background) loses the track at once: the
+    `warning:` line says so.
+
+17. **`area` is in pixels of the finished video**, from its top-left corner, at the
+    start of the clip. A zoomed or panned clip moves the area with its picture.
+
+18. **A look has no strength.** `grade` applies FilmCraft's preset fully. For a lighter
+    touch use `effect Color Grading` with its own settings (`saturation=80`).
+
+19. **The preview misses some things.** `look` and `frame` on a project or the open app
+    don't show subtitles; they are drawn when the video is saved. Check subtitles on the
+    saved `.mp4`.
+
+20. **Effect settings come from FilmCraft.** Run `filmcraft-lite effects "NAME"` before
+    using an effect: it lists every setting, its range and its choices. `make` refuses
+    names and values outside them.
+
+21. **No automatic reframing.** FilmCraft 0.21.0's Auto Reframe effect letterboxes the
+    picture at real sizes (720x1280 and up), so there is no `fit=smart`. For wide to
+    vertical, `fit=fill` (with `pan` when the subject is off-centre) or `fit=blur`.

@@ -31,11 +31,12 @@ before any work starts, then has to speak the control protocol by hand. So here:
   when someone wants to watch.
 - **Checks without vision.** `stats` (a 3x3 colour grid, transparency), `probe` (exact
   colours), `seeds` (where the flat background is) for pictures; `info` (length, size,
-  sound) and `look` (a frame's brightness and 3x3 colours at any second) for video. A
+  sound), `look` (a frame's brightness and 3x3 colours at any second) and `scenes` (where
+  the shots change) for video, plus `sheet` (a contact sheet) for models that can see. A
   text-only model can see enough to verify its own work.
 - **Tested recipes, not a manual.** `references/recipes.md` has step lists that ran;
   `references/gotchas.md` has the app's traps, each one met in testing.
-- **Small.** Each SKILL.md is 3–4 KB; the references are read on demand.
+- **Small.** Each SKILL.md is 4–6 KB; the references are read on demand.
 
 ## Install
 
@@ -86,17 +87,23 @@ text Day one at=0 for=3
 ```
 
 A plan is one thing per line: clips (videos with `from`/`to`, pictures with `seconds`)
-played back to back, plus optional `dissolve`, `fade`, `music`, `text` and raw `step`
-commands, with settings as `key=value`. There are no brackets to balance, and `make` checks
-every line before it runs anything, listing all the problems at once (with "did you mean").
-`filmcraft-lite/references/recipes.md` has a tested plan for each common job.
+played back to back, with settings as `key=value`. The rest is optional: `transition`,
+`effect` (any FilmCraft effect, animated, or limited to a tracked area to blur a face),
+`grade` (colour looks), `overlay` (picture-in-picture, logos, green screen), `music` (ducked
+under speech), `voice` (text to speech), `text`, `subtitles`, and raw `step` commands.
+Clips also take `reverse`, `freeze`, `zoom`/`pan` (Ken Burns) and `fit=blur` (a vertical
+video with no black bars). There are no brackets to balance, and `make` checks every
+line, effect name and effect setting before it runs anything, listing all the problems at
+once (with "did you mean"). `filmcraft-lite/references/plan.md` describes every word, and
+`recipes.md` has a tested plan for each common job.
 
 ## Layout
 
 ```
 install.sh                       installer
 <skill>/SKILL.md                 what the model reads first
-<skill>/references/              recipes.md, gotchas.md (read on demand)
+<skill>/references/              recipes.md, gotchas.md (read on demand); filmcraft-lite
+                                 also plan.md (every plan word) and live.md (the open app)
 <skill>/scripts/                 the tool: pc.py, fc.py (Python 3.11+, standard library only)
 tests/test_pc.py, test_fc.py     tests against the real Flatpaks
 tests/fixtures/                  original test media: figure.png (a drawing), colors.mp4

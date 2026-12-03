@@ -70,16 +70,36 @@ Pipeline:
   (headless) and `show` (live) share `build()`.
 - **check_media()** imports every file once and reads each item's kind and length from
   `project.inspect` (trust FilmCraft's type, not the extension: an animated GIF is a Movie).
-- **build()**: `file.newSequence` (plan size/fps, else the first video's; implausible rates such as a
-  GIF's 1 fps fall back to 30) → place clips back to back on V1 (cursor = each clip's real
-  end from `sequence.inspect`, so `speed` shifts later clips correctly) → fit/fill →
-  transitions → music on A2+ → text via `graphics.newText` + `graphics.set` → raw `steps`
-  with `$clipN`/`$audioN`/`$musicN`/`$textN` swapped for ids.
-- A new plan setting goes in `SETTINGS` (per line word) and `prepare()`; a new line word in
-  `WORDS`/`SINGLE` (and `ALIASES` for forgiving synonyms).
-- **Output**: by extension through `PRESETS` (.mp4, audio formats), `.gif` by format+scale,
-  `.fcproj` by `file.saveAs`. Exports go to a hidden `.part` name and are renamed on
-  success. H.264 exports always get `.mp4` appended, so `.mov`/`.mkv` are refused.
+  `check_names()` checks effect/transition names and every effect setting against
+  `effects.list detail=true` (`paramInfo`: type, min/max, choices; `check_param()`), looks
+  against `lumetri.presets`, voices against `tts.voices`, fonts against `fonts.list`; each
+  list is fetched once (`_CACHE`) and only when the plan needs it.
+- **Build** (class): `file.newSequence` (plan size/fps, else the first video's; implausible
+  rates such as a GIF's 1 fps fall back to 30), then a fixed track layout, since a missing
+  track is an error and text placed on a busy track replaces what's there: V1 clips, V2 the
+  sharp copy of `fit=blur` clips, one track per overlay, then text tracks reused once a text
+  has ended (`text_tracks()`); A1 clip sound, A2+ music, then voices. Clips go back to back
+  on V1 (cursor = each clip's real end from `sequence.inspect`, so speed/freeze shift later
+  clips). Then joins (dissolve/transition lines), overlays, music, voices (`tts.create`, wavs
+  in the state dir's `narration/`), ducking (`essentialSound` types + `generateDucking`),
+  text, grades, effects, subtitles (`captions.import`, burned at export), raw `steps` with
+  `$clipN`/`$audioN`/`$musicN`/`$textN`/`$overlayN`/`$voiceN` swapped for ids. `parts` and
+  `spans` map plan targets (`("clip", 2)`) to clip ids and times for `on=`; `geom` keeps each
+  picture clip's scale/centre/source size, because masks (`area=`) are in source pixels.
+- FilmCraft facts the code relies on: keyframes need `"keyframe": true` on
+  `effects.setParam`; subtitle `size` is for a 1080-line picture; Auto Reframe letterboxes at
+  720x1280 and up (so there is no `fit=smart`); motion `position` is the centre in sequence
+  pixels and `scale` a percent of the source. This build has no speech-to-text.
+- A new plan setting goes in `SETTINGS` (per line word), `USAGE` (its one-line usage, shown
+  with setting mistakes) and `prepare()`; a new line word in `WORDS`/`SINGLE`/`LISTS` (and
+  `ALIASES` for forgiving synonyms).
+- `FILMCRAFT_LITE_STATE` moves the live app's state folder: the live test uses it so it never
+  drives (or quits) a FilmCraft the user has open.
+- **Output**: by extension through `PRESETS` (.mp4, .mov = ProRes 422, audio formats),
+  `.gif` by format+scale, `.fcproj` by `file.saveAs`; `quality` swaps the .mp4 preset,
+  `loudness` sets `loudnessLufs`, subtitles set `burnCaptions`. Exports go to a hidden
+  `.part` name and are renamed on success. H.264 exports always get `.mp4` appended, so
+  `.mkv` is refused.
 
 ## Shared rules
 
@@ -95,7 +115,9 @@ Pipeline:
 - SKILL.md is what the model reads first: keep it short and plain; new detail goes in
   `references/`. Each SKILL.md ends its job steps with an explicit check that the output
   exists: a small model trialled through Workbench claimed success for a file it never wrote.
-- `references/recipes.md`: only plans/step lists that actually ran. `references/gotchas.md`:
+- `references/recipes.md`: only plans/step lists that actually ran. filmcraft-lite also has
+  `plan.md` (every word and setting: keep it in step with `SETTINGS`/`USAGE`) and `live.md`
+  (editing the open app by clip id). `references/gotchas.md`:
   only traps met in testing.
 - When an app updates: run the tests; a broken recipe is a parameter/behaviour change.
   Check it with `<skill> params ID`, fix the recipe or tool, record the lesson in

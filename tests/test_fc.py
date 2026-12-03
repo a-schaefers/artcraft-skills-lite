@@ -33,9 +33,9 @@ def have_app() -> bool:
         ["flatpak", "info", "ai.storyteller.filmcraft"], capture_output=True).returncode == 0
 
 
-def fc(*args) -> subprocess.CompletedProcess:
+def fc(*args, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(FC), *map(str, args)], capture_output=True, text=True,
-                          timeout=900)
+                          timeout=900, env={**os.environ, **(env or {})})
 
 
 def near(a: str, b: str, tol: int = 12) -> bool:
@@ -52,6 +52,16 @@ def look(path, *times) -> list[dict]:
         frames.append({"bright": int(head[3].rstrip("%,")), "avg": head[6],
                        "grid": [lines[i + k].split() for k in (1, 2, 3)]})
     return frames
+
+
+def pixels(path, t, tmp: Path):
+    """Every pixel of the frame at t: (width, height, [(r, g, b), ...]), decoded by fc.py's own PNG reader."""
+    r = fc("frame", path, t, tmp / "frame.png")
+    assert r.returncode == 0, r.stdout
+    spec = importlib.util.spec_from_file_location("fc", FC)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.decode_png((tmp / "frame.png").read_bytes())
 
 
 @unittest.skipUnless(have_app(), "FilmCraft Flatpak not installed")
@@ -71,8 +81,8 @@ class Headless(unittest.TestCase):
 
     def test_help_lists_every_command(self):
         out = fc("help").stdout
-        for word in ("info", "look", "frame", "make", "export", "effects", "find", "params",
-                     "start", "show", "do", "shot", "save", "quit"):
+        for word in ("info", "look", "frame", "sheet", "scenes", "make", "export", "effects", "looks", "voices",
+                     "fonts", "find", "params", "start", "show", "clips", "do", "shot", "save", "quit"):
             self.assertIn(f"  {word}", out)
 
     def test_info_tells_video_sound_and_picture_apart(self):
@@ -136,12 +146,7 @@ class Headless(unittest.TestCase):
         r = fc("make", self.tmp / "plan.txt", self.tmp / "wide.mp4")
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("(size 40 was wider than the picture: made it", r.stdout)
-        r = fc("frame", self.tmp / "wide.mp4", 0.5, self.tmp / "wide.png")
-        self.assertEqual(r.returncode, 0, r.stdout)
-        spec = importlib.util.spec_from_file_location("fc", FC)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        w, h, px = mod.decode_png((self.tmp / "wide.png").read_bytes())
+        w, h, px = pixels(self.tmp / "wide.mp4", 0.5, self.tmp)
         edges = [px[y * w + x] for y in range(h * 2 // 3, h) for x in (0, 1, 2, w - 3, w - 2, w - 1)]
         self.assertTrue(all(near("#%02x%02x%02x" % p, RED) for p in edges), "text touches the edge")
 
@@ -175,7 +180,7 @@ class Headless(unittest.TestCase):
         self.assertIn("320x180", fc("info", self.make(plan, "out.gif")).stdout)
         self.assertIn("sound only", fc("info", self.make(plan, "out.mp3")).stdout)
         proj = self.make(plan, "out.fcproj")
-        self.assertIn("Video 1: colors.mp4  0-2 s", fc("info", proj).stdout)
+        self.assertRegex(fc("info", proj).stdout, r"V1 clip \d+: colors.mp4  0-2 s")
         r = fc("export", proj, self.tmp / "again.mp4")
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("video, 2 s", fc("info", self.tmp / "again.mp4").stdout)
@@ -193,7 +198,7 @@ class Headless(unittest.TestCase):
             "step export path=out.mp4",
             'step effects.apply {"clips": ["$clip9"], "efect": "Black & White"}',
             'step clip.audioGain {"clips": ["$audio1"], "db": -3',
-            "transitions 0.5",
+            "dissolv 0.5",
         ]))
         r = fc("make", self.tmp / "bad.txt", out)
         self.assertEqual(r.returncode, 1)
@@ -202,12 +207,12 @@ class Headless(unittest.TestCase):
                     "line 2: a picture has no from/to",
                     "line 3: tone.mp3 is sound only: use it as music",
                     'line 4: unknown setting "colour"; did you mean "color"?',
-                    "line 4: where must be top, middle or bottom",
+                    "line 4: where must be one of: top, middle, bottom",
                     'line 5: no command "export"; the name you give make',
                     'line 6: effects.apply has no parameter "efect"; did you mean "effect"?',
                     "line 6: $clip9 is not a name here",
                     "line 7: the step's {...} is not valid JSON",
-                    'line 8: "transitions" is not a plan word',
+                    'line 8: "dissolv" is not a plan word; did you mean "dissolve"?',
                     "FAILED: 11 problem(s)", "nothing was saved", "Never write code to repair a plan"]:
             self.assertIn(msg, r.stdout)
         self.assertFalse(out.exists())
@@ -215,19 +220,131 @@ class Headless(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("not valid JSON (line 1, column", r.stdout)
 
-    def test_never_overwrites_an_input_and_refuses_mov(self):
+    def test_never_overwrites_an_input_and_refuses_mkv(self):
         copy = self.tmp / "in.mp4"
         shutil.copy(COLORS, copy)
         r = fc("make", f"clip {copy}", copy)
         self.assertEqual(r.returncode, 1)
         self.assertIn("never overwritten", r.stdout)
         self.assertEqual(copy.read_bytes(), COLORS.read_bytes())
-        r = fc("make", f"clip {COLORS}", self.tmp / "x.mov")
+        r = fc("make", f"clip {COLORS}", self.tmp / "x.mkv")
         self.assertEqual(r.returncode, 1)
-        self.assertIn(".mp4 only", r.stdout)
-        self.assertEqual(list(self.tmp.glob("*x.mov*")), [])
+        self.assertIn("can't save .mkv", r.stdout)
+        self.assertEqual(list(self.tmp.glob("*x.mkv*")), [])
+
+    def test_reverse_then_freeze_the_last_frame(self):
+        out = self.make(f"clip {COLORS} reverse=true freeze=1")
+        self.assertRegex(fc("info", out).stdout, r"video, (4.9\d|5) s")
+        first, last, held = look(out, 0.5, 3.5, 4.6)
+        self.assertTrue(near(first["avg"], YELLOW), first)   # reversed: the end comes first
+        self.assertTrue(near(last["avg"], RED), last)
+        self.assertTrue(near(held["avg"], RED), held)       # the frozen last frame
+
+    def test_zoom_animates_from_bars_to_full_frame(self):
+        out = self.make(f"size 180x320\nclip {COLORS} to=1 zoom=100-320")
+        start, end = look(out, 0.02, 0.97)
+        self.assertLess(int(start["grid"][0][1][1:3], 16), 20, start)   # black bar above the picture
+        self.assertTrue(near(end["grid"][0][1], RED), end)               # zoomed in: no bar
+
+    def test_fit_blur_fills_the_bars_with_a_darker_copy(self):
+        out = self.make(f"size 180x320\nclip {COLORS} to=1 fit=blur")
+        f = look(out, 0.5)[0]
+        self.assertTrue(near(f["grid"][1][1], RED), f)
+        top = f["grid"][0][1]
+        self.assertGreater(int(top[1:3], 16), 60, f)                     # not a black bar...
+        self.assertFalse(near(top, RED), f)                              # ...a darkened copy
+
+    def test_named_transition_after_one_clip(self):
+        out = self.make(f"clip {COLORS} from=0 to=1\nclip {COLORS} from=3 to=4\ntransition Dip to White after=1 for=0.6")
+        self.assertGreater(look(out, 1.0)[0]["bright"], 85)
+
+    def test_effect_on_one_clip_animated_and_grade(self):
+        out = self.make(f"clip {COLORS} from=0 to=1\nclip {COLORS} from=2 to=3\n"
+                        "effect Brightness & Contrast on=1 brightness=0--100\ngrade bw on=2")
+        early, late, mono = look(out, 0.05, 0.95, 1.5)
+        self.assertTrue(near(early["avg"], RED), early)
+        self.assertLess(late["bright"], early["bright"] - 5, late)       # darker by the end of clip 1
+        self.assertTrue(mono["avg"][1:3] == mono["avg"][3:5] == mono["avg"][5:7], mono)  # bw: grey
+
+    def test_effect_in_an_area_and_outside_it(self):
+        grey = lambda c: max(int(c[i:i + 2], 16) for i in (1, 3, 5)) - min(int(c[i:i + 2], 16) for i in (1, 3, 5)) < 16  # noqa: E731,E501
+        inside = look(self.make(f"clip {COLORS} to=1\neffect Black & White area=80,45,160,90"), 0.5)[0]
+        self.assertTrue(grey(inside["grid"][1][1]), inside)
+        self.assertTrue(near(inside["grid"][0][0], RED), inside)
+        outside = look(self.make(f"clip {COLORS} to=1\neffect Black & White area=80,45,160,90 invert=true",
+                                 "inv.mp4"), 0.5)[0]
+        self.assertTrue(near(outside["grid"][1][1], RED), outside)
+        self.assertTrue(grey(outside["grid"][0][0]), outside)
+
+    def test_overlay_in_a_corner_and_a_green_key(self):
+        out = self.make(f"clip {COLORS} from=0 to=1\n"
+                        f"overlay {COLORS} from=2 to=3 where=bottom-right size=40\n"
+                        f"overlay {COLORS} from=1 to=2 where=full key=green")
+        f = look(out, 0.5)[0]
+        self.assertTrue(near(f["grid"][0][0], RED), f)                    # the green full overlay is keyed out
+        corner = f["grid"][2][2]
+        self.assertGreater(int(corner[5:7], 16), int(corner[1:3], 16) + 60, f)  # the blue picture-in-picture
+
+    def test_voice_subtitles_ducking_and_mov(self):
+        srt = self.tmp / "s.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nSUBTITLE\n")
+        plan = (f"clip {COLORS} to=2 mute=true\nmusic {TONE} duck=true\nvoice Hello there at=0.2\n"
+                f"subtitles {srt} size=60\nloudness -16")
+        (self.tmp / "plan.txt").write_text(plan)
+        r = fc("make", self.tmp / "plan.txt", self.tmp / "v.mov")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        for msg in ("voice basic-female 'Hello there'", "music ducked under speech", "1 subtitle(s), burned"):
+            self.assertIn(msg, r.stdout)
+        self.assertIn("video, 2 s, 320x180", fc("info", self.tmp / "v.mov").stdout)
+        w, h, px = pixels(self.tmp / "v.mov", 0.5, self.tmp)
+        white = lambda rows: sum(1 for y in rows for x in range(w) if min(px[y * w + x]) > 200)  # noqa: E731
+        self.assertGreater(white(range(h * 2 // 3, h)), 50)             # the subtitle at the bottom
+        self.assertEqual(white(range(0, h // 3)), 0)
+
+    def test_new_words_report_every_mistake(self):
+        (self.tmp / "bad.txt").write_text("\n".join([
+            f"clip {COLORS} to=2 zoom=big fit=blurry",
+            "effect Gausian Blur on=5",
+            "effect Gaussian Blur blurines=20",
+            "transition flashh after=3",
+            "grade warmish",
+            f"overlay {COLORS} where=upper-left key=purple",
+            "voice hello voice=robot",
+            "text hi in=spinny font=Comic Sans",
+        ]))
+        r = fc("make", self.tmp / "bad.txt", self.tmp / "bad.mp4")
+        self.assertEqual(r.returncode, 1)
+        for msg in ['line 1: fit must be one of: fit, fill, blur, none (not "blurry"); did you mean "blur"?',
+                    "line 1: zoom must be a number or FROM-TO",
+                    "line 2: on=5: the plan has 1 clip line(s)",
+                    'line 2: no effect "Gausian Blur"; did you mean "Gaussian Blur"?',
+                    'line 3: Gaussian Blur has no setting "blurines"; did you mean "blurriness"?',
+                    'line 4: no transition "flashh"; did you mean "Flash"?',
+                    'line 5: no look "warmish"; did you mean "warm"?',
+                    'line 6: where must be one of: top-left',
+                    "line 6: key must be green, blue, black, white",
+                    'line 7: no voice "robot"',
+                    'line 8: "in=spinny..." is in the middle of the line',
+                    "line 4: a transition goes between two clips, and the plan has one",
+                    "FAILED: 12 problem(s)"]:
+            self.assertIn(msg, r.stdout)
+
+    def test_scenes_and_sheet(self):
+        r = fc("scenes", COLORS)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("4 shot(s) from 0 to 4 s", r.stdout)
+        self.assertIn("2: 1-2 s (1 s)", r.stdout)
+        r = fc("sheet", COLORS, self.tmp / "sheet.png", 8)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("row 1: 0.25 s, 0.75 s, 1.25 s, 1.75 s", r.stdout)
+        self.assertEqual((self.tmp / "sheet.png").read_bytes()[:4], b"\x89PNG")
 
     def test_lookups(self):
+        r = fc("effects", "gaussian blur")
+        self.assertIn("blurriness: number 0 to 3000 (FROM-TO animates it)", r.stdout)
+        self.assertIn("warm (Golden Dusk)", fc("looks").stdout)
+        self.assertIn("basic-male", fc("voices").stdout)
+        self.assertEqual(fc("fonts").returncode, 0)
         self.assertIn("Cross Dissolve  (video transition", fc("effects", "dissolve").stdout)
         self.assertIn("timeline.razor", fc("find", "razor").stdout)
         r = fc("params", "no.such.command")
@@ -242,6 +359,8 @@ class Live(unittest.TestCase):
     def test_start_show_do_shot_save_quit(self):
         tmp = Path(tempfile.mkdtemp(prefix="fc-live-", dir="/tmp"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        env = {"FILMCRAFT_LITE_STATE": str(tmp / "state")}  # its own app: never the user's open FilmCraft
+        fc = lambda *a: globals()["fc"](*a, env=env)  # noqa: E731
         plan = f"clip {COLORS} from=1 to=3\ntext LIVE at=0 for=1"
         try:
             r = fc("start", "--port", LIVE_PORT)
@@ -251,6 +370,9 @@ class Live(unittest.TestCase):
             r = fc("show", plan)  # a second build starts over in a new project
             self.assertEqual(r.returncode, 0, r.stdout)
             self.assertIn("ok  timeline.razor", fc("do", "timeline.razor", '{"seconds": 1}').stdout)
+            clips = fc("clips").stdout
+            self.assertRegex(clips, r"V1 clip \d+: colors.mp4  0-1 s")   # the razor cut it in two
+            self.assertRegex(clips, r"V1 clip \d+: colors.mp4  1-2 s")
             r = fc("do", "no.such.command")
             self.assertEqual(r.returncode, 1)
             self.assertIn("ERR no.such.command", r.stdout)

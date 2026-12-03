@@ -24,7 +24,8 @@ from pathlib import Path
 APP = "ai.storyteller.filmcraft"
 HOME = Path.home()
 TICKS = 254016000000  # FilmCraft time units per second
-STATE_DIR = HOME / ".cache" / "filmcraft-lite"
+# Where the open app's port and token live (tests point it elsewhere, so they never touch the user's app).
+STATE_DIR = Path(os.environ.get("FILMCRAFT_LITE_STATE") or HOME / ".cache" / "filmcraft-lite")
 STATE = STATE_DIR / "state.json"
 TOKEN = STATE_DIR / "control.token"
 DEFAULT_PORT = 7879
@@ -35,6 +36,8 @@ ROOTS = (HOME, Path("/tmp"))
 # Output file extension -> export preset (see `filmcraft-cli export --list-presets`).
 PRESETS = {
     ".mp4": "Match Source – Adaptive Medium Bitrate",
+    ".mov": "Apple ProRes 422",
+    ".aif": "AIFF 48 kHz 16-bit",
     ".mp3": "MP3 48 kHz 320 kbps",
     ".wav": "Waveform Audio 48 kHz 16-bit",
     ".m4a": "AAC Audio 48 kHz 320 kbps",
@@ -44,36 +47,47 @@ PRESETS = {
 HELP = """fc.py: FilmCraft video editing from the command line (Flatpak).
 
 Look at media (video, sound, picture, or a .fcproj project)
-  info FILE                    length, picture size, frame rate, sound
+  info FILE                    length, picture size, frame rate, sound (a project: its clips)
   look FILE SECONDS [...]      colours of the frame at each time: brightness, a 3x3 grid
   frame FILE SECONDS OUT.png   save the frame at that time as a picture
+  sheet FILE OUT.png [COUNT]   a contact sheet: COUNT frames (12) spread over the video
+  scenes FILE [FROM TO]        where the shots change (cut times in seconds)
 
 Make a video without a window (preferred)
-  make PLAN OUT                build the plan and save OUT: .mp4 .gif .mp3 .wav .m4a
-                               .flac, or .fcproj (a project to open in the app)
+  make PLAN OUT                build the plan and save OUT: .mp4 .mov .gif .mp3 .wav .m4a
+                               .flac .aif, or .fcproj (a project to open in the app)
   export PROJECT.fcproj OUT    save a project (e.g. made in the app) as a video or sound
 
 Look things up
-  effects WORD                 effect and transition names containing WORD
-  find WORD                    command ids containing WORD (for "steps" in a plan)
+  effects WORD                 effects and transitions containing WORD; an exact name
+                               lists its settings, ranges and choices
+  looks                        colour looks for "grade"
+  voices                       voices for "voice"
+  fonts [WORD]                 fonts for text and subtitles
+  find WORD                    command ids containing WORD (for "step" lines)
   params ID                    the parameters of one command
 
 In the open app (when the user wants to watch)
   start                        launch FilmCraft with remote control on
-  show PLAN                    build the plan in the open app
-  do ID ['JSON']               run one command there
+  show PLAN                    build the plan in the open app (a new project)
+  clips                        the open timeline: every clip and transition with its id
+  do ID ['JSON']               run one command there (ids from clips)
   shot OUT.png                 screenshot of the window
   save OUT.fcproj              save the project
   quit                         close FilmCraft (unsaved work is lost)
 
 PLAN is a text file (or the text in single quotes), one thing per line, times in
 seconds, settings as key=value at the end of the line:
-  clip ~/Videos/a.mkv from=10 to=15
+  clip ~/Videos/a.mkv from=10 to=15 zoom=100-130
   clip ~/Pictures/b.jpg seconds=3
-  dissolve 0.5
-  music ~/Music/song.mp3 volume=-8
-  text Hello there at=0 for=3
-  step effects.apply {"clips": ["$clip1"], "effect": "Black & White"}
+  transition flash after=1
+  effect Gaussian Blur on=2 blurriness=0-30
+  grade warm
+  overlay ~/Pictures/logo.png where=top-right size=15
+  music ~/Music/song.mp3 volume=-8 duck=true
+  voice Welcome back at=1
+  text Hello there at=0 for=3 in=typewriter
+  subtitles ~/Videos/a.srt
 Every line is checked before anything runs. (A JSON object plan works too.)
 """
 
@@ -269,7 +283,11 @@ def length(s: float) -> str:
     return f"{fmt(round(s, 2))} s" + (f" ({int(s // 60)}:{int(s % 60):02d})" if s >= 60 else "")
 
 
+BUILTIN = {"motion", "opacity", "time_remap", "volume", "channel_volume", "panner", "graphic_text"}
+
+
 def describe_project(eng) -> None:
+    """The timeline with clip ids, so `do` commands can name clips: one line per clip and transition."""
     seq = eng.run("sequence.inspect", {})
     if not seq:
         print("project with no sequence")
@@ -279,9 +297,18 @@ def describe_project(eng) -> None:
     print(f"sequence {seq['name']!r}: {fmt(round(secs(seq['duration']), 2))} s, {st['width']}x{st['height']}, "
           f"{fmt(round(fr['num'] / fr['den'], 3))} fps")
     for tr in seq["video"] + seq["audio"]:
+        track = tr["name"].replace("Video ", "V").replace("Audio ", "A")
         for it in tr["items"]:
-            print(f"  {tr['name']}: {it['name']}  {fmt(round(secs(it['start']), 2))}-"
-                  f"{fmt(round(secs(it['end']), 2))} s" + (f" speed {fmt(it['speed'] * 100)}%" if it.get('speed', 1) != 1 else ""))
+            extra = [f"speed {fmt(round(it['speed'] * 100, 1))}%" if it.get("speed", 1) != 1 else "",
+                     "reversed" if it.get("reverse") else "",
+                     "effects: " + ", ".join(e["effect"] for e in it["effects"] if e["effect"] not in BUILTIN)
+                     if any(e["effect"] not in BUILTIN for e in it["effects"]) else ""]
+            extra = "; ".join(x for x in extra if x)
+            print(f"  {track} clip {it['clip']}: {it['name'][:40]}  {fmt(round(secs(it['start']), 2))}-"
+                  f"{fmt(round(secs(it['end']), 2))} s" + (f"  ({extra})" if extra else ""))
+        for t in tr.get("transitions") or []:
+            print(f"  {track} transition {t['id']}: {t['effect']} "
+                  f"{'start' if t['from'] is None else t['from']} -> {'end' if t['to'] is None else t['to']}")
 
 
 def open_for_frames(eng, p: Path) -> float:
@@ -408,27 +435,77 @@ def decode_png(data: bytes) -> tuple[int, int, list[tuple[int, int, int]]]:
 #
 # A plan is lines, one thing per line (JSON is accepted too, for programs):
 #   size 1080x1920
-#   clip ~/Videos/a.mkv from=10 to=15 fit=fill
+#   clip ~/Videos/a.mkv from=10 to=15 fit=fill zoom=100-130 reverse=true
 #   clip ~/Pictures/b.jpg seconds=3
-#   dissolve 0.5
-#   music ~/Music/song.mp3 from=20 volume=-8
-#   text Hello there at=0 for=3 where=bottom
+#   transition Flash after=1 for=0.3
+#   effect Gaussian Blur on=2 blurriness=0-40
+#   grade warm
+#   overlay ~/Pictures/logo.png where=top-right size=15
+#   music ~/Music/song.mp3 from=20 volume=-8 duck=true
+#   voice Welcome to the island at=1
+#   text Hello there at=0 for=3 where=bottom in=typewriter
+#   subtitles ~/Videos/a.srt
 #   step effects.apply {"clips": ["$clip1"], "effect": "Black & White"}
-#   step clip.audioGain clips=["$audio1"] mode=set db=-3
 # Settings are key=value at the end of a line; a value with spaces goes in "quotes".
 
 SETTINGS = {
-    "clip": {"from", "to", "seconds", "speed", "volume", "mute", "fit"},
-    "music": {"from", "at", "volume", "fade"},
-    "text": {"at", "for", "where", "size", "color"},
+    "clip": {"from", "to", "seconds", "speed", "volume", "mute", "fit", "reverse", "freeze", "zoom", "pan",
+             "rotate", "flip"},
+    "music": {"from", "at", "volume", "fade", "duck"},
+    "text": {"at", "for", "where", "size", "color", "font", "box", "in", "out"},
+    "overlay": {"from", "to", "at", "for", "where", "size", "opacity", "key", "blend", "volume", "rotate"},
+    "voice": {"at", "voice", "pace", "pitch", "volume"},
+    "subtitles": {"size", "color", "where", "box", "font"},
+    "grade": {"on"},
 }
-SINGLE = {"size", "fps", "dissolve", "fade"}
+LISTS = {"clip": "clips", "music": "music", "text": "text", "step": "steps", "effect": "effects",
+         "transition": "transitions", "grade": "grades", "overlay": "overlays", "voice": "voices",
+         "subtitles": "subtitles"}
+SINGLE = {"size", "fps", "dissolve", "fade", "loudness", "quality"}
 ALIASES = {"clips": "clip", "video": "clip", "picture": "clip", "image": "clip", "photo": "clip",
            "song": "music", "audio": "music", "sound": "music", "title": "text", "caption": "text",
-           "steps": "step", "command": "step", "transition": "dissolve", "crossfade": "dissolve"}
-WORDS = ["clip", "music", "text", "step", *sorted(SINGLE)]
+           "steps": "step", "command": "step", "crossfade": "dissolve", "transitions": "transition",
+           "effects": "effect", "filter": "effect", "fx": "effect", "look": "grade", "lut": "grade",
+           "colour": "grade", "color": "grade", "overlays": "overlay", "pip": "overlay", "logo": "overlay",
+           "watermark": "overlay", "narration": "voice", "narrate": "voice", "say": "voice", "tts": "voice",
+           "voiceover": "voice", "subtitle": "subtitles", "subs": "subtitles", "srt": "subtitles",
+           "captions": "subtitles"}
+WORDS = ["clip", "music", "text", "step", "effect", "transition", "grade", "overlay", "voice", "subtitles",
+         *sorted(SINGLE)]
 KV = re.compile(r'\s([A-Za-z_]+)=("(?:[^"\\]|\\.)*"|\S+)\s*$')
-OUT_KINDS = ".mp4 .gif .mp3 .wav .m4a .flac or .fcproj"
+OUT_KINDS = ".mp4 .mov .gif .mp3 .wav .m4a .flac .aif or .fcproj"
+# Short look names (shared with photocraft-lite) -> FilmCraft colour presets; full preset names work too.
+LOOKS = {"warm": "Golden Dusk", "cool": "Steel Blue", "vintage": "Warm Negative", "fade": "Faded Print",
+         "bw": "Neutral Mono", "noir": "Hard Mono", "sepia": "Sepia Tone", "vivid": "Boost Vibrance",
+         "teal-orange": "Teal Shadows, Warm Skin"}
+# Short transition names -> FilmCraft's; any transition name from `fc.py effects WORD` works too.
+TRANSITIONS = {"dissolve": "Cross Dissolve", "fade": "Cross Dissolve", "black": "Dip to Black",
+               "white": "Dip to White", "flash": "Flash", "typewriter": "Typewriter", "pop": "Pop Motion",
+               "zoom": "Cross Zoom", "glitch": "Glitch", "wipe": "Linear Wipe", "slide": "Slide", "push": "Push",
+               "whip": "Whip", "spin": "Spin Motion", "blur": "Blur Dissolve"}
+PLACES = {"top-left": (0, 0), "top": (1, 0), "top-right": (2, 0), "left": (0, 1), "middle": (1, 1),
+          "right": (2, 1), "bottom-left": (0, 2), "bottom": (1, 2), "bottom-right": (2, 2), "full": None}
+KEYS = {"green": "#00b140", "blue": "#0047bb"}  # key=black / key=white are blend modes: Screen / Multiply
+QUALITY = {"high": "Match Source – Adaptive High Bitrate", "medium": "Match Source – Adaptive Medium Bitrate",
+           "low": "Match Source – Adaptive Low Bitrate"}
+PITCHES = {"extralow": "extraLow", "extra-low": "extraLow", "low": "low", "default": "default", "normal": "default",
+           "high": "high", "extrahigh": "extraHigh", "extra-high": "extraHigh"}
+RANGE = re.compile(r"(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)")  # 100-150: animate from 100 to 150
+NARRATION = STATE_DIR / "narration"
+USAGE = {
+    "clip": "clip FILE from=S to=S | seconds=S (pictures)  speed= volume= mute= fit=fit|fill|blur|none "
+            "reverse= freeze=S zoom=A-B pan=left|right|up|down rotate= flip=horizontal|vertical",
+    "music": "music FILE from=S at=S volume=DB fade=S duck=true",
+    "text": "text WORDS at=S for=S where=top|middle|bottom size= color=#rrggbb font= box=true in=ANIM out=ANIM",
+    "overlay": "overlay FILE at=S for=S from=S to=S where=top-right|... size=PERCENT opacity= key=green|blue|black|white "
+               "blend= volume= rotate=",
+    "voice": "voice WORDS at=S voice=basic-female|basic-male pace=0.5..2 pitch=low|high|... volume=DB",
+    "subtitles": "subtitles FILE.srt size= color= where=top|middle|bottom box=true font=",
+    "grade": "grade LOOK on=all|1|1,3  (looks: warm cool vintage fade bw noir sepia vivid teal-orange)",
+    "effect": "effect NAME on=all|2|text1|music1 SETTING=VALUE SETTING=FROM-TO (fc.py effects NAME lists them) "
+              "area=X,Y,W,H shape=rectangle|ellipse follow=true invert=true",
+    "transition": "transition NAME after=all|1|1,3 for=S SETTING=VALUE",
+}
 
 
 class Problems:
@@ -440,7 +517,7 @@ class Problems:
     def add(self, where: str, msg: str) -> None:
         self.items.append(f"{where}: {msg}")
 
-    def number(self, d: dict, key: str, where: str, default=None, low=None):
+    def number(self, d: dict, key: str, where: str, default=None, low=None, high=None):
         v = d.get(key, default)
         if v is None:
             return None
@@ -448,23 +525,53 @@ class Problems:
             parts = v.split(":")
             v = sum(float(x) * 60 ** k for k, x in enumerate(reversed(parts)))
         if isinstance(v, bool) or not isinstance(v, (int, float)):
-            unit = " of seconds" if key in ("from", "to", "seconds", "at", "for", "fade", "dissolve") else ""
+            unit = " of seconds" if key in ("from", "to", "seconds", "at", "for", "fade", "dissolve", "freeze") else ""
             self.add(where, f'{key} must be a number{unit}, not {json.dumps(v)}')
             return default
         if low is not None and v < low:
             self.add(where, f"{key} must be at least {fmt(low)}")
             return default
+        if high is not None and v > high:
+            self.add(where, f"{key} must be at most {fmt(high)}")
+            return default
         return v
 
-    def keys(self, d: dict, allowed: set, where: str) -> None:
+    def flag(self, d: dict, key: str, where: str) -> bool:
+        v = d.get(key, False)
+        if not isinstance(v, bool):
+            self.add(where, f"{key} must be true or false")
+            return False
+        return v
+
+    def choice(self, d: dict, key: str, where: str, options, default=None):
+        v = d.get(key, default)
+        if v is None or v in options:
+            return v
+        self.add(where, f'{key} must be one of: {", ".join(options)} (not {json.dumps(v)})'
+                        f'{did_you_mean(str(v), options)}')
+        return default
+
+    def color(self, d: dict, key: str, where: str, default=None):
+        v = d.get(key, default)
+        if v is None or (isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", v)):
+            return v
+        self.add(where, f'{key} must look like #ffcc00, not {json.dumps(v)}')
+        return default
+
+    def keys(self, d: dict, allowed: set, where: str, usage: str = "") -> None:
         for k in sorted(set(d) - allowed):
             self.add(where, f'unknown setting "{k}"{did_you_mean(k, allowed)} '
-                            f'(settings here: {", ".join(sorted(allowed)) or "none"})')
+                            + (f"(usage: {usage})" if usage else
+                               f'(settings here: {", ".join(sorted(allowed)) or "none"})'))
 
 
 def did_you_mean(word: str, choices) -> str:
-    near = difflib.get_close_matches(word, list(choices), n=1, cutoff=0.6)
-    return f'; did you mean "{near[0]}"?' if near else ""
+    choices = list(choices)
+    low = {c.lower(): c for c in choices}
+    near = difflib.get_close_matches(word.lower(), list(low), n=1, cutoff=0.6)
+    if not near:
+        near = [c for c in low if c.startswith(word.lower()) or word.lower() in c][:1]
+    return f'; did you mean "{low[near[0]]}"?' if near else ""
 
 
 def value(v: str):
@@ -481,7 +588,7 @@ def unquote(s: str) -> str:
 
 
 def parse_lines(text: str, chk: Problems) -> dict:
-    plan: dict = {"clips": [], "music": [], "text": [], "steps": []}
+    plan: dict = {k: [] for k in LISTS.values()}
     for n, raw in enumerate(text.splitlines(), 1):
         line = re.sub(r"^\s*(?:[-*]|\d+[.)])\s+", "", raw).strip()  # tolerate list bullets
         if not line or line.startswith("#"):
@@ -500,7 +607,7 @@ def parse_lines(text: str, chk: Problems) -> dict:
         if word in SINGLE:
             if word in plan:
                 chk.add(where, f"{word} is given twice")
-            plan[word] = value(rest.strip()) if word != "size" else rest.strip()
+            plan[word] = value(rest.strip()) if word not in ("size", "quality") else rest.strip()
             continue
         if word == "step":
             ident, _, params = rest.strip().partition(" ")
@@ -521,10 +628,17 @@ def parse_lines(text: str, chk: Problems) -> dict:
         opts, head = settings(" " + rest)
         head = unquote(head)
         if not head:
-            chk.add(where, f"{word} needs {'the words to show' if word == 'text' else 'a file'} after it")
+            need = {"text": "the words to show", "voice": "the words to say", "effect": "an effect name",
+                    "transition": "a transition name", "grade": "a look name (warm, cool, bw, ...)"}
+            chk.add(where, f"{word} needs {need.get(word, 'a file')} after it (usage: {USAGE.get(word, word)})")
             continue
-        entry = {"_where": where, ("text" if word == "text" else "file"): head, **opts}
-        plan["clips" if word == "clip" else word].append(entry)
+        key = {"text": "text", "voice": "text", "effect": "name", "transition": "name", "grade": "name"}.get(word, "file")
+        if m := re.search(r"(?:^|\s)([A-Za-z_]+)=\S+", head):
+            if m.group(1) in SETTINGS.get(word, ()) or word not in ("text", "voice"):
+                chk.add(where, f'"{m.group(0).strip()}..." is in the middle of the line, so it was not read as a '
+                               "setting: settings go at the end, and a value with spaces needs quotes "
+                               f'(font="Comic Sans")')
+        plan[LISTS[word]].append({"_where": where, key: head, **opts})
     return plan
 
 
@@ -558,13 +672,14 @@ def read_plan(arg: str) -> tuple[dict, Path, Problems]:
                  "a plan in lines (see help) has no brackets to get wrong. Never write code to repair a plan.")
         if not isinstance(plan, dict):
             fail('a JSON plan must be an object: {"clips": [...]}')
-        for k in ("clips", "music", "text", "steps"):
+        for k in LISTS.values():
             plan[k] = as_list(plan.get(k, []))
-        for k in ("clips", "music", "text"):
-            plan[k] = [dict(e, _where=f"{k}[{i}]") if isinstance(e, dict) else e
-                       for i, e in enumerate(plan[k], 1)]
+        for k in LISTS.values():
+            if k != "steps":
+                plan[k] = [dict(e, _where=f"{k}[{i}]") if isinstance(e, dict) else e
+                           for i, e in enumerate(plan[k], 1)]
         plan["steps"] = [json_step(s, i, chk) for i, s in enumerate(plan["steps"], 1)]
-        chk.keys(plan, {"clips", "size", "fps", "dissolve", "fade", "music", "text", "steps", "export"}, "plan")
+        chk.keys(plan, {*LISTS.values(), *SINGLE, "export"}, "plan")
     else:
         plan = parse_lines(text, chk)
     return plan, base, chk
@@ -585,10 +700,57 @@ def as_list(v) -> list:
     return v if isinstance(v, list) else [v]
 
 
+def entries(plan: dict, kind: str, chk: Problems):
+    """The plan's dict entries of one list, each with its settings checked against SETTINGS."""
+    for e in plan[LISTS[kind]]:
+        if not isinstance(e, dict):
+            chk.add(kind, f"must be an object {{...}}, not {json.dumps(e)[:60]}")
+            continue
+        if kind in SETTINGS:
+            chk.keys({k: v for k, v in e.items() if k not in ("_where", "file", "text", "name")},
+                     SETTINGS[kind], e["_where"], USAGE.get(kind, ""))
+        yield e
+
+
+def media(e: dict, base: Path, where: str, chk: Problems) -> Path | None:
+    if not isinstance(e.get("file"), str):
+        chk.add(where, 'needs a "file"')
+        return None
+    try:
+        path = resolve(e["file"], base, where)
+    except Failed as err:
+        chk.items.append(str(err))
+        return None
+    if is_project(path):
+        chk.add(where, "a .fcproj can't be used here: export it to .mp4 first")
+        return None
+    return path
+
+
+def ramp(d: dict, key: str, where: str, chk: Problems, low: float, high: float):
+    """A number, or "A-B" (animate from A to B over the clip): returns (A, B) or None."""
+    v = d.get(key)
+    if v is None:
+        return None
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        a = b = float(v)
+    elif isinstance(v, str) and (m := RANGE.fullmatch(v)):
+        a, b = float(m.group(1)), float(m.group(2))
+    else:
+        chk.add(where, f'{key} must be a number or FROM-TO like 100-150, not {json.dumps(v)}')
+        return None
+    if not (low <= a <= high and low <= b <= high):
+        chk.add(where, f"{key} must be between {fmt(low)} and {fmt(high)}")
+        return None
+    return a, b
+
+
 def prepare(plan: dict, base: Path, chk: Problems) -> dict:
     """Check everything that needs no FilmCraft; return the plan with defaults filled in."""
-    spec = {"clips": [], "music": [], "text": [], "steps": [e for e in plan["steps"] if e["id"]],
-            "export": plan.get("export", {})}
+    spec = {k: [] for k in ("clips", "music", "text", "overlays", "voices", "subtitles", "grades", "effects",
+                            "transitions")}
+    spec["steps"] = [e for e in plan["steps"] if e["id"]]
+    spec["export"] = plan.get("export", {})
     size = plan.get("size")
     spec["size"] = None
     if size is not None:
@@ -600,69 +762,264 @@ def prepare(plan: dict, base: Path, chk: Problems) -> dict:
     spec["fps"] = chk.number(plan, "fps", "fps", None, 1)
     spec["dissolve"] = chk.number(plan, "dissolve", "dissolve", 0, 0)
     spec["fade"] = chk.number(plan, "fade", "fade", 0, 0)
+    spec["loudness"] = chk.number(plan, "loudness", "loudness", None, -40, -5)
+    spec["quality"] = chk.choice(plan, "quality", "quality", list(QUALITY), None)
     if not isinstance(spec["export"], dict):
         chk.add("export", 'must be an object, e.g. {"preset": "YouTube 1080p Full HD"}')
         spec["export"] = {}
     if not plan["clips"]:
         chk.add("plan", "has no clips: add a line like  clip ~/Videos/a.mp4 from=0 to=5")
-    for kind, entries in (("clip", plan["clips"]), ("music", plan["music"])):
-        for e in entries:
-            if not isinstance(e, dict):
-                chk.add(kind, f"must be an object {{...}}, not {json.dumps(e)[:60]}")
-                continue
-            where = e["_where"]
-            chk.keys({k: v for k, v in e.items() if k not in ("_where", "file")}, SETTINGS[kind], where)
-            if not isinstance(e.get("file"), str):
-                chk.add(where, 'needs a "file"')
-                continue
-            try:
-                path = resolve(e["file"], base, where)
-            except Failed as err:
-                chk.items.append(str(err))
-                continue
-            if is_project(path):
-                chk.add(where, "a .fcproj can't be a clip: export it to .mp4 first")
-                continue
-            n = chk.number
-            if kind == "clip":
-                fit = e.get("fit", "fit")
-                if fit not in ("fit", "fill", "none"):
-                    chk.add(where, 'fit must be fit (whole picture shows), fill (no black bars) or none')
-                if not isinstance(e.get("mute", False), bool):
-                    chk.add(where, "mute must be true or false")
-                spec["clips"].append({"where": where, "path": path, "from": n(e, "from", where, None, 0),
-                                      "to": n(e, "to", where, None, 0), "seconds": n(e, "seconds", where, None, 0.04),
-                                      "speed": n(e, "speed", where, 100, 1), "volume": n(e, "volume", where),
-                                      "mute": e.get("mute") is True, "fit": fit})
-            else:
-                spec["music"].append({"where": where, "path": path, "from": n(e, "from", where, 0, 0),
-                                      "at": n(e, "at", where, 0, 0), "volume": n(e, "volume", where),
-                                      "fade": n(e, "fade", where, 1, 0)})
-    for e in plan["text"]:
-        if not isinstance(e, dict):
-            chk.add("text", f"must be an object {{...}}, not {json.dumps(e)[:60]}")
-            continue
+    n = chk.number
+    for e in entries(plan, "clip", chk):
         where = e["_where"]
-        chk.keys({k: v for k, v in e.items() if k not in ("_where", "text")}, SETTINGS["text"], where)
+        path = media(e, base, where, chk)
+        if e.get("fit") == "smart":
+            chk.add(where, "fit=smart is not available: FilmCraft 0.21.0's Auto Reframe letterboxes the picture; "
+                           "use fit=fill (crop the middle; add pan=left or pan=right to move) or fit=blur")
+            e = {k: v for k, v in e.items() if k != "fit"}
+        fit = chk.choice(e, "fit", where, ["fit", "fill", "blur", "none"], "fit")
+        c = {"where": where, "path": path, "from": n(e, "from", where, None, 0), "to": n(e, "to", where, None, 0),
+             "seconds": n(e, "seconds", where, None, 0.04), "speed": n(e, "speed", where, 100, 1, 10000),
+             "volume": n(e, "volume", where), "mute": chk.flag(e, "mute", where), "fit": fit,
+             "reverse": chk.flag(e, "reverse", where), "freeze": n(e, "freeze", where, 0, 0),
+             "zoom": ramp(e, "zoom", where, chk, 10, 1000), "pan": chk.choice(e, "pan", where, ["left", "right", "up", "down"]),
+             "rotate": n(e, "rotate", where), "flip": chk.choice(e, "flip", where, ["horizontal", "vertical"])}
+        if c["fit"] == "blur" and c["freeze"]:
+            chk.add(where, "freeze can't go with fit=blur: pick one")
+        if c["pan"] and c["fit"] == "blur":
+            chk.add(where, "pan can't go with fit=blur: use fit=fill")
+        if path:
+            spec["clips"].append(c)
+    for e in entries(plan, "music", chk):
+        where = e["_where"]
+        if path := media(e, base, where, chk):
+            spec["music"].append({"where": where, "path": path, "from": n(e, "from", where, 0, 0),
+                                  "at": n(e, "at", where, 0, 0), "volume": n(e, "volume", where),
+                                  "fade": n(e, "fade", where, 1, 0), "duck": chk.flag(e, "duck", where)})
+    for e in entries(plan, "overlay", chk):
+        where = e["_where"]
+        key = e.get("key")
+        if key is not None and key not in (*KEYS, "black", "white") and not (
+                isinstance(key, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", key)):
+            chk.add(where, f'key must be green, blue, black, white or a colour like #00ff00, not {json.dumps(key)}')
+            key = None
+        o = {"where": where, "path": media(e, base, where, chk), "from": n(e, "from", where, None, 0),
+             "to": n(e, "to", where, None, 0), "at": n(e, "at", where, 0, 0), "for": n(e, "for", where, None, 0.04),
+             "pos": chk.choice(e, "where", where, list(PLACES), "top-right"),
+             "size": n(e, "size", where, None, 1, 400), "opacity": n(e, "opacity", where, None, 0, 100),
+             "key": key, "blend": e.get("blend"), "volume": n(e, "volume", where), "rotate": n(e, "rotate", where)}
+        if o["size"] is None:
+            o["size"] = 100 if o["pos"] == "full" else 30
+        if o["path"]:
+            spec["overlays"].append(o)
+    for e in entries(plan, "text", chk):
+        where = e["_where"]
         if not isinstance(e.get("text"), str) or not e["text"].strip():
             chk.add(where, "needs the words to show")
             continue
-        pos = e.get("where", "bottom")
-        if pos not in ("top", "middle", "bottom"):
-            chk.add(where, "where must be top, middle or bottom")
-        color = e.get("color", "#ffffff")
-        if not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
-            chk.add(where, f'color must look like #ffcc00, not {json.dumps(color)}')
-        spec["text"].append({"where": where, "text": e["text"], "at": chk.number(e, "at", where, 0, 0),
-                             "for": chk.number(e, "for", where, 3, 0.04), "pos": pos,
-                             "size": chk.number(e, "size", where, None, 4), "color": color})
+        spec["text"].append({"where": where, "text": e["text"], "at": n(e, "at", where, 0, 0),
+                             "for": n(e, "for", where, 3, 0.04),
+                             "pos": chk.choice(e, "where", where, ["top", "middle", "bottom"], "bottom"),
+                             "size": n(e, "size", where, None, 4), "color": chk.color(e, "color", where, "#ffffff"),
+                             "font": e.get("font"), "box": chk.flag(e, "box", where),
+                             "in": e.get("in"), "out": e.get("out")})
+    for e in entries(plan, "voice", chk):
+        where = e["_where"]
+        if not isinstance(e.get("text"), str) or not e["text"].strip():
+            chk.add(where, "needs the words to say")
+            continue
+        pitch = e.get("pitch", "default")
+        if str(pitch).lower() not in PITCHES:
+            chk.add(where, f'pitch must be extra-low, low, default, high or extra-high, not {json.dumps(pitch)}')
+            pitch = "default"
+        spec["voices"].append({"where": where, "text": e["text"], "at": n(e, "at", where, 0, 0),
+                               "voice": e.get("voice"), "pace": n(e, "pace", where, None, 0.5, 2),
+                               "pitch": PITCHES[str(pitch).lower()], "volume": n(e, "volume", where)})
+    for e in entries(plan, "subtitles", chk):
+        where = e["_where"]
+        path = media(e, base, where, chk)
+        if path and path.suffix.lower() not in (".srt", ".vtt", ".scc", ".mcc", ".stl", ".ttml", ".dfxp"):
+            chk.add(where, f"{path.name} is not a subtitle file: use an .srt (or .vtt)")
+            path = None
+        s = {"where": where, "path": path, "size": n(e, "size", where, None, 4),
+             "color": chk.color(e, "color", where), "font": e.get("font"), "box": e.get("box"),
+             "pos": chk.choice(e, "where", where, ["top", "middle", "bottom"], None)}
+        if s["box"] is not None and not isinstance(s["box"], bool):
+            chk.add(where, "box must be true or false")
+        if path:
+            spec["subtitles"].append(s)
+    if len(spec["subtitles"]) > 1:
+        chk.add(spec["subtitles"][1]["where"], "only one subtitles line: join the files into one")
+    counts = {"clip": len(plan["clips"]), "text": len(plan["text"]), "overlay": len(plan["overlays"]),
+              "music": len(plan["music"]), "voice": len(plan["voices"])}
+    for e in entries(plan, "grade", chk):
+        if isinstance(e.get("name"), str):
+            spec["grades"].append({"where": e["_where"], "name": e["name"].strip(),
+                                   "on": targets(e.get("on", "all"), counts, e["_where"], chk)})
+    for e in entries(plan, "effect", chk):
+        where = e["_where"]
+        if isinstance(e.get("name"), str):
+            params = {k: v for k, v in e.items() if k not in ("_where", "name", "on", *AREA_KEYS)}
+            spec["effects"].append({"where": where, "name": e["name"].strip(), "params": params,
+                                    "on": targets(e.get("on", "all"), counts, where, chk),
+                                    "area": area(e, where, chk), "shape": chk.choice(e, "shape", where,
+                                                                                     ["rectangle", "ellipse"], "rectangle"),
+                                    "follow": chk.flag(e, "follow", where), "invert": chk.flag(e, "invert", where)})
+            if not spec["effects"][-1]["area"] and any(k in e for k in ("shape", "follow", "invert")):
+                chk.add(where, "shape, follow and invert need an area=X,Y,W,H (the part of the picture)")
+    for e in entries(plan, "transition", chk):
+        where = e["_where"]
+        if not isinstance(e.get("name"), str):
+            continue
+        after = e.get("after", "all")
+        joins = list(range(1, counts["clip"]))
+        if counts["clip"] < 2:
+            chk.add(where, "a transition goes between two clips, and the plan has one: use fade for a start or end")
+        elif after != "all":
+            got = []
+            for tok in (after if isinstance(after, list) else str(after).replace(" ", "").split(",")):
+                if not str(tok).isdigit() or not 1 <= int(tok) < counts["clip"]:
+                    chk.add(where, f"after must be all or clip numbers 1 to {counts['clip'] - 1} (the clip line "
+                                   f"the transition follows), not {json.dumps(tok)}")
+                    continue
+                got.append(int(tok))
+            joins = got
+        params = {k: v for k, v in e.items() if k not in ("_where", "name", "after", "for")}
+        spec["transitions"].append({"where": where, "name": e["name"].strip(), "after": joins, "params": params,
+                                    "for": n(e, "for", where, 0.5, 0.04)})
     return spec
 
 
+AREA_KEYS = ("area", "shape", "follow", "invert")
+
+
+def area(e: dict, where: str, chk: Problems) -> tuple[float, ...] | None:
+    """area=X,Y,W,H: a part of the picture in pixels, from its top-left corner."""
+    v = e.get("area")
+    if v is None:
+        return None
+    try:
+        nums = tuple(float(x) for x in (v if isinstance(v, list) else str(v).split(",")))
+        if len(nums) != 4 or nums[2] <= 0 or nums[3] <= 0:
+            raise ValueError
+        return nums
+    except (TypeError, ValueError):
+        chk.add(where, f"area must be X,Y,W,H in pixels (left, top, width, height), like area=100,50,200,240; "
+                       f"not {json.dumps(v)}")
+        return None
+
+
+def targets(v, counts: dict, where: str, chk: Problems) -> list[tuple[str, int]]:
+    """on=all, on=2, on=1,3, on=text1, on=overlay2, on=music1, on=voice1 -> [(kind, number)]."""
+    if v == "all":
+        return [("clip", i) for i in range(1, counts["clip"] + 1)]
+    out = []
+    for tok in (v if isinstance(v, list) else str(v).replace(" ", "").split(",")):
+        m = re.fullmatch(r"(clip|text|overlay|music|voice)?(\d+)", str(tok).lower())
+        if not m:
+            chk.add(where, f"on must be all, clip numbers (on=2 or on=1,3), or text1, overlay1, music1, voice1; "
+                           f"not {json.dumps(tok)}")
+            continue
+        kind, num = m.group(1) or "clip", int(m.group(2))
+        if not 1 <= num <= counts[kind]:
+            chk.add(where, f"on={tok}: the plan has {counts[kind]} {kind} line(s)")
+            continue
+        out.append((kind, num))
+    return out
+
+
+# ---------- what FilmCraft has: effects, looks, voices, fonts (fetched once, when a plan needs them) ----------
+
+_CACHE: dict = {}
+
+
+def catalog() -> list[dict]:
+    if "fx" not in _CACHE:
+        _CACHE["fx"] = [e for e in json.loads(cli("--compact", "exec", "effects.list", "detail=true"))
+                        if "legacy" not in e["name"].lower()]
+    return _CACHE["fx"]
+
+
+def find_effect(name: str, kinds: tuple[str, ...]) -> tuple[dict | None, str]:
+    """An effect or transition by name or id, of one of these kinds; else (None, a did-you-mean hint)."""
+    pool = [e for e in catalog() if e["kind"] in kinds]
+    low = name.lower()
+    for e in pool:
+        if low in (e["name"].lower(), e["id"]):
+            return e, ""
+    return None, did_you_mean(name, [e["name"] for e in pool])
+
+
+def presets() -> list[str]:
+    if "looks" not in _CACHE:
+        _CACHE["looks"] = [p["name"] for p in json.loads(cli("--compact", "exec", "lumetri.presets"))["presets"]]
+    return _CACHE["looks"]
+
+
+def voices() -> dict:
+    if "voices" not in _CACHE:
+        _CACHE["voices"] = json.loads(cli("--compact", "exec", "tts.voices"))
+    return _CACHE["voices"]
+
+
+def fonts() -> dict[str, list[str]]:
+    if "fonts" not in _CACHE:
+        _CACHE["fonts"] = {f["family"]: f["styles"] for f in json.loads(cli("--compact", "exec", "fonts.list"))}
+    return _CACHE["fonts"]
+
+
+def check_param(info: dict, key: str, v, where: str, chk: Problems, label: str):
+    """A setting of an effect, checked against FilmCraft's description of it; returns the value to send,
+    or ("ramp", a, b) for an animated number."""
+    t, lo, hi = info.get("type"), info.get("min"), info.get("max")
+    bad = lambda what, hint="": chk.add(where, f"{label} {key} must be {what}, not {json.dumps(v)}{hint}")  # noqa: E731
+    if t in ("float", "angle", "int"):
+        if isinstance(v, str) and (m := RANGE.fullmatch(v)) and info.get("animatable"):
+            vals, out = [float(m.group(1)), float(m.group(2))], ("ramp", float(m.group(1)), float(m.group(2)))
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            vals, out = [v], v
+        else:
+            return bad("a number" + (" or FROM-TO like 0-20 (animated)" if info.get("animatable") else ""))
+        if any((lo is not None and x < lo) or (hi is not None and x > hi) for x in vals):
+            return bad(f"between {fmt(lo)} and {fmt(hi)}")
+        return out
+    if t == "choice":
+        opts = info.get("options") or []
+        if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < len(opts):
+            return v
+        for i, o in enumerate(opts):
+            if str(v).lower() == o.lower():
+                return o
+        return bad("one of: " + ", ".join(opts), did_you_mean(str(v), opts))
+    if t == "color":
+        return v if isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?", v) else bad(
+            "a colour like #ff8800")
+    if t == "bool":
+        return v if isinstance(v, bool) else bad("true or false")
+    if t == "point":
+        ok = isinstance(v, list) and len(v) == 2 and all(isinstance(x, (int, float)) for x in v)
+        return v if ok else bad("a point [x,y] in pixels")
+    return v
+
+
+def check_effect_params(fx: dict, params: dict, where: str, chk: Problems) -> dict:
+    info = {p["id"]: p for p in fx.get("paramInfo") or []}
+    out = {}
+    for k, v in params.items():
+        if k not in info:
+            chk.add(where, f'{fx["name"]} has no setting "{k}"{did_you_mean(k, info)} '
+                           f'(its settings: {", ".join(info) or "none"}; see: fc.py effects "{fx["name"]}")')
+            continue
+        got = check_param(info[k], k, v, where, chk, fx["name"])
+        if got is not None:
+            out[k] = got
+    return out
+
+
 def check_media(eng, spec: dict, chk: Problems) -> dict:
-    """Import the files and check the plan against them (lengths, kinds) and the command list."""
+    """Import the files and check the plan against them (lengths, kinds) and FilmCraft's lists."""
     files: dict[Path, int] = {}
-    for e in spec["clips"] + spec["music"]:
+    for e in spec["clips"] + spec["music"] + spec["overlays"]:
         files.setdefault(e["path"], 0)
     eng.run("file.newProject", {"name": "filmcraft-lite"})
     if files:
@@ -685,19 +1042,27 @@ def check_media(eng, spec: dict, chk: Problems) -> dict:
         if c["kind"] == "still":
             if c["from"] is not None or c["to"] is not None:
                 chk.add(where, "a picture has no from/to: give seconds=N (how long it shows)")
-            if c["speed"] != 100:
-                chk.add(where, "a picture has no speed: change seconds")
+            if c["speed"] != 100 or c["reverse"]:
+                chk.add(where, "a picture has no speed or reverse: change seconds")
             c["start"], c["dur"] = 0.0, c["seconds"] or 3
         else:
-            start = c["from"] or 0
-            end = c["to"] if c["to"] is not None else (start + c["seconds"] if c["seconds"] else length)
-            if end > length + 0.01:
-                chk.add(where, f'{"to" if c["to"] is not None else "from + seconds"} {fmt(end)} is past the end of '
-                               f"{name} ({fmt(round(length, 2))} s)")
-            elif end <= start:
-                chk.add(where, "to must be bigger than from")
-            c["start"], c["dur"] = start, max(0.04, min(end, length) - start)
-        total += c["dur"] * 100 / c["speed"]
+            c["start"], c["dur"] = span(c, length, where, name, chk)
+        total += c["dur"] * 100 / c["speed"] + c["freeze"]
+    for o in spec["overlays"]:
+        item = files.get(o["path"])
+        if item not in info:
+            continue
+        o["item"], (o["kind"], length) = item, info[item]
+        if o["kind"] == "sound":
+            chk.add(o["where"], f"{o['path'].name} is sound only: use it as music")
+            continue
+        if total and o["at"] >= total:
+            chk.add(o["where"], f'at {fmt(o["at"])} is past the end of the video (about {fmt(round(total, 1))} s)')
+        if o["kind"] == "still":
+            o["start"], o["dur"] = 0.0, o["for"] or max(0.04, total - o["at"])
+        else:
+            o["seconds"] = o["for"]
+            o["start"], o["dur"] = span(o, length, o["where"], o["path"].name, chk)
     for m in spec["music"]:
         item = files.get(m["path"])
         if item not in info:
@@ -708,12 +1073,87 @@ def check_media(eng, spec: dict, chk: Problems) -> dict:
                                 f"({fmt(round(length, 2))} s)")
         if total and m["at"] >= total:
             chk.add(m["where"], f'at {fmt(m["at"])} is past the end of the video (about {fmt(round(total, 1))} s)')
-    for x in spec["text"]:
+    for x in spec["text"] + spec["voices"]:
         if total and x["at"] >= total:
             chk.add(x["where"], f'at {fmt(x["at"])} is past the end of the video (about {fmt(round(total, 1))} s)')
+    check_names(spec, chk)
     if spec["steps"]:
         check_steps(spec, chk)
     return files
+
+
+def span(c: dict, length: float, where: str, name: str, chk: Problems) -> tuple[float, float]:
+    """(start, duration) in the source for from/to/seconds, checked against its length."""
+    start = c["from"] or 0
+    end = c["to"] if c["to"] is not None else (start + c["seconds"] if c.get("seconds") else length)
+    if end > length + 0.01:
+        chk.add(where, f'{"to" if c["to"] is not None else "from + seconds"} {fmt(end)} is past the end of '
+                       f"{name} ({fmt(round(length, 2))} s)")
+    elif end <= start:
+        chk.add(where, "to must be bigger than from")
+    return start, max(0.04, min(end, length) - start)
+
+
+def check_names(spec: dict, chk: Problems) -> None:
+    """Effect, transition, look, voice and font names, and effect settings, against FilmCraft's lists."""
+    video, audio = ("Video",), ("Audio",)
+    for e in spec["effects"]:
+        fx, hint = find_effect(e["name"], video + audio)
+        if not fx:
+            chk.add(e["where"], f'no effect "{e["name"]}"{hint or "; look one up with: fc.py effects WORD"}')
+            continue
+        e["fx"], e["values"] = fx, check_effect_params(fx, e["params"], e["where"], chk)
+        e["audio"] = fx["kind"] == "Audio"
+        if e["area"] and (e["audio"] or any(k not in ("clip", "overlay") for k, _ in e["on"])):
+            chk.add(e["where"], "area works on the picture of clips and overlays only")
+        for kind, num in e["on"]:
+            if e["audio"] and kind in ("text", "overlay"):
+                chk.add(e["where"], f'{fx["name"]} is a sound effect: on= takes clips, music or voice lines')
+            if not e["audio"] and kind in ("music", "voice"):
+                chk.add(e["where"], f'{fx["name"]} is a picture effect: on= takes clips, text or overlay lines')
+            if e["audio"] and kind == "clip" and spec["clips"][num - 1]["mute"]:
+                chk.add(e["where"], f"clip {num} is muted: it has no sound for {fx['name']}")
+    for t in spec["transitions"]:
+        fx, hint = find_effect(TRANSITIONS.get(t["name"].lower(), t["name"]), ("VideoTransition",))
+        if not fx:
+            chk.add(t["where"], f'no transition "{t["name"]}"{hint or "; look one up with: fc.py effects WORD"}')
+            continue
+        t["fx"], t["values"] = fx, check_effect_params(fx, t["params"], t["where"], chk)
+    for x in spec["text"]:
+        for edge in ("in", "out"):
+            if x[edge] is None:
+                continue
+            fx, hint = find_effect(TRANSITIONS.get(str(x[edge]).lower(), str(x[edge])), ("VideoTransition",))
+            if not fx:
+                chk.add(x["where"], f'{edge}={x[edge]}: no such animation{hint} (try typewriter, pop, fade, '
+                                    "or any transition from fc.py effects WORD)")
+            x[edge + "_fx"] = fx
+    looks = {**LOOKS, **({p.lower(): p for p in presets()} if spec["grades"] else {})}
+    for g in spec["grades"]:
+        g["preset"] = looks.get(g["name"].lower())
+        if not g["preset"]:
+            chk.add(g["where"], f'no look "{g["name"]}"{did_you_mean(g["name"], [*LOOKS, *presets()])} '
+                                f'(looks: {", ".join(LOOKS)}; more with: fc.py looks)')
+        for kind, _ in g["on"]:
+            if kind not in ("clip", "overlay"):
+                chk.add(g["where"], "grade colours clips and overlays: on= takes clip or overlay numbers")
+    blends = [p for p in (find_effect("Opacity", video)[0] or {}).get("paramInfo", []) if p["id"] == "blend"]
+    for o in spec["overlays"]:
+        if o["blend"] is not None and blends:
+            o["blend"] = check_param(blends[0], "blend", o["blend"], o["where"], chk, "overlay")
+    if spec["voices"]:
+        vs = {v["id"]: v for v in voices()["voices"]}
+        for v in spec["voices"]:
+            vid = v["voice"] or voices()["defaultVoice"]
+            if vid not in vs:
+                chk.add(v["where"], f'no voice "{vid}"{did_you_mean(vid, vs)} (voices: fc.py voices)')
+            elif not vs[vid].get("installed"):
+                chk.add(v["where"], f'voice "{vid}" is not downloaded: use basic-female or basic-male '
+                                    "(fc.py voices lists them)")
+            v["voice"] = vid
+    for x in spec["text"] + spec["subtitles"]:
+        if x.get("font") and x["font"] not in fonts():
+            chk.add(x["where"], f'no font "{x["font"]}"{did_you_mean(x["font"], fonts())} (fonts: fc.py fonts)')
 
 
 def check_steps(spec: dict, chk: Problems) -> None:
@@ -721,7 +1161,9 @@ def check_steps(spec: dict, chk: Problems) -> None:
     names = ({f"$clip{i}" for i in range(1, len(spec["clips"]) + 1)}
              | {f"$audio{i}" for i, c in enumerate(spec["clips"], 1) if c.get("kind") == "video" and not c["mute"]}
              | {f"$music{i}" for i in range(1, len(spec["music"]) + 1)}
-             | {f"$text{i}" for i in range(1, len(spec["text"]) + 1)})
+             | {f"$text{i}" for i in range(1, len(spec["text"]) + 1)}
+             | {f"$overlay{i}" for i in range(1, len(spec["overlays"]) + 1)}
+             | {f"$voice{i}" for i in range(1, len(spec["voices"]) + 1)})
     for s in spec["steps"]:
         where, ident = s["_where"], s["id"]
         if ident not in cmds:
@@ -754,116 +1196,430 @@ def say(msg: str) -> None:
     print("ok  " + msg)
 
 
-def build(eng, spec: dict) -> None:
-    """Build a checked plan as the active sequence."""
-    w, h = spec["size"] or (None, None)
-    fps = spec["fps"]
-    first = next((c for c in spec["clips"] if c["kind"] == "video"), None)
-    if first and (w is None or fps is None):
-        props = eng.run("file.mediaPropertiesFile", {"path": str(first["path"])}).get("video") or {}
-        w, h = (w, h) if w else (props.get("width"), props.get("height"))
-        rate = props.get("frameRate") or 0
-        fps = fps or (rate if 10 <= rate <= 120 else None)  # a GIF can claim 1 fps
-    w, h, fps = w or 1920, h or 1080, fps or 30
-    eng.run("file.newSequence", {"name": "Main", "width": w, "height": h, "fps": fps})
-    say(f"sequence {w}x{h}, {fmt(fps)} fps")
+class Build:
+    """Builds a checked plan as the active sequence, keeping every clip id it makes."""
 
-    ids: dict[str, int] = {}
-    t, placed = 0.0, []
-    for i, c in enumerate(spec["clips"], 1):
-        where, still = c["where"], c["kind"] == "still"
-        params = {"item": c["item"], "track": "V1", "seconds": round(t, 6), "duration": {"seconds": c["dur"]},
-                  "audio": not c["mute"]}
-        if not still:
-            params["sourceIn"] = {"seconds": c["start"]}
+    def __init__(self, eng, spec: dict) -> None:
+        self.eng, self.spec = eng, spec
+        self.ids: dict[str, int] = {}       # $clip1 ... for steps
+        self.parts: dict[tuple, dict] = {}  # ("clip", 1) -> {"video": [ids], "audio": [ids]}
+        self.spans: dict[tuple, tuple] = {}  # ("clip", 1) -> (start, end) on the timeline, seconds
+        self.geom: dict[int, tuple] = {}     # clip id -> (scale %, [x, y] centre, source w, source h) at its start
+
+    def run(self, cmd: str, params: dict, where: str):
         try:
-            got = eng.run("timeline.place", params)["clips"]
-            vid, aud = got[0], got[1] if len(got) > 1 else None
-            ids[f"$clip{i}"] = vid
-            if aud:
-                ids[f"$audio{i}"] = aud
-            if c["fit"] != "none":
-                eng.run("clip.fitToFrame" if c["fit"] == "fit" else "clip.fillFrame", {"clips": [vid]})
-            if c["speed"] != 100:
-                eng.run("clip.speedDuration", {"clips": [vid], "speed": c["speed"], "ripple": True})
-            if aud and c["volume"] is not None:
-                eng.run("clip.audioGain", {"clips": [aud], "mode": "set", "db": c["volume"]})
-            end_t = clip_end(eng, vid)
+            return self.eng.run(cmd, params)
         except Failed as e:
             raise Failed(f"{where}: {e}")
-        say(f"{where} {c['path'].name}"
-            + ("" if still else f" {fmt(round(c['start'], 3))}-{fmt(round(c['start'] + c['dur'], 3))} s")
-            + f" -> {fmt(round(t, 3))}-{fmt(round(end_t, 3))} s" + (" (no sound)" if c["mute"] else ""))
-        placed.append((vid, aud))
-        t = end_t
-    total = t
 
-    if spec["dissolve"] and len(placed) > 1:
-        frames = max(1, round(spec["dissolve"] * fps))
-        for i, (vid, _) in enumerate(placed[:-1], 1):
-            try:
-                eng.run("sequence.applyVideoTransition", {"clip": vid, "effect": "Cross Dissolve",
-                                                          "frames": frames, "edge": "out", "align": "center"})
-            except Failed as e:
-                raise Failed(f"dissolve after {spec['clips'][i - 1]['where']}: {e}")
-        say(f"dissolve {fmt(spec['dissolve'])} s between clips")
-    if spec["fade"]:
-        frames = max(1, round(spec["fade"] * fps))
-        for (vid, aud), edge in ((placed[0], "in"), (placed[-1], "out")):
-            eng.run("sequence.applyVideoTransition", {"clip": vid, "effect": "Dip to Black", "frames": frames,
-                                                      "edge": edge})
+    def build(self) -> None:
+        spec = self.spec
+        self.sequence()
+        blur = any(c["fit"] == "blur" for c in spec["clips"])
+        self.fg_track = "V2" if blur else None
+        first_over = 3 if blur else 2
+        self.over_tracks = [f"V{first_over + i}" for i in range(len(spec["overlays"]))]
+        text_tracks = self.text_tracks(first_over + len(spec["overlays"]))
+        self.music_tracks = [f"A{2 + i}" for i in range(len(spec["music"]))]
+        self.voice_tracks = [f"A{2 + len(spec['music']) + i}" for i in range(len(spec["voices"]))]
+        need_v, need_a = max(3, first_over - 1 + len(spec["overlays"]) + max(text_tracks or [0]) + 1), \
+            1 + len(spec["music"]) + len(spec["voices"])
+        if need_v > 3 or need_a > 3:
+            self.run("sequence.addTracks", {"video": max(0, need_v - 3), "audio": max(0, need_a - 3)}, "tracks")
+        self.clips()
+        self.joins()
+        self.overlays()
+        self.music()
+        self.voices()
+        self.duck()
+        self.texts(text_tracks)
+        self.grades()
+        self.effects()
+        self.subtitles()
+        self.steps()
+
+    def sequence(self) -> None:
+        spec = self.spec
+        w, h = spec["size"] or (None, None)
+        fps = spec["fps"]
+        first = next((c for c in spec["clips"] if c["kind"] == "video"), None)
+        if first and (w is None or fps is None):
+            props = self.eng.run("file.mediaPropertiesFile", {"path": str(first["path"])}).get("video") or {}
+            w, h = (w, h) if w else (props.get("width"), props.get("height"))
+            rate = props.get("frameRate") or 0
+            fps = fps or (rate if 10 <= rate <= 120 else None)  # a GIF can claim 1 fps
+        self.w, self.h, self.fps = w or 1920, h or 1080, fps or 30
+        self.eng.run("file.newSequence", {"name": "Main", "width": self.w, "height": self.h, "fps": self.fps})
+        say(f"sequence {self.w}x{self.h}, {fmt(self.fps)} fps")
+
+    def text_tracks(self, first: int) -> list[int]:
+        """A video track for each text line (0-based index, as graphics.newText wants), reusing a track once
+        the text on it has ended, so overlapping texts stack instead of replacing each other."""
+        ends: list[float] = []
+        out = []
+        for x in self.spec["text"]:
+            free = next((i for i, e in enumerate(ends) if e <= x["at"] + 1e-6), None)
+            if free is None:
+                ends.append(0)
+                free = len(ends) - 1
+            ends[free] = x["at"] + x["for"]
+            out.append(first - 1 + free)
+        return out
+
+    def size_of(self, path: Path) -> tuple[int, int]:
+        v = self.eng.run("file.mediaPropertiesFile", {"path": str(path)}).get("video") or {}
+        return v.get("width") or self.w, v.get("height") or self.h
+
+    def frame(self) -> float:
+        return 1 / self.fps
+
+    def key(self, clip: int, effect, param: str, a, b, start: float, end: float, where: str) -> None:
+        """A parameter: fixed (a == b) or animated from a at start to b at end (timeline seconds)."""
+        if a == b:
+            self.run("effects.setParam", {"clip": clip, "effect": effect, "param": param, "value": a}, where)
+            return
+        for t, v in ((start, a), (max(start, end - self.frame()), b)):
+            self.run("effects.setParam", {"clip": clip, "effect": effect, "param": param, "value": v,
+                                          "time": round(t * TICKS), "keyframe": True}, where)
+
+    def place(self, c: dict, track: str, t: float, audio: bool) -> list[int]:
+        params = {"item": c["item"], "track": track, "seconds": round(t, 6), "duration": {"seconds": c["dur"]},
+                  "audio": audio}
+        if c["kind"] != "still":
+            params["sourceIn"] = {"seconds": c["start"]}
+        return self.run("timeline.place", params, c["where"])["clips"]
+
+    def clips(self) -> None:
+        spec, t = self.spec, 0.0
+        self.placed = []
+        for i, c in enumerate(spec["clips"], 1):
+            where = c["where"]
+            got = self.place(c, "V1", t, not c["mute"])
+            vid, aud = got[0], got[1] if len(got) > 1 else None
+            fg = self.place(c, self.fg_track, t, False)[0] if c["fit"] == "blur" else None
+            mode = {"fit": "clip.fitToFrame", "fill": "clip.fillFrame", "blur": "clip.fillFrame"}.get(c["fit"])
+            base = 100.0
+            if mode:
+                base = self.run(mode, {"clips": [vid]}, where)["clips"][0]["scale"]
+            if fg:
+                self.run("clip.fitToFrame", {"clips": [fg]}, where)
+                self.run("effects.apply", {"clips": [vid], "effect": "Gaussian Blur"}, where)
+                self.run("effects.setParam", {"clip": vid, "effect": "gaussian_blur", "param": "blurriness",
+                                              "value": round(max(self.w, self.h) / 20)}, where)
+                self.run("effects.apply", {"clips": [vid], "effect": "Brightness & Contrast"}, where)
+                self.run("effects.setParam", {"clip": vid, "effect": "brightness_contrast", "param": "brightness",
+                                              "value": -25}, where)
+            if c["speed"] != 100 or c["reverse"]:
+                self.run("clip.speedDuration", {"clips": [vid] + ([fg] if fg else []), "speed": c["speed"],
+                                                "reverse": c["reverse"], "ripple": True}, where)
+            if aud and c["volume"] is not None:
+                self.run("clip.audioGain", {"clips": [aud], "mode": "set", "db": c["volume"]}, where)
+            end = clip_end(self.eng, vid)
+            main = fg or vid
+            if fg:
+                base = self.run("clip.fitToFrame", {"clips": [fg]}, where)["clips"][0]["scale"]
+            sw, sh = self.size_of(c["path"])
+            self.geom[main] = (base, [self.w / 2, self.h / 2], sw, sh)
+            if c["zoom"] or c["pan"]:
+                self.geom[main] = self.motion(c, main, base, t, end)
+            if c["rotate"]:
+                self.run("effects.setParam", {"clip": main, "effect": "motion", "param": "rotation",
+                                              "value": c["rotate"]}, where)
+            if c["flip"]:
+                self.run("effects.apply", {"clips": [main], "effect": f"{c['flip'].title()} Flip"}, where)
+            vids = [vid] + ([fg] if fg else [])
+            if c["freeze"]:
+                hold = self.run("clip.insertFrameHoldSegment", {"clip": vid, "time": round((end - self.frame()) * TICKS),
+                                                                 "seconds": c["freeze"]}, where)
+                vids.append(hold["clip"])
+                self.geom[hold["clip"]] = self.geom[main]
+                end = clip_end(self.eng, hold["clip"])
+            self.ids[f"$clip{i}"] = main
             if aud:
-                eng.run("sequence.applyAudioTransition", {"clip": aud, "effect": "Constant Power",
-                                                          "frames": frames, "edge": edge})
-        say(f"fade from black and to black, {fmt(spec['fade'])} s")
+                self.ids[f"$audio{i}"] = aud
+            self.parts[("clip", i)] = {"video": vids, "audio": [aud] if aud else [], "main": main}
+            self.spans[("clip", i)] = (t, end)
+            extras = [f"{'reversed' if c['reverse'] else ''}", f"frozen {fmt(c['freeze'])} s" if c["freeze"] else "",
+                      "no sound" if c["mute"] else "", "fit=blur" if c["fit"] == "blur" else ""]
+            extras = ", ".join(x for x in extras if x)
+            say(f"{where} {c['path'].name}"
+                + ("" if c["kind"] == "still" else f" {fmt(round(c['start'], 3))}-{fmt(round(c['start'] + c['dur'], 3))} s")
+                + f" -> {fmt(round(t, 3))}-{fmt(round(end, 3))} s" + (f" ({extras})" if extras else ""))
+            self.placed.append((vid, aud, fg, c))
+            t = end
+        self.total = t
 
-    for i, m in enumerate(spec["music"], 1):
-        dur = min(secs_of(eng, m["item"]) - m["from"], total - m["at"])
-        try:
-            got = eng.run("timeline.place", {"item": m["item"], "track": f"A{i + 1}", "seconds": m["at"],
-                                             "sourceIn": {"seconds": m["from"]}, "duration": {"seconds": dur},
-                                             "video": False})["clips"]
-            ids[f"$music{i}"] = got[0]
+    def motion(self, c: dict, clip: int, base: float, start: float, end: float) -> tuple:
+        """zoom (percent of the fitted size, maybe animated) and pan (move across the zoomed picture);
+        returns the clip's geometry at its start."""
+        za, zb = c["zoom"] or (120.0, 120.0)
+        self.key(clip, "motion", "scale", base * za / 100, base * zb / 100, start, end, c["where"])
+        sw, sh = self.size_of(c["path"])
+        if not c["pan"]:
+            return base * za / 100, [self.w / 2, self.h / 2], sw, sh
+        cx, cy = self.w / 2, self.h / 2
+
+        def edge(z: float, sign: int) -> list[float]:
+            """Where the picture's centre goes at zoom z to show one edge of it (sign -1: its left/top)."""
+            mx = max(0.0, (sw * base / 100 * z / 100 - self.w) / 2)
+            my = max(0.0, (sh * base / 100 * z / 100 - self.h) / 2)
+            return [cx - sign * mx, cy] if c["pan"] in ("left", "right") else [cx, cy - sign * my]
+        # pan=right: the view travels right, so it starts on the picture's left edge (and down: from the top)
+        first = 1 if c["pan"] in ("left", "up") else -1
+        a, b = edge(za, first), edge(zb, -first)
+        if a == b:
+            print(f"warning: {c['where']}: pan has no room to move: add zoom=130")
+            return base * za / 100, a, sw, sh
+        self.key(clip, "motion", "position", a, b, start, end, c["where"])
+        return base * za / 100, a, sw, sh
+
+    def joins(self) -> None:
+        spec, fps = self.spec, self.fps
+        chosen: dict[int, dict] = {}
+        if spec["dissolve"]:
+            for j in range(1, len(self.placed)):
+                chosen[j] = {"name": "Cross Dissolve", "for": spec["dissolve"], "values": {}, "where": "dissolve"}
+        for tr in spec["transitions"]:
+            for j in tr["after"]:
+                chosen[j] = {"name": tr["fx"]["name"], "for": tr["for"], "values": tr["values"], "where": tr["where"]}
+        for j, tr in sorted(chosen.items()):
+            vid, _, fg, _ = self.placed[j - 1]
+            nfg = self.placed[j][2]
+            params = {"effect": tr["name"], "frames": max(1, round(tr["for"] * fps)), "edge": "out",
+                      "align": "center"}
+            if tr["values"]:
+                params["params"] = tr["values"]
+            self.run("sequence.applyVideoTransition", {"clip": vid, **params}, tr["where"])
+            if fg and nfg:
+                self.run("sequence.applyVideoTransition", {"clip": fg, **params}, tr["where"])
+        for tr in spec["transitions"]:
+            say(f"{tr['where']} {tr['fx']['name']} {fmt(tr['for'])} s after clip(s) "
+                f"{', '.join(map(str, tr['after'])) or 'none'}")
+        if spec["dissolve"] and len(self.placed) > 1:
+            say(f"dissolve {fmt(spec['dissolve'])} s between clips")
+        if spec["fade"]:
+            frames = max(1, round(spec["fade"] * fps))
+            for (vid, aud, fg, _), edge in ((self.placed[0], "in"), (self.placed[-1], "out")):
+                for v in [vid] + ([fg] if fg else []):
+                    self.run("sequence.applyVideoTransition", {"clip": v, "effect": "Dip to Black", "frames": frames,
+                                                               "edge": edge}, "fade")
+                if aud:
+                    self.run("sequence.applyAudioTransition", {"clip": aud, "effect": "Constant Power",
+                                                               "frames": frames, "edge": edge}, "fade")
+            say(f"fade from black and to black, {fmt(spec['fade'])} s")
+
+    def overlays(self) -> None:
+        for i, (o, track) in enumerate(zip(self.spec["overlays"], self.over_tracks), 1):
+            where = o["where"]
+            dur = min(o["dur"], self.total - o["at"])
+            got = self.place(dict(o, dur=dur), track, o["at"], o["volume"] is not None)
+            vid, aud = got[0], got[1] if len(got) > 1 else None
+            # size: percent of the picture's width, but never taller than the picture
+            sw, sh = self.size_of(o["path"])
+            scale = 100 * min(self.w * o["size"] / 100 / sw, self.h / sh)
+            self.run("effects.setParam", {"clip": vid, "effect": "motion", "param": "scale", "value": scale}, where)
+            ow, oh = sw * scale / 100, sh * scale / 100
+            cell = PLACES[o["pos"]]
+            if cell:
+                m = min(self.w, self.h) * 0.04
+                xs = (m + ow / 2, self.w / 2, self.w - m - ow / 2)
+                ys = (m + oh / 2, self.h / 2, self.h - m - oh / 2)
+                self.run("effects.setParam", {"clip": vid, "effect": "motion", "param": "position",
+                                              "value": [round(xs[cell[0]], 1), round(ys[cell[1]], 1)]}, where)
+            if o["rotate"]:
+                self.run("effects.setParam", {"clip": vid, "effect": "motion", "param": "rotation",
+                                              "value": o["rotate"]}, where)
+            if o["key"] in ("black", "white"):
+                o["blend"] = o["blend"] or ("Screen" if o["key"] == "black" else "Multiply")
+            elif o["key"]:
+                self.run("effects.apply", {"clips": [vid], "effect": "Ultra Key"}, where)
+                self.run("effects.setParam", {"clip": vid, "effect": "ultra_key", "param": "key_color",
+                                              "value": KEYS.get(o["key"], o["key"])}, where)
+            if o["opacity"] is not None:
+                self.run("effects.setParam", {"clip": vid, "effect": "opacity", "param": "opacity",
+                                              "value": o["opacity"]}, where)
+            if o["blend"]:
+                self.run("effects.setParam", {"clip": vid, "effect": "opacity", "param": "blend",
+                                              "value": o["blend"]}, where)
+            if aud is not None:
+                self.run("clip.audioGain", {"clips": [aud], "mode": "set", "db": o["volume"]}, where)
+            self.geom[vid] = (scale, [round(xs[cell[0]], 1), round(ys[cell[1]], 1)] if cell else
+                              [self.w / 2, self.h / 2], sw, sh)
+            self.ids[f"$overlay{i}"] = vid
+            self.parts[("overlay", i)] = {"video": [vid], "audio": [aud] if aud else [], "main": vid}
+            self.spans[("overlay", i)] = (o["at"], o["at"] + dur)
+            say(f"{where} {o['path'].name} {fmt(round(o['at'], 3))}-{fmt(round(o['at'] + dur, 3))} s, {o['pos']}, "
+                f"{fmt(round(ow))}x{fmt(round(oh))}" + (f", key {o['key']}" if o["key"] else ""))
+
+    def music(self) -> None:
+        for i, (m, track) in enumerate(zip(self.spec["music"], self.music_tracks), 1):
+            dur = min(secs_of(self.eng, m["item"]) - m["from"], self.total - m["at"])
+            got = self.run("timeline.place", {"item": m["item"], "track": track, "seconds": m["at"],
+                                              "sourceIn": {"seconds": m["from"]}, "duration": {"seconds": dur},
+                                              "video": False}, m["where"])["clips"]
+            self.ids[f"$music{i}"] = got[0]
+            self.parts[("music", i)] = {"video": [], "audio": got, "main": got[0]}
+            self.spans[("music", i)] = (m["at"], m["at"] + dur)
             if m["volume"] is not None:
-                eng.run("clip.audioGain", {"clips": got, "mode": "set", "db": m["volume"]})
+                self.run("clip.audioGain", {"clips": got, "mode": "set", "db": m["volume"]}, m["where"])
             if m["fade"]:
-                eng.run("sequence.applyAudioTransition", {"clip": got[0], "effect": "Constant Power",
-                                                          "frames": max(1, round(m["fade"] * fps)), "edge": "out"})
-        except Failed as e:
-            raise Failed(f"{m['where']}: {e}")
-        say(f"{m['where']} {m['path'].name} {fmt(round(m['from'], 3))}-{fmt(round(m['from'] + dur, 3))} s -> "
-            f"{fmt(round(m['at'], 3))}-{fmt(round(m['at'] + dur, 3))} s")
+                self.run("sequence.applyAudioTransition", {"clip": got[0], "effect": "Constant Power",
+                                                           "frames": max(1, round(m["fade"] * self.fps)),
+                                                           "edge": "out"}, m["where"])
+            say(f"{m['where']} {m['path'].name} {fmt(round(m['from'], 3))}-{fmt(round(m['from'] + dur, 3))} s -> "
+                f"{fmt(round(m['at'], 3))}-{fmt(round(m['at'] + dur, 3))} s")
 
-    for i, x in enumerate(spec["text"], 1):
-        dur = min(x["for"], total - x["at"])
-        asked = size = x["size"] or round(min(w, h) / 12)
-        try:
-            got = eng.run("graphics.newText", {"text": x["text"], "size": size, "seconds": dur,
-                                               "time": round(x["at"] * TICKS)})
+    def voices(self) -> None:
+        if self.spec["voices"]:
+            NARRATION.mkdir(parents=True, exist_ok=True)
+        for i, (v, track) in enumerate(zip(self.spec["voices"], self.voice_tracks), 1):
+            params = {"text": v["text"], "voice": v["voice"], "pitch": v["pitch"], "time": round(v["at"] * TICKS),
+                      "track": track, "dir": str(NARRATION)}
+            if v["pace"]:
+                params["pace"] = v["pace"]
+            got = self.run("tts.create", params, v["where"])
+            end = v["at"] + secs(got["duration"])
+            if v["volume"] is not None:
+                self.run("clip.audioGain", {"clips": [got["clip"]], "mode": "set", "db": v["volume"]}, v["where"])
+            self.ids[f"$voice{i}"] = got["clip"]
+            self.parts[("voice", i)] = {"video": [], "audio": [got["clip"]], "main": got["clip"]}
+            self.spans[("voice", i)] = (v["at"], end)
+            say(f"{v['where']} voice {v['voice']} {v['text'][:40]!r} {fmt(round(v['at'], 2))}-{fmt(round(end, 2))} s"
+                + (" (runs past the end of the video: it is cut there)" if end > self.total + 0.05 else ""))
+
+    def duck(self) -> None:
+        ducked = [self.parts[("music", i)]["main"] for i, m in enumerate(self.spec["music"], 1) if m["duck"]]
+        if not ducked:
+            return
+        speech = [self.parts[("voice", i)]["main"] for i in range(1, len(self.spec["voices"]) + 1)]
+        speech += [a for (_, a, _, c) in self.placed if a]
+        if not speech:
+            print("warning: duck=true but nothing speaks (no voice lines, every clip muted): the music stays as is")
+            return
+        self.run("essentialSound.setType", {"clips": speech, "type": "dialogue"}, "duck")
+        self.run("essentialSound.setType", {"clips": ducked, "type": "music"}, "duck")
+        got = self.run("essentialSound.generateDucking", {"clips": ducked}, "duck")
+        regions = sum(len(c.get("regions") or []) for c in got.get("clips", []))
+        say(f"music ducked under speech: {regions} quieter part(s)")
+
+    def texts(self, tracks: list[int]) -> None:
+        w, h = self.w, self.h
+        for i, (x, track) in enumerate(zip(self.spec["text"], tracks), 1):
+            dur = min(x["for"], self.total - x["at"])
+            asked = size = x["size"] or round(min(w, h) / 12)
+            new = {"text": x["text"], "size": size, "seconds": dur, "time": round(x["at"] * TICKS), "track": track}
+            got = self.run("graphics.newText", new, x["where"])
             # Text doesn't wrap: measure it and shrink it until it fits inside the frame.
             for _ in range(4):
                 ys = {"top": h * 0.08 + size, "middle": h / 2 + size * 0.35, "bottom": h * 0.92}
-                eng.run("graphics.set", {"clip": got["clip"], "layer": 0, "props": {
-                    "size": size, "align": "center", "position": [w / 2, ys[x["pos"]]],
-                    "fill_color": x["color"], "font_style": "Bold", "stroke": True,
-                    "stroke_width": max(2, round(size / 14)), "stroke_color": "#000000"}})
-                width = text_width(eng, got["clip"])
+                props = {"size": size, "align": "center", "position": [w / 2, ys[x["pos"]]],
+                         "fill_color": x["color"], "font_style": "Bold", "stroke": True,
+                         "stroke_width": max(2, round(size / 14)), "stroke_color": "#000000"}
+                if x["font"]:
+                    props["font"] = x["font"]
+                    styles = fonts().get(x["font"], [])
+                    props["font_style"] = "Bold" if "Bold" in styles else (styles or ["Regular"])[0]
+                if x["box"]:
+                    props.update(background=True, stroke=False)
+                self.run("graphics.set", {"clip": got["clip"], "layer": 0, "props": props}, x["where"])
+                width = text_width(self.eng, got["clip"])
                 if width <= w * 0.92 or size <= 8:
                     break
                 size = max(8, int(size * w * 0.9 / width))
-        except Failed as e:
-            raise Failed(f"{x['where']}: {e}")
-        ids[f"$text{i}"] = got["clip"]
-        say(f"{x['where']} {x['text'][:40]!r} {fmt(round(x['at'], 3))}-{fmt(round(x['at'] + dur, 3))} s, {x['pos']}"
-            + (f" (size {fmt(asked)} was wider than the picture: made it {size})" if size != asked else ""))
+            for edge in ("in", "out"):
+                fx = x.get(edge + "_fx")
+                if fx:
+                    secs_ = min(dur / 3, 1.0 if fx["id"] == "typewriter" else 0.4)
+                    self.run("sequence.applyVideoTransition", {"clip": got["clip"], "effect": fx["name"],
+                                                               "frames": max(1, round(secs_ * self.fps)),
+                                                               "edge": edge}, x["where"])
+            self.ids[f"$text{i}"] = got["clip"]
+            self.parts[("text", i)] = {"video": [got["clip"]], "audio": [], "main": got["clip"]}
+            self.spans[("text", i)] = (x["at"], x["at"] + dur)
+            anim = " ".join(f"{e}={x[e]}" for e in ("in", "out") if x[e])
+            say(f"{x['where']} {x['text'][:40]!r} {fmt(round(x['at'], 3))}-{fmt(round(x['at'] + dur, 3))} s, {x['pos']}"
+                + (f", {anim}" if anim else "")
+                + (f" (size {fmt(asked)} was wider than the picture: made it {size})" if size != asked else ""))
 
-    for s in spec["steps"]:
-        try:
-            r = eng.run(s["id"], fill(s["params"], ids))
-        except Failed as e:
-            raise Failed(f"{s['_where']} {s['id']}: {e}")
-        res = json.dumps(r)
-        say(f"{s['_where']} {s['id']}" + ("" if res == "null" else f" {res[:150]}"))
+    def grades(self) -> None:
+        for g in self.spec["grades"]:
+            clips = [v for t in g["on"] for v in self.parts[t]["video"]]
+            self.run("lumetri.applyPreset", {"name": g["preset"], "clips": clips}, g["where"])
+            say(f"{g['where']} look {g['preset']!r} on {names_of(g['on'])}")
+
+    def effects(self) -> None:
+        for e in self.spec["effects"]:
+            side = "audio" if e["audio"] else "video"
+            notes = []
+            for t in e["on"]:
+                clips = self.parts[t][side]
+                if e["area"]:  # only the clips whose geometry is known: not a blurred background
+                    clips = [c for c in clips if c in self.geom]
+                for clip in clips:
+                    got = self.run("effects.apply", {"clips": [clip], "effect": e["fx"]["name"]}, e["where"])
+                    index = got["applied"][0]["index"]
+                    start, end = self.spans[t]
+                    for k, v in e["values"].items():
+                        a, b = (v[1], v[2]) if isinstance(v, tuple) else (v, v)
+                        self.key(clip, index, k, a, b, start, end, e["where"])
+                    if e["area"]:
+                        notes.append(self.mask(e, clip, index))
+            say(f"{e['where']} {e['fx']['name']} on {names_of(e['on'])}"
+                + "".join(f" {k}={v[1]:g}-{v[2]:g}" if isinstance(v, tuple) else f" {k}={json.dumps(v)}"
+                          for k, v in e["values"].items())
+                + (f", area {','.join(fmt(x) for x in e['area'])}" if e["area"] else "")
+                + "".join(n for n in notes if n))
+
+    def mask(self, e: dict, clip: int, index: int) -> str:
+        """Limit an effect to area=X,Y,W,H (picture pixels), maybe inverted, maybe following the subject.
+        Masks live in the clip's source pixels, so the area is mapped through the clip's scale and centre."""
+        scale, (px, py), sw, sh = self.geom[clip]
+        x, y, w, h = e["area"]
+        k = scale / 100
+        center = [round((x + w / 2 - px) / k + sw / 2, 1), round((y + h / 2 - py) / k + sh / 2, 1)]
+        got = self.run("masks.add", {"clip": clip, "effect": index, "shape": e["shape"], "center": center,
+                                     "size": [round(w / k, 1), round(h / k, 1)]}, e["where"])
+        if e["invert"]:
+            self.run("masks.set", {"clip": clip, "effect": index, "mask": got["mask"], "inverted": True}, e["where"])
+        if not e["follow"]:
+            return ""
+        st = self.run("masks.track", {"clip": clip, "effect": index, "mask": got["mask"], "direction": "forward",
+                                      "wait": True}, e["where"]).get("status") or {}
+        err = (st.get("result") or {}).get("error")
+        if err:
+            print(f"warning: {e['where']}: follow {err}; the area stays where the tracking stopped. Try a "
+                  "bigger area around something with detail (a face, a sign)")
+        return f", followed {st.get('done', '?')} of {st.get('total', '?')} frames"
+
+    def subtitles(self) -> None:
+        for s in self.spec["subtitles"]:
+            got = self.run("captions.import", {"path": str(s["path"])}, s["where"])
+            style = {"track": got["track"]}
+            size = s["size"] and round(s["size"] * 1080 / self.h, 1)  # FilmCraft sizes subtitles for 1080 lines
+            for k, v in (("size", size), ("color", s["color"]), ("font", s["font"]), ("anchor", s["pos"]),
+                         ("background", s["box"])):
+                if v is not None:
+                    style[k] = v
+            if len(style) > 1:
+                self.run("captions.setStyle", style, s["where"])
+            say(f"{s['where']} {s['path'].name}: {got['captions']} subtitle(s), burned into the picture")
+
+    def steps(self) -> None:
+        for s in self.spec["steps"]:
+            try:
+                r = self.eng.run(s["id"], fill(s["params"], self.ids))
+            except Failed as e:
+                raise Failed(f"{s['_where']} {s['id']}: {e}")
+            res = json.dumps(r)
+            say(f"{s['_where']} {s['id']}" + ("" if res == "null" else f" {res[:150]}"))
+
+
+def names_of(on: list[tuple[str, int]]) -> str:
+    return ", ".join(f"{k} {n}" for k, n in on)
+
+
+def build(eng, spec: dict) -> None:
+    Build(eng, spec).build()
 
 
 def text_width(eng, clip: int) -> float:
@@ -897,8 +1653,9 @@ def clip_end(eng, clip: int) -> float:
     raise Failed(f"clip {clip} is not in the sequence")
 
 
-def save_out(eng, dst: Path, extra: dict) -> None:
+def save_out(eng, dst: Path, extra: dict, spec: dict | None = None) -> None:
     ext = dst.suffix.lower()
+    spec = spec or {}
     if ext == ".fcproj":
         eng.run("file.saveAs", {"path": str(dst)})
         print(f"saved {dst}")
@@ -909,8 +1666,14 @@ def save_out(eng, dst: Path, extra: dict) -> None:
         fr = st["frame_rate"]
         params.update(format="gif", scale=min(1.0, 480 / max(st["width"], st["height"])),  # GIFs get big fast
                       fps=min(15.0, fr["num"] / fr["den"]))
+    elif ext == ".mp4" and spec.get("quality"):
+        params["preset"] = QUALITY[spec["quality"]]
     else:
         params["preset"] = PRESETS[ext]
+    if spec.get("subtitles") and ext in (".mp4", ".mov", ".gif"):
+        params["burnCaptions"] = True
+    if spec.get("loudness") is not None and ext != ".gif":
+        params["loudnessLufs"] = spec["loudness"]
     params.update(extra)
     tmp = dst.with_name(f".{dst.stem}.part{dst.suffix}")
     params["path"] = str(tmp)
@@ -953,20 +1716,24 @@ def video_out(out: str, inputs: list[Path]) -> Path:
     ext = dst.suffix.lower()
     if ext not in PRESETS and ext not in (".gif", ".fcproj"):
         fail(f"can't save {ext or 'a file without an extension'}: use {OUT_KINDS} "
-             "(FilmCraft writes H.264 video as .mp4 only)")
+             "(.mov is ProRes, for editing; .mp4 for everything else)")
     return dst
+
+
+def plan_inputs(spec: dict) -> list[Path]:
+    return [e["path"] for k in ("clips", "music", "overlays", "subtitles") for e in spec[k]]
 
 
 def cmd_make(plan_arg: str, out: str) -> None:
     plan, base, chk = read_plan(plan_arg)
     spec = prepare(plan, base, chk)
-    dst = video_out(out, [e["path"] for e in spec["clips"] + spec["music"]])
+    dst = video_out(out, plan_inputs(spec))
     eng = Headless()
     check_media(eng, spec, chk)
     report(chk, "saved")
     try:
         build(eng, spec)
-        save_out(eng, dst, spec["export"])
+        save_out(eng, dst, spec["export"], spec)
     except Failed as e:
         print(f"FAILED: {e}")
         print("nothing was saved; fix the plan and run make again")
@@ -1012,17 +1779,147 @@ def cmd_params(ident: str) -> None:
 
 
 def cmd_effects(word: str) -> None:
-    effects = json.loads(cli("--compact", "exec", "effects.list"))
+    effects = catalog()
     w = word.lower()
-    hits = [e for e in effects if w in e["name"].lower() or w in e["id"] or w in e.get("path", "").lower()]
+    exact = [e for e in effects if w in (e["name"].lower(), e["id"])]
+    if exact:
+        for e in exact:
+            describe_effect(e)
+        return
+    hits = [e for e in effects if w in e["name"].lower() or w in e["id"] or w in (e.get("path") or "").lower()]
     if not hits:
         fail(f"no effect matches {word!r}; try a shorter word")
-    names = {"Video": "video effect", "Audio": "audio effect", "VideoTransition": "video transition",
-             "AudioTransition": "audio transition"}
     for e in hits[:40]:
-        print(f"{e['name']}  ({names.get(e['kind'], e['kind'])}; params: {', '.join(e.get('params', [])) or '-'})")
+        print(f"{e['name']}  ({KIND_NAMES.get(e['kind'], e['kind'])}; settings: "
+              f"{', '.join(p['id'] for p in e.get('paramInfo') or []) or '-'})")
     if len(hits) > 40:
         print(f"... and {len(hits) - 40} more: use a longer word")
+
+
+KIND_NAMES = {"Video": "video effect", "Audio": "sound effect", "VideoTransition": "video transition",
+              "AudioTransition": "sound transition"}
+
+
+def describe_effect(e: dict) -> None:
+    """One effect's settings with types, ranges and choices: what an effect or transition line may set."""
+    print(f"{e['name']} ({KIND_NAMES.get(e['kind'], e['kind'])})")
+    for p in e.get("paramInfo") or []:
+        t = p.get("type")
+        if t == "choice":
+            what = "one of: " + ", ".join(p.get("options") or [])
+        elif t in ("float", "angle", "int"):
+            what = f"number {fmt(p['min'])} to {fmt(p['max'])}" if "min" in p and "max" in p else "number"
+            what += " (FROM-TO animates it)" if p.get("animatable") else ""
+        else:
+            what = {"color": "colour #rrggbb", "bool": "true or false", "point": "[x,y] in pixels"}.get(t, t)
+        d = list((p.get("default") or {}).values())
+        d = d[0] if d else None
+        print(f"  {p['id']}: {what}" + (f"; default {json.dumps(d)}" if d is not None and t != "point" else ""))
+    if not e.get("paramInfo"):
+        print("  (no settings)")
+
+
+def cmd_looks() -> None:
+    print("short names: " + ", ".join(f"{k} ({v})" for k, v in LOOKS.items()))
+    for p in json.loads(cli("--compact", "exec", "lumetri.presets"))["presets"]:
+        print(f"{p['name']}  ({p['folder']}: {p['description']})")
+
+
+def cmd_voices() -> None:
+    v = voices()
+    for x in v["voices"]:
+        if x.get("installed"):
+            print(f"{x['id']}  ({x['name']}, {x.get('gender', '')}, {x.get('description', '')})")
+    missing = [x["id"] for x in v["voices"] if not x.get("installed")]
+    if missing:
+        print(f"not downloaded ({len(missing)} natural voices): {', '.join(missing)}")
+    print("pitch: extra-low, low, default, high, extra-high; pace: 0.5 to 2; [pause 1s] in the words pauses")
+
+
+def cmd_fonts(word: str | None) -> None:
+    hits = [f for f in fonts() if not word or word.lower() in f.lower()]
+    if not hits:
+        fail(f"no font matches {word!r}; run fc.py fonts to see them all")
+    for f in hits:
+        print(f"{f}  ({', '.join(fonts()[f])})")
+
+
+def cmd_scenes(path: str, start: str | None, end: str | None) -> None:
+    """Where the shots change: FilmCraft's scene edit detection on the file (or part of it)."""
+    eng = Headless()
+    try:
+        p = resolve(path, Path.cwd(), "scenes")
+        eng.run("file.newProject", {"name": "scenes"})
+        item = eng.run("file.import", {"paths": [str(p)]})["items"][0]
+        kind, length = kinds(eng)[item]
+        if kind != "video":
+            raise Failed("scenes needs a video")
+        a = frame_time(start, length) if start else 0.0
+        b = float(end) if end else length
+        if not a < b <= length + 0.01:
+            raise Failed(f"give FROM and TO inside the video (0 to {fmt(round(length, 2))} s)")
+        eng.run("file.newSequence", {"name": "scenes", "fromItem": item})
+        clip = eng.run("timeline.place", {"item": item, "track": "V1", "seconds": 0, "sourceIn": {"seconds": a},
+                                          "duration": {"seconds": b - a}, "audio": False})["clips"][0]
+        got = eng.run("clip.sceneEditDetection", {"clips": [clip], "applyCuts": False,
+                                                       "generateMarkers": True, "wait": True})
+    except Failed as e:
+        fail(str(e))
+    cuts = sorted(secs(c) for c in got["clips"][0].get("mediaCuts") or [])
+    edges = [a] + [c for c in cuts if a < c < b] + [b]
+    print(f"{len(edges) - 1} shot(s) from {fmt(round(a, 2))} to {fmt(round(b, 2))} s:")
+    for i in range(len(edges) - 1):
+        print(f"  {i + 1}: {fmt(round(edges[i], 2))}-{fmt(round(edges[i + 1], 2))} s "
+              f"({fmt(round(edges[i + 1] - edges[i], 2))} s)")
+
+
+def encode_png(w: int, h: int, px: list) -> bytes:
+    rows = b"".join(b"\x00" + bytes(v for p in px[y * w:(y + 1) * w] for v in p) for y in range(h))
+    chunk = lambda k, d: len(d).to_bytes(4, "big") + k + d + zlib.crc32(k + d).to_bytes(4, "big")  # noqa: E731
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", w.to_bytes(4, "big") + h.to_bytes(4, "big") + bytes([8, 2, 0, 0, 0]))
+            + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+def cmd_sheet(path: str, out: str, count: str | None) -> None:
+    """A contact sheet: COUNT frames spread over the video, in a grid, left to right, top to bottom."""
+    dst = Path(out).expanduser().resolve()
+    if dst.suffix.lower() != ".png":
+        fail("OUT must end in .png")
+    if count is not None and not (count.isdigit() and 2 <= int(count) <= 48):
+        fail("COUNT must be a number from 2 to 48")
+    n = int(count or 12)
+    eng = Headless()
+    try:
+        p = resolve(path, Path.cwd(), "sheet")
+        if p == dst:
+            fail("OUT is the same file as the input: pick a new name")
+        length = open_for_frames(eng, p)
+        if not length:
+            raise Failed("a picture has one frame: use frame or look")
+        times = [round(length * (i + 0.5) / n, 2) for i in range(n)]
+        frames = [decode_png(eng.render(t, 320)) for t in times]
+    except Failed as e:
+        fail(str(e))
+    fw, fh = frames[0][0], frames[0][1]
+    cols = 4 if fw >= fh else 6
+    rows, gap = -(-n // cols), 4
+    W, H = cols * fw + (cols + 1) * gap, rows * fh + (rows + 1) * gap
+    px = [(24, 24, 24)] * (W * H)
+    for i, (w, h, f) in enumerate(frames):
+        x0, y0 = gap + (i % cols) * (fw + gap), gap + (i // cols) * (fh + gap)
+        for y in range(min(h, fh)):
+            px[(y0 + y) * W + x0:(y0 + y) * W + x0 + min(w, fw)] = f[y * w:y * w + min(w, fw)]
+    dst.write_bytes(encode_png(W, H, px))
+    print(f"saved {dst} ({cols} across, {rows} down, {W}x{H})")
+    for r in range(rows):
+        print(f"  row {r + 1}: " + ", ".join(f"{fmt(t)} s" for t in times[r * cols:(r + 1) * cols]))
+
+
+def cmd_clips() -> None:
+    try:
+        describe_project(Live())
+    except Failed as e:
+        fail(str(e))
 
 
 # ---------- the open app ----------
@@ -1129,7 +2026,7 @@ def main(argv: list[str]) -> None:
         return
     cmd, rest = argv[0], argv[1:]
     need = {"info": 1, "frame": 3, "make": 2, "export": 2, "find": 1, "params": 1, "effects": 1, "show": 1,
-            "shot": 1, "save": 1, "quit": 0}
+            "shot": 1, "save": 1, "quit": 0, "looks": 0, "voices": 0, "clips": 0}
     if cmd in need and len(rest) != need[cmd]:
         fail(f"{cmd} takes {need[cmd]} argument(s); see fc.py help")
     if cmd == "info":
@@ -1150,6 +2047,24 @@ def main(argv: list[str]) -> None:
         cmd_params(rest[0])
     elif cmd == "effects":
         cmd_effects(rest[0])
+    elif cmd == "looks":
+        cmd_looks()
+    elif cmd == "voices":
+        cmd_voices()
+    elif cmd == "fonts":
+        if len(rest) > 1:
+            fail("fonts takes at most one WORD")
+        cmd_fonts(rest[0] if rest else None)
+    elif cmd == "scenes":
+        if len(rest) not in (1, 3):
+            fail("scenes takes FILE, or FILE FROM TO (seconds)")
+        cmd_scenes(rest[0], *(rest[1:] or [None, None]))
+    elif cmd == "sheet":
+        if len(rest) not in (2, 3):
+            fail("sheet takes FILE OUT.png, and optionally how many frames (12)")
+        cmd_sheet(rest[0], rest[1], rest[2] if len(rest) == 3 else None)
+    elif cmd == "clips":
+        cmd_clips()
     elif cmd == "start":
         port = DEFAULT_PORT
         if rest[:1] == ["--port"] and len(rest) == 2 and rest[1].isdigit():
