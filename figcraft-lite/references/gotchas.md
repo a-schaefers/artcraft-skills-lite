@@ -32,7 +32,15 @@ Only traps met while testing with FigCraft 0.19.0, with the exact text you will 
   `nothing was saved; fix that line and run again.` Look the command up with `params ID`.
 - **The tool will not write over a file.** `already exists: pick a new name (or add --replace
   ...)`. `--replace` only for your own earlier output; `--on DOC` with OUT = DOC is refused
-  (`OUT is one of the input files`).
+  (`OUT is one of the input files`), and so is any OUT (or a file a folder OUT would get) that is
+  a picture the plan reads with `image`/`avatar`, even with `--replace`: before this check,
+  `image pic.png` with `make plan.txt pic.png --replace` wrote the design over pic.png. The same
+  holds for a raw `step`'s `path=`/`variables=` file, which FigCraft opens from the folder you run
+  the tool in (not the plan's folder), and for the `NAME.variables.json` (else `variables.json`)
+  FigCraft reads beside a REST `.json` DOC.
+- **Screen names become file names in a folder OUT.** `Home Page` and `Home-Page` both make
+  `Home-Page.png`; the second is saved as `Home-Page-2.png` with a warning (it used to replace the
+  first). Give screens distinct names when the files matter.
 
 ## Warnings after a run (the file was saved; fix the plan and remake it)
 

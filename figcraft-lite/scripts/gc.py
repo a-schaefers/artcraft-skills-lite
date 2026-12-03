@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (REPLACE, App, Failed, Problems, check_steps, decode_png, describe, did_you_mean,  # noqa: E402
-                  fail, fmt, parse_step, read_plan_text, refuse_existing, report, resolve, settings)
+                  fail, fmt, guard_outputs, parse_step, read_plan_text, report, resolve, settings)
 
 APP = App("ai.storyteller.figcraft", "figcraft-cli")
 STATE = Path(os.environ.get("FIGCRAFT_LITE_STATE") or Path.home() / ".cache" / "figcraft-lite")
@@ -2040,6 +2040,41 @@ def load_plan(plan: str, on: str | None, chk: Problems) -> Plan:
     return p
 
 
+def doc_inputs(doc: Path) -> list[Path]:
+    """A document the tool opens, and for a REST .json the variables file FigCraft reads beside it
+    (`<name>.variables.json`, else `variables.json`: their colours show up in `tokens`)."""
+    doc = Path(doc)
+    if doc.suffix.lower() != ".json":
+        return [doc]
+    return [doc, doc.with_name(doc.stem + ".variables.json"), doc.with_name("variables.json")]
+
+
+def plan_inputs(plan: str, p: Plan) -> list[Path]:
+    """Every file a make run reads: the plan file, --on (and its variables files), and each path its steps
+    open (image, avatar, raw step lines, a `variables` path); none of them may be an OUT."""
+    got = [Path(plan).expanduser()] if "\n" not in plan and os.path.isfile(Path(plan).expanduser()) else []
+    if p.on_args:
+        got += doc_inputs(Path(p.on_args[1]))
+
+    def walk(v, key=""):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, k)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, key)
+        elif isinstance(v, str) and v and (key in ("path", "paths", "file", "src", "source") or
+                                           key == "variables" and not v.lstrip().startswith(("{", "["))):
+            q = Path(v).expanduser()
+            # image/avatar paths are already absolute; FigCraft opens a raw step's relative path from the
+            # working folder (where the app runs), so that is the file it reads; next to the plan is kept too
+            got.extend([q] if q.is_absolute() else [Path.cwd() / q, p.plan_dir / q])
+
+    for st in p.steps:
+        walk(st.get("params"))
+    return got
+
+
 def map_ids(res: list[dict], steps: list[dict]) -> dict:
     """Layer id -> the plan line that made it (children of a button etc. count as their line)."""
     out: dict = {}
@@ -2105,7 +2140,8 @@ def off_frame(ctx: dict, where: dict, tops: set) -> list[str]:
 
 
 def out_targets(outs: list[str], inputs: list[Path]) -> list[tuple[str, Path]]:
-    """(kind, path) for each OUT: 'doc', 'pic' or 'dir'; checked before anything runs."""
+    """(kind, path) for each OUT: 'doc', 'pic' or 'dir'; checked before anything runs. Whether one already
+    exists is guard()'s job, once every file the job writes and every file it reads is known."""
     got = []
     seen = set()
     for o in outs:
@@ -2121,13 +2157,11 @@ def out_targets(outs: list[str], inputs: list[Path]) -> list[tuple[str, Path]]:
         if not any(r == dst or r in dst.parents for r in (Path.home(), Path("/tmp"))):
             fail(f"{dst.parent} is outside your home folder and /tmp, where FigCraft can't write")
         if is_dir:
-            refuse_existing(dst)  # a folder that already holds files is the user's
             got.append(("dir", dst))
             continue
         if dst.suffix.lower() not in OUT_KINDS:
             fail(f"can't save {dst.suffix or 'a file without an ending'}: use {' '.join(OUT_KINDS)}, "
                  "or a folder name ending in /")
-        refuse_existing(dst)
         got.append(("doc" if dst.suffix.lower() in DOC_KINDS else "pic", dst))
     if sum(1 for k, d in got if d.suffix.lower() == ".json") > 1:
         fail("only one .json OUT per run")
@@ -2144,21 +2178,55 @@ def parse_scales(s: str) -> list[float]:
     return vals
 
 
+def frame_files(ids: list, names: dict, scales: list[float], as_kind: str) -> tuple[list, list[str]]:
+    """(id, scale, file name) for each picture a folder OUT gets, and notes. Two screens whose names make the
+    same file ("Home Page", "Home-Page") get -2, -3... so neither replaces the other."""
+    files, notes, owner = [], [], {}  # lower-case file name -> the screen saved under it
+    sizes = scales if FORMAT.get("." + as_kind) not in ("svg", "pdf") else [1]
+    for i, ident in enumerate(ids):
+        shown = names.get(json.dumps(ident), f"frame-{i + 1}")
+        want = re.sub(r"[^\w.-]+", "-", shown).strip("-") or f"frame-{i + 1}"
+        base, n = want, 1
+        while base.lower() in owner:
+            n += 1
+            base = f"{want}-{n}"
+        if base != want:
+            notes.append(f'"{owner[want.lower()]}" and "{shown}" both make {want}.{as_kind}: '
+                         f'"{shown}" is saved as {base}.{as_kind} (rename a screen to choose)')
+        owner[base.lower()] = shown
+        for sc in sizes:
+            files.append((ident, sc, base + ("" if len(scales) == 1 or sc == 1 else f"@{fmt(sc)}x") + "." + as_kind))
+    return files, notes
+
+
+def guard(targets, ids: list, names: dict, scales: list[float], as_kind: str, inputs) -> list[str]:
+    """Before anything is written: every file the job writes (each OUT, each picture in a folder OUT) is
+    checked against every file it reads and against what already exists. Returns notes for the user."""
+    files, notes = frame_files(ids, names, scales, as_kind)
+    writes, seen = [], {}
+    for kind, dst in targets:
+        writes.append(dst)  # a folder OUT that already holds files is the user's, as a file is
+        for d in ([dst / f for _, _, f in files] if kind == "dir" else [dst]):
+            if d in seen:
+                fail(f"{d} would be written twice ({seen[d]} and {dst}): give the OUTs different names")
+            seen[d] = dst
+            writes.append(d)
+    guard_outputs(writes, inputs)
+    return notes
+
+
 def export_steps(targets, tmp: Path, ids: list, names: dict, scales: list[float], as_kind: str) -> tuple[list, list]:
     """Steps that write every OUT into tmp (moved into place after success), and (tmp, final, kind) moves."""
     steps, moves = [], []
+    files, _ = frame_files(ids, names, scales, as_kind)
     for kind, dst in targets:
         if kind == "dir":
             dst_fmt = FORMAT.get("." + as_kind)
-            for i, ident in enumerate(ids):
-                base = re.sub(r"[^\w.-]+", "-", names.get(json.dumps(ident), f"frame-{i + 1}")).strip("-") or \
-                    f"frame-{i + 1}"
-                for sc in (scales if dst_fmt not in ("svg", "pdf") else [1]):
-                    fname = base + ("" if len(scales) == 1 or sc == 1 else f"@{fmt(sc)}x") + "." + as_kind
-                    t = tmp / f"{len(moves)}-{fname}"
-                    steps.append({"_where": "saving", "command": "file.export",
-                                  "params": {"ids": [ident], "format": dst_fmt, "scale": sc, "path": str(t)}})
-                    moves.append((t, dst / fname, "pic"))
+            for ident, sc, fname in files:
+                t = tmp / f"{len(moves)}-{fname}"
+                steps.append({"_where": "saving", "command": "file.export",
+                              "params": {"ids": [ident], "format": dst_fmt, "scale": sc, "path": str(t)}})
+                moves.append((t, dst / fname, "pic"))
             continue
         ext = dst.suffix.lower()
         (tmp / str(len(moves))).mkdir()
@@ -2240,6 +2308,7 @@ def cmd_make(plan: str, outs: list[str], on: str | None, scale: str, only: str |
     if not ids and any(k != "doc" for k, _ in targets):
         chk.add("plan", "nothing to picture: the plan has no screen (add `screen NAME size=...`)")
     report(chk)
+    notes = guard(targets, ids, names, scales, as_kind, inputs + plan_inputs(plan, p))
     STATE.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="out-", dir=STATE))
     try:
@@ -2286,7 +2355,7 @@ def cmd_make(plan: str, outs: list[str], on: str | None, scale: str, only: str |
                       f"{' ...' if len(made) > 8 else ''})")
             else:
                 print(f"saved {dst} ({facts(dst, kind, info)})")
-        notes = off_frame(ctx, where, top_ids)
+        notes = [n for n in notes if any(k == "dir" for k, _ in targets)] + off_frame(ctx, where, top_ids)
         for f in (audit or {}).get("findings", [])[:8]:
             at = where.get(f.get("node"))
             notes.append(f"{at + ': ' if at else ''}{f.get('message')} ({f.get('path', '')})")
@@ -2602,6 +2671,7 @@ def cmd_export(path: str, out: str, scale: str, only: str | None, as_kind: str, 
         fail("no frames on that page to export")
     ids = [f["id"] for f in frames]
     names = {json.dumps(f["id"]): f["name"] for f in frames}
+    notes = guard(targets, ids, names, scales, as_kind, doc_inputs(p))
     tmp = Path(tempfile.mkdtemp(prefix="out-", dir=STATE_TMP()))
     try:
         save, moves = export_steps(targets, tmp, ids, names, scales, as_kind)
@@ -2621,6 +2691,8 @@ def cmd_export(path: str, out: str, scale: str, only: str | None, as_kind: str, 
         if kind == "dir":
             made = sorted(d for _, d, _ in moves)
             print(f"saved {dst}/ ({len(made)} files: {', '.join(m.name for m in made[:8])}{' ...' if len(made) > 8 else ''})")
+            for n in notes:
+                print("warning: " + n)
         else:
             print(f"saved {dst} ({facts(dst, kind, {'frames': len(frames), 'layers': info.get('nodes', 0)})})")
         for r in res:
@@ -2640,7 +2712,7 @@ def cmd_code(path: str, name: str, out: str) -> None:
         fail(f"code OUT ending: {' '.join(CODE)}")
     if not dst.parent.is_dir():
         fail(f"no such folder: {dst.parent}")
-    refuse_existing(dst)
+    guard_outputs([dst], doc_inputs(p))
     info = doc_info(p)
     res = run_script([{"command": "inspect.designContext", "params": {"scope": "page", "depth": 64,
                                                                      "maxNodes": 20000}}], ["--in", str(p)])
@@ -2668,7 +2740,7 @@ def cmd_tokens(path: str, out: str) -> None:
         fail("tokens OUT ending: .css .json .dart")
     if not dst.parent.is_dir():
         fail(f"no such folder: {dst.parent}")
-    refuse_existing(dst)
+    guard_outputs([dst], doc_inputs(p))
     res = run_script([{"command": "variable.export", "params": {"format": fmt_}}], ["--in", str(p)])
     if res[0].get("ok") is False:
         fail(res[0].get("error") + " (the design needs colours: `color NAME #hex` lines in its plan)")
@@ -2887,6 +2959,7 @@ def cmd_save(out: str) -> None:
         ids = [n["id"] for n in ctx.get("nodes", []) if n["type"] in ("FRAME", "COMPONENT", "COMPONENT_SET",
                                                                        "SECTION")]
         names = {json.dumps(n["id"]): n["name"] for n in ctx.get("nodes", [])}
+        notes = guard(targets, ids, names, [1.0], "png", [])
         tmp = Path(tempfile.mkdtemp(prefix="out-", dir=STATE_TMP()))
         save, moves = export_steps(targets, tmp, ids, names, [1.0], "png")
         if any(k == "json" for _, _, k in moves):
@@ -2899,6 +2972,8 @@ def cmd_save(out: str) -> None:
     except Failed as e:
         fail(str(e))
     print(f"saved {dst} ({facts(dst, kind, {'frames': len(ids), 'layers': '?'})})")
+    for n in notes if kind == "dir" else []:
+        print("warning: " + n)
 
 
 def cmd_quit() -> None:

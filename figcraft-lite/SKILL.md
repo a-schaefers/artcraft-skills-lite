@@ -40,7 +40,8 @@ figcraft-lite commands [WORD] | params ID                   FigCraft commands, f
 
 OUT's ending decides the file: `.figcraft` (opens in FigCraft), `.fig` `.penpot` `.json`,
 `.png` `.jpg` `.webp` `.svg` (all screens in one picture; `--only NAME` for one), `.pdf`
-(a page per screen), or a folder ending in `/` (a file per screen, `--as png|svg|jpg`).
+(a page per screen), or a folder ending in `/` (a file per screen, named after it, `--as png|svg|jpg`;
+two names that make one file, `Home Page` and `Home-Page`, get `Home-Page-2.png` and a warning).
 Save a `.figcraft` too, so `tree` and later edits can read it: `make plan.txt app.figcraft app.png`.
 DOC can be `.figcraft` `.fig` `.penpot` `.json` `.svg` (`.sketch` untried); it is never changed.
 Pictures leave out the "Components" frame that components make (`--only Components` shows it).

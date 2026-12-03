@@ -136,6 +136,90 @@ class Headless(unittest.TestCase):
         self.assertIn("OUT is one of the input files", r.stdout)
         self.assertEqual(doc.read_bytes(), before)
 
+    def test_screens_whose_names_make_one_file_are_both_saved(self):
+        # "Home Page" and "Home-Page" both slug to Home-Page.png: the second used to replace the first
+        # while the message counted two files.
+        plan = self.plan("screen Home Page size=100x100 fill=#ff0000\nscreen Home-Page size=100x100 fill=#0000ff\n")
+        shots = self.tmp / "shots"
+        r = gc("make", plan, f"{shots}/")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(sorted(p.name for p in shots.iterdir()), ["Home-Page-2.png", "Home-Page.png"])
+        self.assertIn("(2 files: Home-Page-2.png, Home-Page.png)", r.stdout)
+        self.assertIn('warning: "Home Page" and "Home-Page" both make Home-Page.png: "Home-Page" is saved as '
+                      'Home-Page-2.png', r.stdout)
+        self.assertTrue(near(pixel(shots / "Home-Page.png", 50, 50), (255, 0, 0)))
+        self.assertTrue(near(pixel(shots / "Home-Page-2.png", 50, 50), (0, 0, 255)))
+        doc = self.tmp / "h.figcraft"
+        self.assertEqual(gc("make", plan, doc).returncode, 0)
+        r = gc("export", doc, f"{self.tmp}/again/")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(sorted(p.name for p in (self.tmp / "again").iterdir()), ["Home-Page-2.png", "Home-Page.png"])
+
+    def test_a_file_the_plan_reads_is_never_an_out_even_with_replace(self):
+        pic = self.tmp / "pic.png"
+        shutil.copy(FIGURE, pic)  # a copy: the app never sees the fixture itself
+        before = pic.read_bytes()
+        plan = self.plan("screen Home size=400x300\n  image pic.png 200x150\n")
+        for extra in ((), ("--replace",)):  # inputs are checked first: no "add --replace" advice
+            r = gc("make", plan, pic, *extra)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn(f"{pic} is one of the input files: pick a new name", r.stdout)
+        shots = self.tmp / "shots"
+        shots.mkdir()
+        face = shots / "Home.png"
+        shutil.copy(FIGURE, face)
+        r = gc("make", self.plan("screen Home size=400x300\n  avatar shots/Home.png size=80\n", "a.txt"),
+               f"{shots}/", "--replace")  # the folder OUT's Home.png is the avatar the plan reads
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{face} is one of the input files", r.stdout)
+        r = gc("make", self.plan("screen Home size=100x100\n", "b.txt"), f"{shots}/", shots / "Home.png")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{face} would be written twice", r.stdout)
+        self.assertEqual(pic.read_bytes(), before)
+        self.assertEqual(face.read_bytes(), before)
+
+    def test_a_raw_step_reads_its_path_from_the_working_folder_and_it_is_never_an_out(self):
+        # The app opens a raw step's relative path from the working folder, not the plan's: the guard
+        # once looked next to the plan (sub/other/pic.png) and let --replace write over other/pic.png.
+        (self.tmp / "sub").mkdir()
+        (self.tmp / "other").mkdir()
+        pic = self.tmp / "other" / "pic.png"
+        shutil.copy(FIGURE, pic)
+        before = pic.read_bytes()
+        plan = self.plan("screen Home size=400x300\nstep file.placeImage path=other/pic.png\n", "sub/r.txt")
+        r = gc("make", plan, "other/pic.png", "--replace", cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{pic} is one of the input files", r.stdout)
+        # a `variables` path (file.import, variable.import) is read too
+        var = self.tmp / "vars.json"
+        vjson = '{"meta": {"variableCollections": {}, "variables": {}}}'
+        var.write_text(vjson)
+        plan = self.plan("screen Home size=100x100\nstep variable.import variables=vars.json\n", "sub/v.txt")
+        r = gc("make", plan, "vars.json", "--replace", cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{var} is one of the input files", r.stdout)
+        self.assertEqual(pic.read_bytes(), before)
+        self.assertEqual(var.read_text(), vjson)
+
+    def test_a_rest_json_doc_reads_the_variables_file_beside_it_which_is_never_an_out(self):
+        doc = self.tmp / "d.json"
+        doc.write_text('{"name": "d", "document": {"id": "0:0", "type": "DOCUMENT", "children": [{"id": "0:1", '
+                       '"type": "CANVAS", "name": "Page 1", "children": [{"id": "1:1", "type": "FRAME", "name": "F", '
+                       '"absoluteBoundingBox": {"x": 0, "y": 0, "width": 100, "height": 100}, "children": []}]}]}}')
+        side = self.tmp / "d.variables.json"
+        side.write_text('{"meta": {"variableCollections": {"VC:1": {"id": "VC:1", "name": "Brand", "modes": '
+                        '[{"modeId": "1:0", "name": "Default"}], "defaultModeId": "1:0", "variableIds": ["V:1"]}}, '
+                        '"variables": {"V:1": {"id": "V:1", "name": "accent", "variableCollectionId": "VC:1", '
+                        '"resolvedType": "COLOR", "valuesByMode": {"1:0": {"r": 1, "g": 0, "b": 0, "a": 1}}}}}}')
+        before = side.read_text()
+        r = gc("tokens", doc, self.tmp / "t.css")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("--accent: #FF0000;", (self.tmp / "t.css").read_text())  # FigCraft read the file beside it
+        r = gc("tokens", doc, side, "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{side} is one of the input files", r.stdout)
+        self.assertEqual(side.read_text(), before)
+
     def test_components_variants_and_copies_with_overrides(self):
         plan = self.plan("variants Button\n"
                          "  variant state=normal fill=#0000ff padding=10,20\n    text Button color=#ffffff\n"
