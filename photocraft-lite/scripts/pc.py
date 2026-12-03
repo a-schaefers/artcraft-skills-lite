@@ -875,7 +875,7 @@ class Words:
         # Burned in: a pixelated copy on top left the face in the layers below of a .pcraft (review
         # of bdf27bd). Hidden layers go, the visible ones merge into one (an empty layer first, as
         # mergeVisible needs two; it keeps transparency, flattenImage paints it white), then hide.
-        # Saved channels and metadata are dropped from the saved file (scrub_redacted).
+        # Saved channels, patterns and metadata are dropped from the saved file (scrub_redacted).
         return [("layer.selectTop", {}), ("layer.new.layer", {"name": "Redact"}), ("layer.delete.hiddenLayers", {}),
                 ("layer.mergeVisible", {}), ("select.rect", {"x": x, "y": y, "width": w, "height": h}), hide,
                 ("select.deselect", {})]
@@ -1019,8 +1019,13 @@ def scrub_redacted(pcraft: Path) -> list[str]:
     holds a thumbnail of the whole photo, its MakerNote previews; XMP can hold xmp:Thumbnails: the
     verifiers of the first two fixes found the face in each), its PSD resources and raw blocks (a
     PSD's thumbnail is one), every saved channel (an alpha channel copied from Red is the whole
-    photo in grey) and the Quick Mask and selection, then the tiles and blobs nothing uses any more.
-    Rewrites PCRAFT in place; returns a note per thing dropped."""
+    photo in grey), the Quick Mask and selection, every pattern (one defined from the photo is the
+    area itself: document["patterns"], written into a .psd too) and the raw PSD data kept outside the
+    layers, then the tiles and blobs nothing uses any more. History and snapshots are never saved,
+    brushes live in the app's library, layer comps and notes hold no pixels; whatever is left that
+    still holds pixels (a tile or blob used by anything but a layer's own pixels, which redact merged
+    and pixelated, or a file in the bundle the manifest doesn't name) refuses the save: fail(), and
+    nothing is written. Rewrites PCRAFT in place; returns a note per thing dropped."""
     try:
         with zipfile.ZipFile(pcraft) as z:
             entries = [(i, z.read(i.filename)) for i in z.infolist()]
@@ -1047,6 +1052,16 @@ def scrub_redacted(pcraft: Path) -> list[str]:
     for key in ("quick_mask", "selection"):
         if key in doc:
             doc[key] = None
+    pats = doc.get("patterns") or []
+    if pats:
+        names = ", ".join(str(q.get("name")) for q in pats if isinstance(q, dict))
+        notes.append(f"dropped {len(pats)} pattern(s) ({names}): a pattern can keep a copy of what redact hides")
+        doc["patterns"] = []
+    drop_psd_raw({k: v for k, v in doc.items() if k != "layers"})
+    left = kept_pixels(man, data)
+    if left:
+        fail(f"redact can't clear {left}: it can keep a copy of what redact hides, so nothing was saved "
+             "(delete it before the redact, or save a flat copy first: pc.py export IN copy.png)")
     text = json.dumps(man, separators=(",", ":"))
     tmp = pcraft.with_name(f".{pcraft.name}.part")
     with zipfile.ZipFile(tmp, "w") as z:
@@ -1057,6 +1072,51 @@ def scrub_redacted(pcraft: Path) -> list[str]:
             z.writestr(info, text.encode() if name == "manifest.json" else blob)
     os.replace(tmp, pcraft)
     return notes
+
+
+def drop_psd_raw(v) -> None:
+    """Every psd_raw in V set to null: PSD data kept as it came, which PhotoCraft writes back unread."""
+    if isinstance(v, dict):
+        for k, x in v.items():
+            if k == "psd_raw":
+                v[k] = None
+            else:
+                drop_psd_raw(x)
+    elif isinstance(v, list):
+        for x in v:
+            drop_psd_raw(x)
+
+
+# what a redacted document may keep in its tiles and blobs: its layers' own pixels, merged and
+# pixelated by redact, and its colour profile (an ICC profile, no pixels: dropping it shifts colours)
+KEPT_STORES = re.compile(r"layers\[\d+\]\.content\.surface\.tiles\[\d+\]\.hash|icc_profile")
+
+
+def kept_pixels(man: dict, data: dict) -> str | None:
+    """The first store in a .pcraft (manifest MAN, entries DATA by name) that can hold pixels
+    redact didn't hide: a tile or blob used outside a layer's own pixels, or an entry the manifest
+    doesn't name; None when there is none."""
+    stems = {n.split("/")[-1].split(".")[0] for n in data if n.startswith(("tiles/", "blobs/"))}
+    found: list[str] = []
+
+    def walk(v, where: str) -> None:
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, f"{where}.{k}" if where else k)
+        elif isinstance(v, list):
+            for i, x in enumerate(v):
+                walk(x, f"{where}[{i}]")
+        elif isinstance(v, str) and v in stems and not KEPT_STORES.fullmatch(where):
+            found.append(where)
+    walk(man.get("document"), "")
+    if found:
+        return f"the document's {found[0]}"
+    named = {v for k, v in man.items() if k != "document" and isinstance(v, str)}
+    for name in data:
+        if name not in named and name != "manifest.json" and not name.endswith("/") \
+                and not name.startswith(("tiles/", "blobs/")):
+            return f"{name} in the .pcraft"
+    return None
 
 
 def save_redacted(stage: Path, dst: Path) -> list[str]:
@@ -1105,7 +1165,7 @@ def cmd_run(src: str, dst: str, steps_path: str) -> None:
     for s in ran:
         args += ["--cmd", s["id"], "--params", json.dumps(s["params"])]
     # a redacted picture is saved as a .pcraft first, scrubbed of every copy of the original
-    # (metadata thumbnails, saved channels), then written as OUT (save_redacted)
+    # (metadata thumbnails, saved channels, patterns), then written as OUT (save_redacted)
     hide = redacted(steps)
     stage_dir = Path(tempfile.mkdtemp(prefix="pc-", dir="/tmp")) if hide else None
     out = stage_dir / "redacted.pcraft" if hide else dst_p

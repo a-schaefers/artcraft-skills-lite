@@ -15,6 +15,7 @@ import io
 import json
 import math
 import os
+import random
 import shutil
 import struct
 import subprocess
@@ -22,6 +23,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -87,6 +89,51 @@ def unzstd(data: bytes) -> bytes | None:
     if shutil.which("zstd"):
         return subprocess.run(["zstd", "-dcq"], input=data, capture_output=True).stdout
     return None
+
+
+def can_unzstd() -> bool:
+    return importlib.util.find_spec("compression.zstd") is not None or shutil.which("zstd") is not None
+
+
+def noise_png(path: Path, w: int, h: int) -> list[bytes]:
+    """PATH as a PNG of random colours (no run of them is in any other picture); its RGB rows."""
+    rnd = random.Random(7)
+    rows = [bytes(rnd.randrange(256) for _ in range(3 * w)) for _ in range(h)]
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + r for r in rows))) + chunk(b"IEND", b""))
+    return rows
+
+
+def stores(data: bytes):
+    """DATA and every store inside it: a .pcraft's entries, its zstd tiles and blobs decompressed,
+    a blob that is itself a .pcraft (an embedded smart object) opened in turn."""
+    yield data
+    if data[:2] != b"PK":
+        return
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            for name in z.namelist():
+                blob = z.read(name)
+                yield from stores(unzstd(blob) or b"" if name.endswith(".zst") else blob)
+    except zipfile.BadZipFile:
+        return
+
+
+def holds_pixels(data: bytes, rows: list[bytes], x: int, y: int, w: int, h: int) -> int:
+    """How many 12-pixel runs from inside the area X Y W H of a picture with ROWS (RGB) are in
+    DATA or a store inside it, as RGB, RGBA or one channel's plane (as a PSD or TIFF keeps it)."""
+    marks = []
+    for yy in range(y + 4, y + h - 4, 7):
+        for xx in range(x + 4, x + w - 16, 9):
+            px = [rows[yy][3 * i:3 * i + 3] for i in range(xx, xx + 12)]
+            marks += [b"".join(px), b"".join(p + b"\xff" for p in px), bytes(p[0] for p in px)]
+    found = set()
+    for store in stores(data):
+        found.update(i for i, m in enumerate(marks) if m in store)
+    return len(found)
 
 
 def pcraft_metadata(path: Path) -> tuple[dict, dict]:
@@ -583,6 +630,35 @@ class Words(unittest.TestCase):
                               capture_output=True, text=True)
         self.assertEqual(json.loads(info.stdout)["channels"]["alpha"], [])
 
+    def test_redact_keeps_no_original_pixels_anywhere_in_the_saved_file(self):
+        # A pattern defined from the photo (document["patterns"]: a pattern fill layer adds it) kept
+        # the redacted area in a .pcraft, .psd or .tif after redact. Every store of pixels in the
+        # document goes: the saved file is scanned for runs of the original pixels
+        if not can_unzstd():
+            self.skipTest("needs Python 3.14 or the zstd tool to read a .pcraft's tiles")
+        rows = noise_png(self.tmp / "noise.png", 200, 150)
+        area = (40, 40, 80, 80)
+        src = self.tmp / "src.pcraft"
+        r = pc("run", self.tmp / "noise.png", src, "layer.duplicate\nlayer.smartObjects.convertToSmartObject\n"
+               "edit.definePattern name=Face rect=[40,40,120,120]\nlayer.newFillLayer.pattern patternName=Face\n"
+               "layer.setProps visible=false")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        doc = json.loads(zipfile.ZipFile(src).read("manifest.json"))["document"]
+        self.assertEqual([p["name"] for p in doc["patterns"]], ["Face"])  # so the check below means something
+        self.assertEqual([la["content"]["kind"] for la in doc["layers"]], ["raster", "smart", "fill"])
+        for ext in ("pcraft", "psd", "tif"):
+            kept = self.tmp / f"kept.{ext}"
+            self.assertEqual(pc("export", src, kept).returncode, 0)
+            self.assertTrue(holds_pixels(kept.read_bytes(), rows, *area), f"the scan can't see a {ext}'s pixels")
+            out = self.tmp / f"red.{ext}"
+            r = pc("run", src, out, "history.newSnapshot name=Before\nlayerComp.new name=Before\nredact 40 40 80 80")
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("ok  dropped 1 pattern(s) (Face): a pattern can keep a copy of what redact hides", r.stdout)
+            self.assertEqual(holds_pixels(out.read_bytes(), rows, *area), 0, f"{ext} keeps original pixels")
+            self.assertIn("size 200x150", pc("stats", out).stdout)  # PhotoCraft still opens it
+        self.assertEqual(json.loads(zipfile.ZipFile(self.tmp / "red.pcraft").read("manifest.json"))
+                         ["document"]["patterns"], [])
+
     def test_redact_drops_metadata_thumbnails_from_every_format(self):
         # Review of the second fix: flat outputs kept the input's XMP (an xmp:Thumbnails JPEG of the
         # whole photo) and EXIF (its thumbnail): only .pcraft was cleaned
@@ -619,6 +695,63 @@ def load_pc():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+class RedactScrub(unittest.TestCase):
+    """What redact can't see in a .pcraft refuses the save instead of keeping it (scrub_redacted)."""
+
+    def pcraft(self, tmp: Path, doc: dict, extra: dict | None = None) -> Path:
+        surface = {"tiles": [{"tx": 0, "ty": 0, "hash": "aa"}]}
+        doc = {"layers": [{"id": 1, "content": {"kind": "raster", "surface": surface}}], "patterns": [],
+               "metadata": {}, **doc}
+        path = tmp / "r.pcraft"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("manifest.json", json.dumps({"document": doc, "thumbnail": "thumb.png"}))
+            for name, blob in {"thumb.png": b"t", "tiles/aa.zst": b"a", "tiles/bb.zst": b"b",
+                               "blobs/cc.zst": b"c", **(extra or {})}.items():
+                z.writestr(name, blob)
+        return path
+
+    def scrub(self, path: Path) -> tuple[int, str]:
+        """scrub_redacted(PATH)'s exit code, and what it printed and its notes."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                notes, code = load_pc().scrub_redacted(path), 0
+            except SystemExit as e:
+                notes, code = [], e.code
+        return code, out.getvalue() + "\n".join(notes)
+
+    def test_a_store_of_pixels_redact_does_not_know_refuses_the_save(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as t:
+            tmp = Path(t)
+            for doc, extra, where in [
+                    ({"timeline": {"frames": [{"surface": {"tiles": [{"hash": "bb"}]}}]}}, None,
+                     "the document's timeline.frames[0].surface.tiles[0].hash"),
+                    ({"layers": [{"id": 1, "content": {"kind": "raster", "surface": {"tiles": []}},
+                                  "mask": {"surface": {"tiles": [{"hash": "bb"}]}}}]}, None,
+                     "the document's layers[0].mask.surface.tiles[0].hash"),
+                    ({}, {"preview/full.png": b"x"}, "preview/full.png in the .pcraft")]:
+                path = self.pcraft(tmp, doc, extra)
+                before = path.read_bytes()
+                code, said = self.scrub(path)
+                self.assertEqual(code, 1, said)
+                self.assertIn(f"error: redact can't clear {where}: it can keep a copy of what redact hides, so "
+                              "nothing was saved", said)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_patterns_and_raw_psd_data_go_and_what_only_they_used(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as t:
+            path = self.pcraft(Path(t), {"patterns": [{"name": "Face", "surface": {"tiles": [{"hash": "bb"}]}}],
+                                         "text_styles": {"psd_raw": "cc"}})
+            code, said = self.scrub(path)
+            self.assertEqual(code, 0, said)
+            self.assertIn("dropped 1 pattern(s) (Face): a pattern can keep a copy of what redact hides", said)
+            with zipfile.ZipFile(path) as z:
+                doc = json.loads(z.read("manifest.json"))["document"]
+                self.assertEqual(sorted(z.namelist()), ["manifest.json", "thumb.png", "tiles/aa.zst"])
+            self.assertEqual(doc["patterns"], [])
+            self.assertIsNone(doc["text_styles"]["psd_raw"])
 
 
 class WordText(unittest.TestCase):

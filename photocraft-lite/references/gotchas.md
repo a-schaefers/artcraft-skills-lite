@@ -91,4 +91,8 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
     copied from Red is the photo in grey) in `.pcraft` and `.psd`. After a `redact`, `run` and
     live `save` drop the metadata, every saved channel and the Quick Mask from whatever they
     save, and say so (`dropped the picture's metadata`, `deleted 1 saved channel(s)`). Save
-    a selection you need again after the redact, not before.
+    a selection you need again after the redact, not before. A pattern defined from the photo
+    (a pattern fill layer or a Pattern Overlay puts it in the document) is that area too, in
+    `.pcraft` and `.psd`: every pattern goes (`dropped 1 pattern(s)`). Anything else in the
+    file that still holds pixels outside the merged layer refuses the save (`redact can't
+    clear ...`, nothing was saved). History and snapshots are never saved in the file.
