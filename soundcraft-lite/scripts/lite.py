@@ -27,6 +27,11 @@ import zlib
 from pathlib import Path
 
 HOME = Path.home()
+# `--replace` anywhere on a tool's command line lets OUT replace an existing file (it is taken off
+# sys.argv here, before the tool reads its arguments). Without it an existing OUT is refused.
+REPLACE = "--replace" in sys.argv
+if REPLACE:
+    sys.argv = [a for a in sys.argv if a != "--replace"]
 SANDBOX = ["--filesystem=home", "--filesystem=/tmp"]
 ROOTS = (HOME, Path("/tmp"))
 
@@ -119,7 +124,15 @@ def out_path(out: str, inputs: list[Path], kinds: tuple[str, ...] = ()) -> Path:
         fail(f"{dst.parent} is outside your home folder and /tmp, where the app can't write")
     if kinds and dst.suffix.lower() not in kinds:
         fail(f"can't save {dst.suffix or 'a file without an ending'}: use {' '.join(kinds)}")
+    refuse_existing(dst)
     return dst
+
+
+def refuse_existing(dst: Path) -> None:
+    """An existing OUT (a file, or a folder with files in it) is the user's: refuse unless --replace."""
+    busy = dst.is_file() or (dst.is_dir() and any(dst.iterdir()))
+    if busy and not REPLACE:
+        fail(f"{dst} already exists: pick a new name (or add --replace to replace it)")
 
 
 def read_plan_text(arg: str, words=()) -> tuple[str, Path]:

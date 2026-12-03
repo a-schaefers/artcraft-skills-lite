@@ -11,7 +11,9 @@ tool in the shell. It prints a few plain lines and exits 0 on success, 1 on fail
 
 ## Rules
 
-1. Never overwrite the user's files. Always save to a new file name.
+1. Never overwrite the user's files. Always save to a new file name. The tool refuses an OUT that
+   already exists; when you remake your own output after a fix (a preview, a draft), add
+   `--replace`.
 2. Use only `anicraft-lite`. Do not write your own Python, ImageMagick or ffmpeg code.
 3. When `make` reports problems, fix those lines in the plan file and run it again.
    Never write a program to repair a plan: rewrite the plan.

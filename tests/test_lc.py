@@ -100,6 +100,14 @@ class Headless(unittest.TestCase):
             self.assertIn(text, r.stdout)
         self.assertFalse(out.exists())
 
+    def test_an_existing_out_needs_replace(self):
+        out = self.tmp / "o.jpg"
+        self.assertEqual(lc("edit", FIGURE, out, "exposure 1").returncode, 0)
+        r = lc("edit", FIGURE, out, "exposure 2")
+        self.assertIn("already exists: pick a new name (or add --replace", r.stdout)
+        self.assertEqual(lc("edit", FIGURE, out, "exposure 2", "--replace").returncode, 0)
+        self.assertIn("never overwritten", lc("edit", FIGURE, FIGURE, "exposure 1", "--replace").stdout)
+
     def test_inputs_are_never_overwritten_and_odd_endings_refused(self):
         self.assertIn("never overwritten", lc("edit", FIGURE, FIGURE, "exposure 1").stdout)
         self.assertIn("can't save .bmp", lc("edit", FIGURE, self.tmp / "x.bmp", "exposure 1").stdout)

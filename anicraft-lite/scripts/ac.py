@@ -23,8 +23,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
-                  fail, fmt, parse_step, plan_lines, png_alpha, read_plan_text, report, resolve, settings,
-                  sheet)
+                  fail, fmt, parse_step, plan_lines, png_alpha, read_plan_text, refuse_existing, report, resolve,
+                  settings, sheet)
 
 APP = App("ai.storyteller.anicraft", "anicraft-cli")
 STATE = Path(os.environ.get("ANICRAFT_LITE_STATE") or Path.home() / ".cache" / "anicraft-lite")
@@ -951,6 +951,7 @@ def cmd_make(plan_arg: str, out: str, on: str | None) -> None:
     for o in plan.blocks:
         if isinstance(o, Obj) and o.kind == "image" and dst == o.file:
             fail("OUT is one of the input pictures: pick a new name, inputs are never overwritten")
+    refuse_existing(dst)
     t = tmpdir()
     try:
         doc = t / "start.anicraft"
@@ -991,6 +992,7 @@ def cmd_export(doc: str, out: str) -> None:
     dst, kind = out_kind(out)
     if dst == src:
         fail("OUT is DOC: pick a new name, inputs are never overwritten")
+    refuse_existing(dst)
     info = doc_info(src)
     bg = True
     what = export(src, dst, kind, {}, bg, info.get("frames", 1))
@@ -1114,6 +1116,7 @@ def cmd_look(name: str, frames: list[str], only: str | None) -> None:
 
 def cmd_frame(name: str, n: str, out: str) -> None:
     dst = Path(out).expanduser().resolve()
+    refuse_existing(dst)
     if dst.suffix.lower() != ".png":
         fail("OUT must end in .png")
     if not n.isdigit():
@@ -1125,6 +1128,7 @@ def cmd_frame(name: str, n: str, out: str) -> None:
 
 def cmd_sheet(name: str, out: str, count: str | None) -> None:
     dst = Path(out).expanduser().resolve()
+    refuse_existing(dst)
     if dst.suffix.lower() != ".png":
         fail("OUT must end in .png")
     doc = find_doc(name)
@@ -1296,6 +1300,7 @@ def cmd_do(ident: str, rest: list[str]) -> None:
 
 def cmd_save(out: str) -> None:
     dst = Path(out).expanduser().resolve()
+    refuse_existing(dst)
     if dst.suffix != ".anicraft":
         fail("save writes the open document: OUT must end in .anicraft (then: anicraft-lite export OUT X.gif)")
     try:

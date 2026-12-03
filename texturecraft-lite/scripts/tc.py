@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import (App, Failed, Problems, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
-                  parse_step, plan_lines, read_plan_text, report, resolve, settings)
+                  parse_step, plan_lines, read_plan_text, refuse_existing, report, resolve, settings)
 
 APP = App("ai.storyteller.texturecraft", "texturecraft-cli")
 STATE = Path(os.environ.get("TEXTURECRAFT_LITE_STATE") or Path.home() / ".cache" / "texturecraft-lite")
@@ -560,6 +560,7 @@ def out_kind(out: str, plan: Plan) -> tuple[Path, str]:
     parent = dst if kind == "textures" else dst.parent
     if kind != "textures" and not parent.is_dir():
         fail(f"no such folder: {parent}")
+    refuse_existing(dst)
     return dst, kind
 
 
@@ -693,6 +694,7 @@ def cmd_look(f: str, yaw: str | None) -> None:
 def cmd_render(f: str, out: str, rest: list[str]) -> None:
     src = model_arg(f)
     dst = Path(out).expanduser().resolve()
+    refuse_existing(dst)
     if dst.suffix.lower() != ".png":
         fail("render writes a .png")
     if not dst.parent.is_dir():
@@ -865,6 +867,7 @@ def cmd_do(ident: str, rest: list[str]) -> None:
 
 def cmd_shot(out: str) -> None:
     dst = Path(out).expanduser().resolve()
+    refuse_existing(dst)
     if dst.suffix.lower() != ".png" or not dst.parent.is_dir():
         fail("shot needs OUT.png in an existing folder")
     try:
