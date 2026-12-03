@@ -46,9 +46,9 @@ class Headless(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.env = {**os.environ, "ANICRAFT_LITE_STATE": str(self.tmp / "state")}
 
-    def ac(self, *args):
+    def ac(self, *args, cwd=None):
         return subprocess.run([sys.executable, str(AC), *map(str, args)], capture_output=True, text=True,
-                              timeout=600, env=self.env)
+                              timeout=600, env=self.env, cwd=cwd)
 
     def test_help_lists_every_command(self):
         out = self.ac().stdout
@@ -209,6 +209,74 @@ class Headless(unittest.TestCase):
         r = self.ac("make", "circle 5 at=100,20 color=#00ff00", self.tmp / "d2.anicraft", "--on", doc)
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("10 frame(s)", r.stdout)
+
+    def test_a_sprite_sheet_never_replaces_a_frame_map_it_was_not_given(self):
+        out, fmap = self.tmp / "coin.png", self.tmp / "coin.json"
+        fmap.write_text('{"mine": true}')
+        r = self.ac("make", "stage 64x64 frames=2\ncircle 10", out)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{fmap} already exists: pick a new name (or add --replace to replace it)", r.stdout)
+        self.assertEqual(fmap.read_text(), '{"mine": true}')
+        self.assertFalse(out.exists())
+        doc = self.tmp / "coin.anicraft"
+        self.assertEqual(self.ac("make", "stage 64x64 frames=2\ncircle 10", doc).returncode, 0)
+        r = self.ac("export", doc, out)
+        self.assertIn(f"{fmap} already exists", r.stdout)
+        self.assertEqual(fmap.read_text(), '{"mine": true}')
+        r = self.ac("make", "stage 64x64 frames=2\ncircle 10", out, "--replace")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("coin_0001", fmap.read_text())
+
+    def test_every_picture_the_plan_reads_is_an_input(self):
+        hero = self.tmp / "hero.png"
+        shutil.copyfile(FIGURE, hero)
+        before = hero.read_bytes()
+        plan = self.tmp / "fr.txt"
+        plan.write_text("stage 64x64\nframe 1\nimage hero.png width=30\nframe 2\ncircle 10\n")
+        r = self.ac("make", plan, hero, "--replace")  # a picture inside a frame block
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{hero} is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        lottie = self.tmp / "plan.json"  # the plan file itself, as OUT
+        lottie.write_text("stage 64x64\ncircle 10\n")
+        self.assertIn("never overwritten", self.ac("make", lottie, lottie, "--replace").stdout)
+        self.assertEqual(lottie.read_text(), "stage 64x64\ncircle 10\n")
+        r = self.ac("make", f"stage 64x64\nstep file.import path={hero}", hero, "--replace")  # a raw step's file
+        self.assertIn("never overwritten", r.stdout)
+        frames = self.tmp / "frames"
+        frames.mkdir()
+        f1 = frames / "frame_00001.png"
+        shutil.copyfile(FIGURE, f1)
+        r = self.ac("make", f"stage 64x64 frames=2\nimage {f1} width=30", frames, "--replace")  # a frame it writes
+        self.assertIn(f"{f1} is one of the input files", r.stdout)
+        r = self.ac("sheet", frames, f1, "--replace")
+        self.assertIn(f"{f1} is one of the input files", r.stdout)
+        r = self.ac("frame", frames, 1, f1, "--replace")
+        self.assertIn(f"{f1} is one of the input files", r.stdout)
+        self.assertEqual(hero.read_bytes(), before)
+        self.assertEqual(f1.read_bytes(), FIGURE.read_bytes())
+
+    def test_a_raw_steps_file_is_an_input_from_the_folder_the_command_runs_in(self):
+        victim = self.tmp / "victim.png"
+        shutil.copyfile(FIGURE, victim)
+        (self.tmp / "sub").mkdir()
+        plan = self.tmp / "sub" / "rs.txt"  # the plan elsewhere: AniCraft reads path= from the current folder
+        plan.write_text("stage 64x64\nstep file.import path=victim.png\n")
+        r = self.ac("make", plan, "victim.png", "--replace", cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{victim} is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(victim.read_bytes(), FIGURE.read_bytes())
+        self.assertFalse((self.tmp / "victim.json").exists())
+
+    def test_a_name_too_long_is_a_plain_error(self):
+        doc = self.tmp / "d.anicraft"
+        self.assertEqual(self.ac("make", "stage 64x64 frames=2\ncircle 10", doc).returncode, 0)
+        long = self.tmp / ("a" * 300 + ".png")
+        for args in (("sheet", doc, long), ("frame", doc, 1, long)):
+            r = self.ac(*args)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn("can't write", r.stdout)
+            self.assertIn("pick another name", r.stdout)
 
     def test_sheet_and_lookups(self):
         out = self.tmp / "b.gif"

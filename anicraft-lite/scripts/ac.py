@@ -26,8 +26,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
-                  fail, fmt, parse_step, plan_lines, png_alpha, read_plan_text, refuse_existing, report, resolve,
-                  settings, sheet)
+                  fail, fmt, guard_outputs, parse_step, plan_lines, png_alpha, read_plan_text, refuse_existing,
+                  report, resolve, settings, sheet)
 
 APP = App("ai.storyteller.anicraft", "anicraft-cli")
 STATE = Path(os.environ.get("ANICRAFT_LITE_STATE") or Path.home() / ".cache" / "anicraft-lite")
@@ -181,6 +181,31 @@ def image_size(p: Path):
 
 # ---------- the plan ----------
 
+def step_files(params: dict, base: Path) -> list[Path]:
+    """The existing files a raw step names (path=, paths=, dir=): inputs OUT must never replace.
+    AniCraft reads a relative name from the folder the command runs in, so it counts there and in
+    the plan's folder (where `image` lines look first)."""
+    found = []
+    for k in ("path", "paths", "dir"):
+        v = params.get(k) if isinstance(params, dict) else None
+        for name in (v if isinstance(v, list) else [v]):
+            if isinstance(name, str) and name:
+                f = Path(os.path.expanduser(name))
+                for g in ([f] if f.is_absolute() else [Path.cwd() / f, base / f]):
+                    if g.exists():
+                        found.append(g.resolve())
+    return found
+
+
+def write_png(dst: Path, data: bytes) -> None:
+    """Write a picture `frame`/`sheet` made, or say plainly why it can't be written."""
+    try:
+        dst.write_bytes(data)
+    except OSError as e:
+        fail(f"can't write {dst.name if len(dst.name) <= 60 else dst.name[:57] + '...'}: "
+             f"{e.strerror or e}: pick another name (in your home folder or /tmp)")
+
+
 class Obj:
     def __init__(self, kind, where, name):
         self.kind, self.where, self.name = kind, where, name
@@ -204,6 +229,7 @@ class Plan:
         self.existing = existing      # info of a document given with --on
         self.ends = [(1, "")]        # (frame, line) of every frame the plan reaches
         self.loop = False
+        self.inputs: list[Path] = []  # every file the plan reads (pictures, in frame blocks too; raw steps' files)
         frames_block, current = None, None
         last_obj = None
         for where, line in plan_lines(text):
@@ -220,6 +246,7 @@ class Plan:
                     else:
                         check_steps([s], commands(), chk, lookup="anicraft-lite commands WORD")
                         self.blocks.append(("step", s))
+                        self.inputs += step_files(s["params"], base)
                 continue
             if word == "stage":
                 self.stage(where, arg, opts)
@@ -422,6 +449,7 @@ class Plan:
                 chk.add(where, f"image must be {' '.join(PICTURES)}, not {f.suffix or 'a file without an ending'}")
                 return None
             o.file = f
+            self.inputs.append(f)
             scale = 1.0
             if "width" in opts:
                 wh = image_size(f)
@@ -861,6 +889,23 @@ def out_kind(out: str) -> tuple[Path, str]:
     return dst, kind
 
 
+def targets(dst: Path, kind: str, frames: int, inputs) -> list[Path]:
+    """Every file exporting to dst writes: a sprite sheet's .json frame map beside it, a folder's
+    frame_00001.png ... (and any input already there under a frame's name, whatever the count)."""
+    if kind == "sprite-sheet":
+        return [dst, dst.with_suffix(".json")]
+    if kind == "png-sequence":
+        named = [Path(i) for i in inputs if Path(i).parent == dst and re.fullmatch(r"frame_\d+\.png", Path(i).name)]
+        return [dst] + [dst / f"frame_{n:05}.png" for n in range(1, frames + 1)] + named
+    return [dst]
+
+
+def picture_inputs(name: str) -> list[Path]:
+    """What frame/sheet read: the saved file, or a folder and the PNG frames in it."""
+    p = Path(name).expanduser().resolve()
+    return [p] + (sorted(p.glob("*.png")) if p.is_dir() else [])
+
+
 def export(doc: Path, dst: Path, kind: str, output: dict, bg: bool, frames: int, last: int | None = None) -> str:
     """Save the document as kind; returns a short description of what was written."""
     if kind == "document":
@@ -951,10 +996,10 @@ def cmd_make(plan_arg: str, out: str, on: str | None) -> None:
     if base_doc and dst == base_doc:
         fail("OUT is the --on document: pick a new name, inputs are never overwritten")
     plan, steps = load(plan_arg, base_doc)
-    for o in plan.blocks:
-        if isinstance(o, Obj) and o.kind == "image" and dst == o.file:
-            fail("OUT is one of the input pictures: pick a new name, inputs are never overwritten")
-    refuse_existing(dst)
+    inputs = plan.inputs + ([base_doc] if base_doc else [])
+    if "\n" not in plan_arg and Path(plan_arg).expanduser().is_file():
+        inputs.append(Path(plan_arg).expanduser())
+    guard_outputs(targets(dst, kind, plan.length, inputs), inputs)
     t = tmpdir()
     try:
         doc = t / "start.anicraft"
@@ -995,8 +1040,8 @@ def cmd_export(doc: str, out: str) -> None:
     dst, kind = out_kind(out)
     if dst == src:
         fail("OUT is DOC: pick a new name, inputs are never overwritten")
-    refuse_existing(dst)
     info = doc_info(src)
+    guard_outputs(targets(dst, kind, info.get("frames", 1), [src]), [src])
     bg = True
     what = export(src, dst, kind, {}, bg, info.get("frames", 1))
     keep_doc(dst, src, info.get("frames", 1), False, kind)
@@ -1119,19 +1164,19 @@ def cmd_look(name: str, frames: list[str], only: str | None) -> None:
 
 def cmd_frame(name: str, n: str, out: str) -> None:
     dst = Path(out).expanduser().resolve()
-    refuse_existing(dst)
+    guard_outputs([dst], picture_inputs(name))
     if dst.suffix.lower() != ".png":
         fail("OUT must end in .png")
     if not n.isdigit():
         fail("N is a frame number from 1")
     (label, (w, h, px)), = frames_of(name, [int(n)])
-    dst.write_bytes(encode_png(w, h, px))
+    write_png(dst, encode_png(w, h, px))
     print(f"saved {dst} ({label}, {w}x{h})")
 
 
 def cmd_sheet(name: str, out: str, count: str | None) -> None:
     dst = Path(out).expanduser().resolve()
-    refuse_existing(dst)
+    guard_outputs([dst], picture_inputs(name))
     if dst.suffix.lower() != ".png":
         fail("OUT must end in .png")
     doc = find_doc(name)
@@ -1145,7 +1190,7 @@ def cmd_sheet(name: str, out: str, count: str | None) -> None:
     frames = frames_of(name, wanted)
     cols = 4 if len(frames) <= 8 else 6
     W, H, px = sheet([f for _, f in frames], cols)
-    dst.write_bytes(encode_png(W, H, px))
+    write_png(dst, encode_png(W, H, px))
     print(f"saved {dst} ({len(frames)} frames, {cols} per row, left to right):")
     for r in range(0, len(wanted), cols):
         print(f"  row {r // cols + 1}: frames " + ", ".join(map(str, wanted[r:r + cols])))

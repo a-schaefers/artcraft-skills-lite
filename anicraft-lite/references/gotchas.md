@@ -15,8 +15,10 @@
    off the stage). The tool turns every object into a symbol first, then places and scales
    it about its centre.
 6. **See-through PNGs read as black in `look`** (it says how much is transparent).
-7. **`name.png` sprite sheets write `name.json` beside them.** Saving a Lottie `name.json`
-   from the same name replaces that map.
+7. **`name.png` sprite sheets write `name.json` beside them,** and AniCraft's exporter
+   replaced an existing `name.json` without a word. The tool now refuses a sheet whose
+   `name.json` already exists (add `--replace` if it is your own earlier map). A Lottie
+   `name.json` saved later is refused the same way while that map is there.
 8. **With no document, the app opens its demo** (48 frames of tweens). `start` opens an
    empty 640x480 document instead.
 9. **The open app only writes inside one folder per connection** ("outside the folder
