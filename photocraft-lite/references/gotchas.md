@@ -52,7 +52,13 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
     steps file: a 9B model that did spent its whole time limit on it.
 
 14. **There is no export step.** OUT's extension decides how `run` saves: `.pcraft` keeps the
-    layers, `.png`/`.jpg`/`.webp` are flat. An `export`, `save` or `render` step is refused.
+    layers, `.png`/`.jpg`/`.webp` are flat. An `export`, `save` or `render` step is refused, and
+    so is every real command that writes a file of its own (`file.saveACopy`, `layer.exportAs`,
+    `file.export.*`, `ui.screenshot`...) or runs other steps (`file.automate.batch`,
+    `actions.play`): `file.saveACopy` once replaced an existing picture before a later step
+    failed, and `run` said nothing was saved. In `do`, so are `ui.menu.invoke id=file.saveACopy`
+    and a save shortcut (`ui.key keys=Ctrl+S`). A param called `output` or `out` is fine when it
+    names no file (`select.refineEdge output=layerMask`, `path.convertPoint out=[1,2]`).
 
 15. **Values with spaces**: the last `key=` on a line takes the rest of it (`mode=Soft Light`);
     quote the others: `name="Sky Fill" opacity=0.7`. Lists and numbers are written as JSON:
@@ -69,3 +75,13 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
 
 19. **An existing OUT is refused** unless you add `--replace` (an input never is, even with
     it): remaking your own preview after a fix needs it. `batch` skips outputs that exist.
+    A picture the steps read (`place logo.png`) is an input too, and so is the picture open in
+    the app for `save`.
+
+20. **A redaction on its own layer can be undone.** A pixelated copy on top of the picture
+    left the face in the layer below: deleting the top layer of the `.pcraft` gave it back.
+    `redact` now merges the visible layers into one (hidden layers are deleted) and pixelates
+    that, so no layer keeps what it hides. Put it after the edits you want kept as layers.
+    The `.pcraft` also kept the photo's EXIF, and a camera's EXIF holds a small thumbnail of
+    the whole photo, face and all: after a `redact`, a saved `.pcraft` drops the EXIF and XMP
+    (`run` and live `save` say so). The flat formats drop them anyway.

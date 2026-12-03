@@ -11,17 +11,19 @@ Standard library only; lite.py (the suite's shared core) sits next to this file.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import (HOME, App, Control, Failed, Problems, check_steps, did_you_mean, fail,  # noqa: E402
-                  out_path, parse_step, parse_steps, plan_lines, read_plan_text, refuse_existing, report,
+                  guard_outputs, out_path, parse_step, parse_steps, plan_lines, read_plan_text, report,
                   resolve, settings, value)
 
 APP = App("ai.storyteller.photocraft", "photocraft-cli")
@@ -69,12 +71,13 @@ Words do whole jobs, sized from the picture as it is at that line (the arithmeti
   look warm|cool|bw|noir|sepia|vintage|fade|vivid|teal-orange [strength=0..1]
   caption TEXT [where=bottom|top|middle] [color=#ffffff] [outline=#000000|none]
   place FILE [where=topRight|bottomLeft|center|...] [width=W] [opacity=0..1]
-  vignette [strength=0.5]        redact X Y W H [style=pixelate|blur]
+  vignette [strength=0.5]        redact X Y W H [style=pixelate|blur] (merges the layers)
   border [size=PX] [color=#ffffff] (flattens: put it last)   enhance [denoise=true]
 A value is JSON when it reads as JSON (3, 0.7, true, [[1,2]], "two words"), else the
 text itself, so quote a value with spaces. Every command and param is checked before
 anything runs. OUT's extension decides how it is saved: .pcraft keeps the layers;
-.png, .jpg, .webp ... are flat. There is no export or save step.
+.png, .jpg, .webp ... are flat. There is no export or save step: a step that writes a
+file of its own (file.saveACopy, layer.exportAs, ui.screenshot ...) is refused.
 An OUT that already exists is refused: add --replace to replace it (an input never is).
 """
 
@@ -294,6 +297,110 @@ def cmd_seeds(path: str) -> None:
 
 SAVE_WORDS = ("export", "save", "render", "output")
 SAVE_HINT = "OUT's extension decides how it is saved (.pcraft keeps layers, .png is flat): leave this step out"
+# Steps that write files of their own, registered or not (review of bdf27bd: file.saveACopy, a real
+# command, replaced an existing PNG, then a later step failed and run said "nothing was saved").
+# A dotted part of the id that saves, exports or prints, or a param whose schema says it takes a
+# place to write (`"dir":folder`, `"output":pdf path?`, `"path":str} (writes the contents there)`).
+# By name alone was wrong: refineEdge's output=layerMask, convertPoint's out=[x,y] and the brush
+# presets' folder=[name] write nothing (verifier of the first fix).
+WRITES_PART = re.compile(r"save|export|print|screenshot|package", re.I)
+WRITES_KEYS = {"dir", "output", "out", "outDir", "outPath", "outputPath", "dest", "destination", "folder",
+               "path", "file"}
+WRITES_TYPE = re.compile(r"^\s*(?:folder|file|pdf path)\b|\bwrit(?:es|ten)\b")
+SCHEMA_KEY = re.compile(r'"(\w+)"\s*:')
+# ...that change only the document or read a list: these may run
+IN_DOCUMENT = {"select.saveSelection", "layer.smartObjects.saveContents", "layer.smartObjects.exportSvg",
+               "file.export.presets.list",
+               "file.export.presets.get", "file.printers", "file.print.printers"}
+# ...that write files under other names (no save word), or run other steps, which can
+WRITES_IDS = {"layer.smartObjects.convertToLinked", "file.generate.imageAssets", "file.automate.lensCorrection",
+              "plugin.install"}
+RUNS_STEPS = {"file.automate.batch", "file.automate.createDroplet", "file.automate.runDroplet",
+              "file.scripts.imageProcessor", "file.scripts.browse", "file.scripts.scriptEventsManager",
+              "actions.play", "actions.conditional", "actions.recordAgain", "plugin.run", "plugin.reload"}
+# ...that write when one of these params is {"path": ...} (an importKys path is read)
+WRITES_NESTED = {"edit.keyboardShortcuts": ("exportKys", "summarize")}
+# the app's own Save and Save As (app.save, no registry id), besides the writers' registry shortcuts
+SAVE_CHORDS = {"Cmd+S": "save", "Cmd+Shift+S": "save as"}
+MODS = {"ctrl": "cmd", "control": "cmd", "command": "cmd", "meta": "cmd", "super": "cmd", "option": "alt",
+        "opt": "alt"}
+
+
+def param_texts(schema: str) -> dict[str, str]:
+    """Each param's schema text: '{"dir":folder,"x":1..9}' -> {"dir": "folder,", "x": "1..9}"}."""
+    marks = list(SCHEMA_KEY.finditer(schema))
+    texts = {}
+    for i, m in enumerate(marks):
+        texts.setdefault(m.group(1), schema[m.end():marks[i + 1].start() if i + 1 < len(marks) else None])
+    return texts
+
+
+def chord(keys) -> frozenset | None:
+    """Ctrl+Alt+S, cmd+alt+s and Alt+Cmd+S are one chord (Ctrl and Cmd are one key here)."""
+    if not isinstance(keys, str) or "+" not in keys.strip("+"):
+        return None
+    return frozenset(MODS.get(k, k) for k in re.split(r"\s*\+\s*", keys.strip().lower()) if k)
+
+
+def strings(v):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for x in v.values():
+            yield from strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from strings(x)
+
+
+_WRITER_CHORDS = None
+
+
+def writer_chords(cmds: dict) -> dict:
+    """{chord: what it runs} for every shortcut that writes a file."""
+    global _WRITER_CHORDS
+    if _WRITER_CHORDS is None:
+        _WRITER_CHORDS = {chord(k): name for k, name in SAVE_CHORDS.items()}
+        for c in commands():
+            if c.get("shortcut") and writes_files(c["id"], {}, cmds):
+                _WRITER_CHORDS.setdefault(chord(c["shortcut"]), c["id"])
+    return _WRITER_CHORDS
+
+
+def as_object(v) -> dict:
+    """V as a {...} (key={"path": "x"} with a space stays text on a line, and may still reach the app)."""
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            pass
+    return v if isinstance(v, dict) else {}
+
+
+def writes_files(ident: str, params: dict, cmds: dict) -> str | None:
+    """Why a step would write a file outside OUT, or None. CMDS: PhotoCraft's {id: params schema}."""
+    if ident in RUNS_STEPS:
+        return f"{ident} runs other steps, which can write files: put those steps in the list itself"
+    if ident.startswith("ui."):  # live do: the GUI saving for it, by menu or by shortcut
+        inner = params.get("params") if isinstance(params.get("params"), dict) else {}
+        mods = [m for m in ("ctrl", "cmd", "alt", "shift") if params.get(m) is True]
+        for v in strings(params):
+            if v != ident and v in cmds and writes_files(v, inner, cmds):
+                return f"{ident} runs {v}, which writes a file: {SAVE_HINT}"
+            keys = "+".join([*mods, v]) if mods and "+" not in v else v
+            if (c := chord(keys)) and (owner := writer_chords(cmds).get(c)):
+                return f"{ident} {keys} is the shortcut of {owner}, which writes a file: {SAVE_HINT}"
+    if ident in IN_DOCUMENT:
+        return None
+    if ident in WRITES_IDS or any(WRITES_PART.search(part) for part in ident.split(".")):
+        return f"{ident} writes a file: {SAVE_HINT}"
+    texts = param_texts(cmds.get(ident) or "")
+    if any(k in WRITES_KEYS and WRITES_TYPE.search(texts.get(k, "")) for k in params) \
+            or any("path" in as_object(params.get(k)) for k in WRITES_NESTED.get(ident, ())):
+        return f"{ident} writes a file: {SAVE_HINT}"
+    return None
+
+
 # commands whose params name some keys and allow more ("…character keys"): no param check
 OPEN_PARAMS = re.compile(r'…\s*[a-z]+ keys|,\s*…\s*\}\s*\Z|"\s*,\s*…\s*\}')
 QUOTED = re.compile(r'"[A-Za-z_]\w*"\s*:')
@@ -348,7 +455,14 @@ def read_steps(arg: str) -> str:
     if arg == "-":
         return sys.stdin.read()
     path = Path(arg).expanduser()
-    if "\n" not in arg and not path.is_file() and ("/" in arg or path.suffix.lower() in (".txt", ".json", ".steps", ".md")):
+    first = arg.strip().split(" ")[0]
+    # one line with a '/' is a step when it starts like one (place ~/logo.png); one word with a
+    # steps file's ending is a file name, though edits.json looks like a command id (verifier of
+    # the first fix: 'no command "edits.json"; did you mean "edit.stroke"?')
+    a_step = first in WORD_PARAMS or first in ("step", "steps") or re.fullmatch(r"[a-z]+(\.\w+)+", first)
+    file_end = path.suffix.lower() in (".txt", ".json", ".steps", ".md")
+    if "\n" not in arg and not path.is_file() \
+            and ((file_end and " " not in arg.strip()) or (not a_step and ("/" in arg or file_end))):
         fail(f"can't read the steps: no such file: {path.resolve()}")
     return read_plan_text(arg, words=set(WORD_PARAMS) | {"step", "steps"})[0]
 
@@ -360,10 +474,13 @@ def check(steps: list[dict], chk: Problems) -> None:
     known = []
     for s in steps:
         ident, where = s["id"], s["_where"]
-        if ident.startswith(("ui.", "app.")):
-            continue  # live only: run skips them with a note
-        if ident not in cmds and any(w in ident.lower() for w in SAVE_WORDS):
+        live_only = ident.startswith(("ui.", "app."))
+        if ident not in cmds and not live_only and any(w in ident.lower() for w in SAVE_WORDS):
             chk.add(where, f'no step "{ident}": {SAVE_HINT}')
+        elif (ident in cmds or live_only) and (why := writes_files(ident, s["params"], cmds)):
+            chk.add(where, why)  # registered or not, nothing writes a file but OUT
+        elif live_only:
+            continue  # live only: run skips them with a note
         elif ident in cmds and cmds[ident].strip() in ("", "{}") and s["params"]:
             chk.add(where, f"{ident} takes no params (see: photocraft-lite params {ident})")
         else:
@@ -489,7 +606,7 @@ class Words:
                     self.chk.keys(params, WORD_PARAMS[ident], where, WORD_HELP[ident])
                     continue
                 made = getattr(self, "w_" + ident)(where, str(value(args)) if args else "", params)
-                out += [{"_where": where, "id": i, "params": p} for i, p in made or []]
+                out += [{"_where": where, "id": i, "params": p, "_word": ident} for i, p in made or []]
             else:
                 out.append(s)
                 if self.w is not None:
@@ -635,8 +752,12 @@ class Words:
             return self.bad(where, "redact", "style must be pixelate or blur")
         hide = (("filter.pixelate.mosaic", {"cellSize": max(6, min(w, h) // 5)}) if style == "pixelate"
                 else ("filter.blur.gaussianBlur", {"radius": max(6, round(min(w, h) / 5))}))
-        return [("layer.selectTop", {}), ("layer.stampVisible", {}), ("layer.renameLayer", {"name": "Redact"}),
-                ("select.rect", {"x": x, "y": y, "width": w, "height": h}), hide, ("select.deselect", {})]
+        # Burned in: a pixelated copy on top left the face in the layers below of a .pcraft (review
+        # of bdf27bd). Hidden layers go, the visible ones merge into one (an empty layer first, as
+        # mergeVisible needs two; it keeps transparency, flattenImage paints it white), then hide.
+        return [("layer.selectTop", {}), ("layer.new.layer", {"name": "Redact"}), ("layer.delete.hiddenLayers", {}),
+                ("layer.mergeVisible", {}), ("select.rect", {"x": x, "y": y, "width": w, "height": h}), hide,
+                ("select.deselect", {})]
 
     def w_border(self, where, args, p):
         size = p.get("size", max(1, round(0.03 * min(self.w, self.h))))
@@ -656,9 +777,10 @@ class Words:
         return steps + [("filter.sharpen.unsharpMask", {"amount": 60, "radius": 1, "threshold": 2})]
 
 
-def load_steps(arg: str, then: str, size=None, measure=None) -> list[dict]:
+def load_steps(text: str, then: str, size=None, measure=None) -> list[dict]:
+    """The steps in TEXT (read_steps gives it), words expanded, every problem reported at once."""
     chk = Problems()
-    steps = Words(size, measure, chk).expand(parse(read_steps(arg), chk))
+    steps = Words(size, measure, chk).expand(parse(text, chk))
     check(steps, chk)  # the lines that did parse: every problem in one report
     if not steps and not chk.items:
         fail("there are no steps: write one command per line (see help)")
@@ -672,7 +794,7 @@ def cmd_check(args: list[str]) -> None:
     if len(args) == 2:
         src = resolve(args[1], Path.cwd(), "IN")
         size = picture_size(src) or fail(f"PhotoCraft can't open {src}")
-    steps = load_steps(args[0], "run", size, headless_measure(src) if size else None)
+    steps = load_steps(read_steps(args[0]), "run", size, headless_measure(src) if size else None)
     print(f"ok: {len(steps)} step(s), every command and param known")
 
 
@@ -725,14 +847,81 @@ def text_off_picture(src: Path, ran: list[dict], lines: list[str]) -> list[str]:
     return out
 
 
+PATH_PARAMS = {"path", "paths", "file", "files", "src", "source", "image", "profile", "lut", "shapePath"}
+
+
+def step_inputs(steps: list[dict]) -> list[Path]:
+    """Every file the steps read (place's picture, file.placeEmbedded path=, a LUT file ...): the
+    existing files named by a path-like param, or by any text with a '/' in it. OUT must be none of
+    them (review of bdf27bd: OUT == a placed logo, with --replace, overwrote the logo). A layer
+    called prev.png is not one (verifier of the first fix: it refused a valid --replace)."""
+    found = []
+
+    def walk(v, key):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, k)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, key)
+        elif isinstance(v, str) and 0 < len(v) < 4096 and "\n" not in v and (key in PATH_PARAMS or "/" in v):
+            try:
+                p = Path(v).expanduser().resolve()
+                if p.is_file():
+                    found.append(p)
+            except (OSError, RuntimeError, ValueError):
+                pass
+    for s in steps:
+        walk(s["params"], None)
+    return found
+
+
+def redacted(steps: list[dict]) -> bool:
+    return any(s.get("_word") == "redact" for s in steps)
+
+
+def forget_original(pcraft: Path) -> str | None:
+    """A redacted .pcraft must keep no copy of the original: drop the document's EXIF and XMP (a
+    camera's EXIF holds a thumbnail of the whole photo; verifier of the first fix found the face in
+    it) and its PSD resources (a PSD's thumbnail is one), with the blobs nothing else uses. The
+    flat formats PhotoCraft writes drop them already. Returns a note, or None if there was none."""
+    try:
+        with zipfile.ZipFile(pcraft) as z:
+            entries = [(i, z.read(i.filename)) for i in z.infolist()]
+    except (OSError, zipfile.BadZipFile):
+        fail(f"{pcraft} was saved but can't be read back to drop its metadata: delete it, then save "
+             "as .png or .jpg instead (redact must keep no copy of what it hides)")
+    data = dict((i.filename, b) for i, b in entries)
+    man = json.loads(data["manifest.json"])
+    meta = man.get("document", {}).get("metadata") or {}
+    if not (meta.get("exif") or meta.get("xmp") or meta.get("psd_resources")):
+        return None
+    meta.update(exif=None, xmp=None, psd_resources=[])
+    text = json.dumps(man, separators=(",", ":"))
+    tmp = pcraft.with_name(f".{pcraft.name}.part")
+    with zipfile.ZipFile(tmp, "w") as z:
+        for info, blob in entries:
+            name = info.filename
+            if name.startswith("blobs/") and name[6:].split(".")[0] not in text:
+                continue  # only the metadata used it
+            z.writestr(info, text.encode() if name == "manifest.json" else blob)
+    os.replace(tmp, pcraft)
+    return "dropped the picture's metadata (EXIF, XMP): a camera's thumbnail in it shows what redact hides"
+
+
 OUT_SUFFIXES = (".pcraft", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".psd", ".gif", ".bmp")
 
 
 def cmd_run(src: str, dst: str, steps_path: str) -> None:
     src_p = resolve(src, Path.cwd(), "IN")
-    dst_p = out_path(dst, [src_p], OUT_SUFFIXES)  # never IN; an existing OUT only with --replace
+    dst_p = Path(dst).expanduser().resolve()
+    if not dst_p.exists():  # ending, folder, sandbox: before the steps
+        out_path(dst, [src_p], OUT_SUFFIXES)
     size = picture_size(src_p) or fail(f"PhotoCraft can't open {src_p}")
-    steps = load_steps(steps_path, "saved", size, headless_measure(src_p))
+    steps = load_steps(read_steps(steps_path), "saved", size, headless_measure(src_p))
+    # never IN nor a picture the steps read (named first: --replace can't help), then an existing OUT
+    guard_outputs([dst_p], [src_p, *step_inputs(steps)])
+    out_path(dst, [src_p], OUT_SUFFIXES)
     args = ["run", str(src_p)]
     ran = [s for s in steps if not s["id"].startswith(("ui.", "app."))]
     for s in ran:
@@ -755,6 +944,8 @@ def cmd_run(src: str, dst: str, steps_path: str) -> None:
         sys.exit(1)
     if not dst_p.exists():
         fail(f"PhotoCraft reported success but {dst_p} was not written")
+    if dst_p.suffix.lower() == ".pcraft" and redacted(steps) and (note := forget_original(dst_p)):
+        print("ok  " + note)
     print(f"saved {dst_p}")
 
 
@@ -772,8 +963,10 @@ def cmd_batch(args: list[str]) -> None:
         fail("batch takes STEPS OUTDIR FILE... (one or more pictures)")
     if f".{ext}" not in OUT_SUFFIXES:
         fail(f"--as must be one of {' '.join(s[1:] for s in OUT_SUFFIXES)}")
-    steps, outdir, files = args[0], Path(args[1]).expanduser().resolve(), args[2:]
-    load_steps(steps, "run")  # every problem once, before any picture
+    outdir, files = Path(args[1]).expanduser().resolve(), args[2:]
+    # read once: '-' (stdin) can't be read again by each picture's run, so each gets the text on its stdin
+    text = read_steps(args[0])
+    load_steps(text, "run")  # every problem once, before any picture
     outdir.mkdir(parents=True, exist_ok=True)
     done = failed = 0
     for f in files:
@@ -782,8 +975,8 @@ def cmd_batch(args: list[str]) -> None:
         if dst.exists():
             print(f"skipped {src.name}: {dst} exists (the user's files are never overwritten)")
             continue
-        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "run", str(src), str(dst), steps],
-                              capture_output=True, text=True)
+        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "run", str(src), str(dst), "-"],
+                              input=text, capture_output=True, text=True)
         if proc.returncode == 0:
             done += 1
             print(f"ok  {src.name} -> {dst}")
@@ -814,9 +1007,40 @@ def cmd_export(src: str, dst: str) -> None:
 # and wants an `auth` frame first, so requests after it carry no token.
 
 def cmd_start(port: int) -> None:
+    running = CTL.port()
+    if not (running and CTL.port_open(running)):  # a new app has read and redacted nothing yet
+        inputs_file().unlink(missing_ok=True)
+        redacted_file().unlink(missing_ok=True)
     CTL.start(APP, lambda port: ["--control", str(port), "--automation-read-root", str(HOME),
                                  "--automation-read-root", "/tmp", "--automation-write-root", str(HOME)],
               None, port, token_arg=lambda path: ["--control-token-file", path])
+
+
+def inputs_file() -> Path:
+    return CTL.dir / "inputs.json"
+
+
+def redacted_file() -> Path:
+    """There while the open app has run a redact: save then drops the picture's metadata."""
+    return CTL.dir / "redacted"
+
+
+def remember_inputs(paths) -> None:
+    """The files the open app has read (open FILE, a do step's place), so save never writes over one."""
+    known = [str(p) for p in live_inputs()]
+    known += [str(p) for p in paths if str(p) not in known]
+    try:
+        CTL.dir.mkdir(parents=True, exist_ok=True)
+        inputs_file().write_text(json.dumps(known))
+    except OSError:
+        pass
+
+
+def live_inputs() -> list[Path]:
+    try:
+        return [Path(p) for p in json.loads(inputs_file().read_text())]
+    except (OSError, ValueError, TypeError):
+        return []
 
 
 class Live:
@@ -865,7 +1089,11 @@ def cmd_do(args: list[str]) -> None:
             return None
         live.step("edit.undo", {})
         return bounds_at_100((r or {}).get("bounds"), 500)
-    steps = load_steps(" ".join(args), "run", size, measure)
+    steps = load_steps(read_steps(" ".join(args)), "run", size, measure)
+    remember_inputs(step_inputs(steps))
+    if redacted(steps):
+        CTL.dir.mkdir(parents=True, exist_ok=True)
+        redacted_file().touch()
     for i, s in enumerate(steps, 1):
         if not show(s["id"], lambda: live.step(s["id"], s["params"])):
             print(f"FAILED at {s['_where']} ({i} of {len(steps)}); steps before it stay applied "
@@ -875,6 +1103,7 @@ def cmd_do(args: list[str]) -> None:
 
 def cmd_open(path: str) -> None:
     p = resolve(path, Path.cwd(), "FILE")
+    remember_inputs([p])  # before the app has it: save must never write over it
     if not show("open", lambda: Live().call("app.open", {"path": str(p)})):
         sys.exit(1)
 
@@ -900,15 +1129,27 @@ def write_via_home(out: str, method: str, params: dict, label: str) -> None:
         fail(f"{dest} is a folder: give a file name")
     if not dest.parent.is_dir():
         fail(f"no such folder: {dest.parent}")
-    refuse_existing(dest)
+    guard_outputs([dest], live_inputs())  # before asking the app anything
+    live = Live()
+    inputs = live_inputs()
+    try:  # the picture the app has open, even one opened in its window
+        doc = live.step("document.inspect", {}) or {}
+        if isinstance(doc, dict) and isinstance(doc.get("path"), str) and doc["path"]:
+            inputs.append(Path(doc["path"]))
+    except Failed:
+        pass
+    guard_outputs([dest], inputs)  # never a file the app read; an existing one only with --replace
     inside = HOME in dest.parents
     stage = CTL.dir if HOME in CTL.dir.parents else HOME / ".cache" / "photocraft-lite"  # the app writes only here
     target = dest if inside else stage / "out" / dest.name
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not show(label, lambda: Live().call(method, {**params, "path": str(target)})):
+    if not show(label, lambda: live.call(method, {**params, "path": str(target)})):
         sys.exit(1)
     if not inside:
         shutil.move(str(target), str(dest))
+    if method == "app.save" and dest.suffix.lower() == ".pcraft" and redacted_file().exists() \
+            and (note := forget_original(dest)):
+        print("ok  " + note)
     print(f"saved {dest}")
 
 
@@ -926,6 +1167,8 @@ def cmd_quit() -> None:
     except (SystemExit, Failed):
         pass
     CTL.forget()
+    inputs_file().unlink(missing_ok=True)
+    redacted_file().unlink(missing_ok=True)
     print("PhotoCraft closed")
 
 

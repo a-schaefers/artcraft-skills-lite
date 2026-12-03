@@ -56,12 +56,13 @@ fit 1080x1080                    fill the size, crop the rest (mode=contain: pad
 look warm                        warm cool bw noir sepia vintage fade vivid teal-orange (strength=0.5)
 caption "SUMMER SALE"            sized to fit; where=top|middle|bottom
 place ~/logo.png where=bottomRight width=160 opacity=0.8
-vignette                         redact X Y W H (pixelate; style=blur)
+vignette                         redact X Y W H (pixelate; style=blur; merges the layers)
 enhance                          border size=20 color=#ffffff   (flattens: last)
 ```
 
 The last value on a line may have spaces (`mode=Soft Light`); quote others. Lists are JSON: `points=[[316,200]]`. OUT's extension decides
-how it is saved: `.pcraft` keeps the layers, `.png`/`.jpg` is flat. There is no export step.
+how it is saved: `.pcraft` keeps the layers, `.png`/`.jpg` is flat. There is no export step:
+a step that writes its own file (`file.saveACopy`, `layer.exportAs`...) is refused.
 
 ## How to do a job
 

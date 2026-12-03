@@ -34,7 +34,9 @@ Whole picture without cropping, on a coloured background (a story, 9:16):
 fit 1080x1920 mode=contain color=#101820
 ```
 
-Hide a face, a plate or a name (find the area with `probe`, or ask the user):
+Hide a face, a plate or a name (find the area with `probe`, or ask the user). `redact` merges
+the layers first, so nothing under it keeps the original, and a `.pcraft` drops the photo's
+EXIF/XMP (a camera's thumbnail of the whole photo is in it):
 ```
 redact X Y W H
 redact X2 Y2 W2 H2 style=blur
