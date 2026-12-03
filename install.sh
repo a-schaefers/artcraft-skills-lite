@@ -15,7 +15,12 @@ remote_url="https://getartcraft.com/artcraft-oci.flatpakrepo"
 # skill  Flatpak app id  tool script
 all_skills="photocraft-lite:ai.storyteller.photocraft:pc.py
 filmcraft-lite:ai.storyteller.filmcraft:fc.py
-lightcraft-lite:ai.storyteller.lightcraft:lc.py"
+lightcraft-lite:ai.storyteller.lightcraft:lc.py
+effectcraft-lite:ai.storyteller.effectcraft:ec.py
+anicraft-lite:ai.storyteller.anicraft:ac.py
+soundcraft-lite:ai.storyteller.soundcraft:sc.py
+texturecraft-lite:ai.storyteller.texturecraft:tc.py
+materialcraft-lite:ai.storyteller.materialcraft:mc.py"
 
 claude=false; opencode=false; skip_app=false; force=false; wanted=()
 for arg in "$@"; do

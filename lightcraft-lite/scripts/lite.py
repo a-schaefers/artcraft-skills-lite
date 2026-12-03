@@ -217,7 +217,7 @@ def report(chk: Problems, then: str = "saved") -> None:
 # ---------- plan lines ----------
 
 KV = re.compile(r'\s([A-Za-z_][\w.-]*)=("(?:[^"\\]|\\.)*"|\S+)\s*$')
-LOOSE = re.compile(r'\s([A-Za-z_][\w.-]*)=(\S.*)$')  # text=AMMO 42: a value with spaces and no quotes
+LOOSE = re.compile(r'^(.*)\s([A-Za-z_][\w.-]*)=(\S.*)$')  # the LAST key= takes the rest: text=AMMO 42
 
 
 def value(v: str):
@@ -239,8 +239,10 @@ def settings(s: str) -> tuple[dict, str]:
     while True:
         if m := KV.search(s):
             opts.setdefault(m.group(1), value(m.group(2)))
-        elif m := LOOSE.search(s):  # the rest of the line after key= is its value (quotes optional)
-            opts.setdefault(m.group(1), unquote(m.group(2)))
+        elif m := LOOSE.match(s):  # the rest of the line after the last key= is its value (quotes optional)
+            opts.setdefault(m.group(2), unquote(m.group(3)))
+            s = m.group(1)
+            continue
         else:
             return opts, s
         s = s[:m.start()]

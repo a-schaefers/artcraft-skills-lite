@@ -1,10 +1,31 @@
 # artcraft-skills-lite
 
 Agent skills for ArtCraft's creative apps, written for **small local models** first.
-Linux and Flatpak only. The skills so far:
+Linux and Flatpak only. The aim: a local model that can do anything these apps can, at an
+expert's level, before anyone reaches for a hosted image or video generator.
 
-- **photocraft-lite**: PhotoCraft, the image editor.
-- **filmcraft-lite**: FilmCraft, the video editor.
+## Which apps have a skill
+
+The suite covers the apps for making things to look at and listen to: films, music, ads,
+memes, photos and 2D/3D games. Office, CAD and print apps are skipped for now.
+
+| App | Like | Skill | For |
+|---|---|---|---|
+| PhotoCraft | Photoshop | **photocraft-lite** | edit pictures: cut-outs, layers, text, memes, retouching |
+| FilmCraft | Premiere Pro | **filmcraft-lite** | edit video: cuts, effects, titles, subtitles, narration, music |
+| LightCraft | Lightroom | **lightcraft-lite** | develop photos: looks, light and colour, crops for social, batches |
+| EffectCraft | After Effects | **effectcraft-lite** | motion graphics: animated titles, lower thirds, logo reveals, ad bumpers |
+| AniCraft | Adobe Animate | **anicraft-lite** | 2D animation: tweens, stickers, game sprites and sprite sheets |
+| SoundCraft | Audition / Logic Pro | **soundcraft-lite** | audio and music: podcasts, beats and melodies, game sounds, loudness |
+| TextureCraft | Substance 3D Painter | **texturecraft-lite** | texture 3D models for game engines: smart materials, wear, decals |
+| MaterialCraft | Substance 3D Designer | **materialcraft-lite** | tileable PBR materials for games: bricks, tiles, wood, stone... |
+| VectorCraft | Illustrator | none yet | vector graphics |
+| DesignCraft | InDesign | none yet | page layout, flyers |
+| PdfCraft | Acrobat Pro | none yet | PDFs |
+| FigCraft | Figma | none yet | UI design |
+| WordCraft, DeckCraft, GridCraft | Word, PowerPoint, Excel | none yet | office documents |
+| CADCraft | AutoCAD | none yet | technical drawing |
+| Craft Anything | | none yet | rebuilding how software works |
 
 ## Built on midasmatterhorn/artcraft-skills
 
@@ -21,9 +42,15 @@ This repo is a different cut of the same ground, for a different reader. That de
 each upstream skill 45–60 KB, and a small local model spends much of its context reading it
 before any work starts, then has to speak the control protocol by hand. So here:
 
-- **One tool per app, short commands.** `photocraft-lite` and `filmcraft-lite` wrap the
-  Flatpaks: plain output, exit 0 or 1, every failure says what to do next. No sockets,
-  tokens or JSON-RPC for the model.
+- **One tool per app, short commands.** Each `<app>-lite` command wraps its Flatpak:
+  plain output, exit 0 or 1, every failure says what to do next. No sockets, tokens or
+  JSON-RPC for the model.
+- **Plans, not programs.** For every app but PhotoCraft the model writes a few plain lines
+  (`look moody`, `crop 4x5`; `text SALE at=0 animate=typewriter`; `notes lead C4 E4 G4`;
+  `material bricks rows=8`) and the tool checks **every** line against the app's own
+  command, effect, preset and parameter lists before anything runs, reporting all the
+  mistakes at once with "did you mean" and the word's usage. Raw app commands stay
+  available as `step ID key=value` lines, checked the same way.
 - **Headless first.** `photocraft-lite run IN OUT STEPS` opens a picture, runs a list of
   commands and saves a new file, without a window. `filmcraft-lite make PLAN OUT` builds a
   video from a short plan, one line per clip, music or text, and exports it, so the
@@ -36,7 +63,9 @@ before any work starts, then has to speak the control protocol by hand. So here:
   text-only model can see enough to verify its own work.
 - **Tested recipes, not a manual.** `references/recipes.md` has step lists that ran;
   `references/gotchas.md` has the app's traps, each one met in testing.
-- **Small.** Each SKILL.md is 4–6 KB; the references are read on demand.
+- **Small.** Each SKILL.md is 3–6 KB; the references are read on demand.
+- **Trialled.** Each skill was tried by a separate, smaller model reading only its
+  SKILL.md, and the gaps it hit were fixed.
 
 ## Install
 
@@ -48,7 +77,7 @@ before any work starts, then has to speak the control protocol by hand. So here:
 ```
 
 It adds ArtCraft's signed Flatpak remote (`artcraft-oci`) for your user if missing, installs
-each app (`ai.storyteller.photocraft`, `ai.storyteller.filmcraft`), links
+each app (`ai.storyteller.<app>`), links
 `~/.local/bin/<skill>` to this clone, links each skill into `~/.claude/skills/` and copies it
 into `~/.config/opencode/skills/`. After a `git pull`, run it again to refresh the OpenCode
 copies. Updates to the apps: `flatpak update`.
@@ -97,6 +126,18 @@ line, effect name and effect setting before it runs anything, listing all the pr
 once (with "did you mean"). `filmcraft-lite/references/plan.md` describes every word, and
 `recipes.md` has a tested plan for each common job.
 
+The other tools work the same way (`<skill> help` lists the commands):
+
+```sh
+lightcraft-lite edit ~/Pictures/cat.jpg ~/Pictures/cat-post.jpg "look moody
+size 1080x1350"
+effectcraft-lite make "template lower-third name=Ann Example title=Chief Baker" lt.mp4
+anicraft-lite make plan.txt coin.png            # a sprite sheet + coin.json frame map
+soundcraft-lite make plan.txt intro.wav         # then: soundcraft-lite levels intro.wav
+texturecraft-lite make plan.txt ~/game/textures # textures for the plan's engine
+materialcraft-lite make "material bricks rows=8" ~/game/bricks
+```
+
 ## Layout
 
 ```
@@ -104,8 +145,12 @@ install.sh                       installer
 <skill>/SKILL.md                 what the model reads first
 <skill>/references/              recipes.md, gotchas.md (read on demand); filmcraft-lite
                                  also plan.md (every plan word) and live.md (the open app)
-<skill>/scripts/                 the tool: pc.py, fc.py (Python 3.11+, standard library only)
-tests/test_pc.py, test_fc.py     tests against the real Flatpaks
+<skill>/scripts/                 the tool (pc.py, fc.py, lc.py, ec.py, ac.py, sc.py, tc.py, mc.py;
+                                 Python 3.11+, standard library only) and lite.py
+shared/lite.py                   the core the newer tools share (plan lines, collected problems,
+                                 did-you-mean, MCP/control channels, PNG/WAV checks); copied
+                                 into each skill by shared/sync.py
+tests/test_<x>.py                tests against the real Flatpaks; test_shared.py checks the copies
 tests/fixtures/                  original test media: figure.png (a drawing), colors.mp4
                                  (one colour per second, a tone), tone.mp3, demo-steps.json
 ```
@@ -113,12 +158,15 @@ tests/fixtures/                  original test media: figure.png (a drawing), co
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tests                       # headless, about 20 seconds
-PC_LIVE=1 FC_LIVE=1 python3 -m unittest discover -s tests   # also the live apps (opens windows)
+python3 -m unittest discover -s tests          # headless, a few minutes for all apps
+FC_LIVE=1 python3 -m unittest tests.test_fc    # also one app's live test (opens a window);
+                                               # PC_ LC_ EC_ AC_ SC_ TC_ MC_LIVE likewise
 ```
 
-Each app's tests skip when its Flatpak isn't installed. Tested with PhotoCraft 0.23.1 and
-FilmCraft 0.21.0.
+Each app's tests skip when its Flatpak isn't installed; live tests run their own copy of
+the app on their own port, never the one you have open. Tested with PhotoCraft 0.23.1,
+FilmCraft 0.21.0, LightCraft 0.22.0, EffectCraft 0.26.0, AniCraft 0.3.0, SoundCraft 0.21.0,
+TextureCraft 0.6.1 and MaterialCraft 0.4.1.
 
 ## When an app updates
 
@@ -131,6 +179,5 @@ Keep SKILL.md short: new detail goes in the references.
 - [midasmatterhorn/artcraft-skills](https://github.com/midasmatterhorn/artcraft-skills)
   (MIT): the thorough, evidence-backed skills for all 19 ArtCraft apps that this one
   stands on.
-- [ArtCraft](https://getartcraft.com), [storytold/photocraft](https://github.com/storytold/photocraft)
-  and [storytold/filmcraft](https://github.com/storytold/filmcraft): the apps, and the
-  signed Flatpak remote `install.sh` uses.
+- [ArtCraft](https://getartcraft.com) and the [storytold](https://github.com/storytold) apps:
+  the apps, and the signed Flatpak remote `install.sh` uses.

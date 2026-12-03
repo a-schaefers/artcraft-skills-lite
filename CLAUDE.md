@@ -4,10 +4,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Agent skills for ArtCraft's apps, written for **small local models**: short SKILL.md, one
-wrapper tool per app with plain output, tested recipes. Linux + Flatpak only. Skills:
-`photocraft-lite` (PhotoCraft, Flatpak `ai.storyteller.photocraft`, tested with 0.23.1) and
-`filmcraft-lite` (FilmCraft, `ai.storyteller.filmcraft`, tested with 0.21.0). Each is a
+Agent skills for ArtCraft's apps, written for **small local models** (the user's Qwen 27B):
+short SKILL.md, one wrapper tool per app with plain output, tested recipes. Linux + Flatpak
+only. The goal is expert-level use of everything the creative apps can do. Skills (tool,
+tested version): `photocraft-lite` (pc.py, 0.23.1), `filmcraft-lite` (fc.py, 0.21.0),
+`lightcraft-lite` (lc.py, 0.22.0), `effectcraft-lite` (ec.py, 0.26.0), `anicraft-lite`
+(ac.py, 0.3.0), `soundcraft-lite` (sc.py, 0.21.0), `texturecraft-lite` (tc.py, 0.6.1),
+`materialcraft-lite` (mc.py, 0.4.1); each app is Flatpak `ai.storyteller.<app>`. Scope:
+apps for films, music, ads, memes, photos and 2D/3D games; office, CAD, PDF, vector and
+layout apps are skipped for now (the README table lists which apps have skills). Each is a
 slimmed-down cut of the upstream midasmatterhorn/artcraft-skills (MIT, a sibling checkout
 at `../artcraft-skills` is the reference for app internals); credit it in the README when
 borrowing from it.
@@ -19,11 +24,40 @@ installed by `install.sh` (add new skills to its `all_skills` list).
 There is no build or lint step. The tools are Python 3.11+, **standard library only**
 (no Pillow; `fc.py` decodes PNG frames itself), so keep it that way.
 
+## Making a new `*-lite` skill (the pattern)
+
+1. **Research the app headless first** (`<app>-cli --help`, `commands --json`, run real
+   jobs in /tmp, note every trap with its exact error). `../artcraft-skills/<app>/` has the
+   internals. Find: the one-process form that chains a whole job (`run --script -`,
+   `batch {open,steps,save}`, MCP stdio...), how commands list their params, whether names
+   can stand in for returned ids, the live control port/token, and how to verify output.
+2. **The tool** `scripts/<x>.py` imports `shared/lite.py` (copied next to it by
+   `python3 shared/sync.py`; `tests/test_shared.py` fails on a stale copy). Shape: plan
+   lines → `compile`/`prepare` collecting **every** problem in `Problems` (did-you-mean,
+   the word's one-line `USAGE`, ranges and names from the app's own lists, `step ID
+   key=value` checked by `check_steps`/`prose_params`, export/save steps refused) →
+   `report()` → one app process → output by OUT's ending → `saved OUT (facts)`. A runtime
+   failure names the plan line (`FAILED at line N`).
+3. **Commands every tool has**: `make`/`edit`, `check`, lookups of the names a plan can
+   use, `commands [WORD]`, `params ID`, a no-vision check (`look`: lite.describe 3x3
+   colours; `levels` for sound), a `sheet`/`frame` for models that see, and live
+   `start/show/do/save/quit` with `<APP>_LITE_STATE` and its own port (never the app's
+   default, never `--die-with-parent` on the app, quit by PID, token only via env).
+4. **SKILL.md** in the shared shape (frontmatter that triggers on the jobs, Rules, The
+   tool, The plan, A job start to finish ending with an output-exists check, The open
+   app); references `plan.md`, `recipes.md` (only what ran), `gotchas.md` (only traps met).
+5. **Tests** `tests/test_<x>.py`: headless against the real Flatpak, skip if missing,
+   `<X>_LIVE=1` gates the live test; assert on pixels/levels, not just exit codes.
+6. **Trial** with a Sonnet subagent that reads only SKILL.md and does 4–5 realistic jobs
+   plus deliberate mistakes (never the Workbench plugin); fix what it hits.
+7. Add it to `install.sh`'s `all_skills`, the README table and this file.
+
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tests                       # headless, ~20 s
-PC_LIVE=1 FC_LIVE=1 python3 -m unittest discover -s tests   # also the live apps (opens windows)
+python3 -m unittest discover -s tests                       # headless, every app (minutes)
+PC_LIVE=1 FC_LIVE=1 python3 -m unittest discover -s tests   # also live apps (opens windows);
+                                                            # LC_ EC_ AC_ SC_ TC_ MC_LIVE too
 python3 -m unittest tests.test_fc.Headless.test_a_cut_keeps_only_the_part_asked_for  # one test
 ```
 

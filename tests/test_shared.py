@@ -23,6 +23,9 @@ class Shared(unittest.TestCase):
         self.assertEqual(opts, {"from": "1:05", "to": 20, "title": "a b"})
         opts, rest = lite.settings(" decal text=AMMO 42 at=right fade-in=2")
         self.assertEqual((rest.strip(), opts), ("decal", {"text": "AMMO 42", "at": "right", "fade-in": 2}))
+        opts, rest = lite.settings(" template lower-third name=Ann Example title=Chief Baker bar_color=#ff8800")
+        self.assertEqual((rest.strip(), opts), ("template lower-third",
+                         {"name": "Ann Example", "title": "Chief Baker", "bar_color": "#ff8800"}))
 
     def test_prose_signatures_give_parameter_names(self):
         self.assertEqual(lite.prose_params("{control?: id, value?: number, values?: {id: n}, ids?: [photo]} — x"),
