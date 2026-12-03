@@ -1,0 +1,49 @@
+# vectorcraft-lite gotchas (met in testing, VectorCraft 0.25.1)
+
+1. **New shapes take the last paint used.** VectorCraft's default is a white fill and a 1 pt
+   black stroke, and every paint command also changes that default, so the next shape copied
+   the previous one's look. The tool paints every shape itself: black fill, no stroke, unless
+   the line says otherwise (`fill=none` for an outline only).
+2. **Text boxes are line boxes, not letters.** `text.create` reports a box from the font's
+   ascent to descent, so text centred by it sat too high. The tool measures an outlined copy,
+   so `at=X,Y` is the middle of the letters and `width=` is the letters' own width.
+3. **Some colour names work, most don't**: `red` is taken, `teal` fails with
+   `bad color "teal"`. The tool turns 20 common names and `#abc` into `#rrggbb` first.
+4. **A missing font is drawn in Source Sans 3 with only a warning** (`fonts that aren't
+   available are drawn in the fallback font, Source Sans 3: Comic Sans`). The tool checks
+   `font=` and `style=` against `fonts` before drawing.
+5. **`recolor.apply` needs a selection** (`select artwork to recolour, or give a colour
+   group`); the tool selects the named objects (or everything) first.
+6. **`type.createOutlines` takes no ids** (`unknown parameter ids; the command takes no
+   parameters`): it outlines the selection. The tool selects each text first.
+7. **Subtract (Minus Front) cuts with whatever is in front**, by stacking order, not by the
+   order you name them. The tool brings the cutting shapes to the front first.
+8. **Rotation directions differ**: `object.rotate` turns counter-clockwise, `shape.*`
+   rotation clockwise, gradient `angle` counter-clockwise (90 runs bottom to top). Plan
+   words are clockwise; a gradient runs top to bottom unless `angle=` (0 = left to right).
+9. **Text that doesn't fit an arc or box is cut off** (export note: `1 text object doesn't
+   fit its frame: the text past the end of the frame isn't drawn in the export`). The tool
+   warns at the line: make the text smaller or the radius/box bigger.
+10. **Nothing stops art running off the canvas**, and a 3x3 colour grid can't show a cut-off
+    edge. After drawing, the tool warns `NAME runs off the canvas at the right (box ...)`;
+    for text add `width=` to fit it.
+11. **`distribute` keeps the first and last in place**, so overlapping shapes got negative
+    gaps (they piled up). Spread them first, or give `gap=N`.
+12. **Exports replace existing files silently**, and several artboards come out as
+    `NAME-ARTBOARD.ext`. The tool exports into a scratch folder and refuses an existing OUT
+    (or any of its per-artboard files) unless `--replace`.
+13. **EPS has no transparency**: `transparency is flattened into opaque art and images (EPS
+    has none)`; shadows and opacity become flat pictures. Use PDF or SVG when they matter.
+14. **The control token must be 64 hex characters** (`vectorcraft: control token must
+    contain exactly 64 hexadecimal characters`), and every connection must send `auth` first
+    (`authentication required`). `start` makes one and passes it in the environment only.
+15. **Killing the wrong PID leaves the window open**: the flatpak launcher's PID was gone
+    while bwrap and the app ran on in its process group. `quit` kills the process group of
+    the app that `start` launched, nothing found by name.
+16. **Text on a path hides the path** (`on=`): the path becomes the baseline and loses its
+    paint. Draw a second copy if the curve should show.
+17. **Traces keep the picture's background**: a trace came out as a full grey rectangle behind
+    the art and covered the badge text round it. ImageTrace's `ignoreWhite`/`ignoreColor`
+    leave it out for the colour presets, but Flat Logo (`preset=logo`) traced it anyway. The
+    tool deletes the traced shapes in the corner colour that touch the edge (`background=keep`
+    keeps them), and `look` then reports the result as mostly transparent.

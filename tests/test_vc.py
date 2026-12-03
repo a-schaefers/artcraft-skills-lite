@@ -1,0 +1,231 @@
+"""Tests for vectorcraft-lite's vc.py, against the real VectorCraft Flatpak.
+
+    python3 -m unittest tests.test_vc                    headless tests (no window)
+    VC_LIVE=1 python3 -m unittest tests.test_vc          also the live-app test (opens a window)
+
+Skipped entirely when the Flatpak ai.storyteller.vectorcraft isn't installed.
+figure.png (copied into a temp folder for each test, never handed to the app itself) is the 400x300 drawing on grey #e0e0e0 (a green face in the middle, #50963c).
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+VC = ROOT / "vectorcraft-lite" / "scripts" / "vc.py"
+FIGURE = ROOT / "tests" / "fixtures" / "figure.png"
+sys.path.insert(0, str(ROOT / "shared"))
+import lite  # noqa: E402
+
+LOGO = """canvas 400x200
+circle 100,100 80 fill=#ff6600 name=ring
+circle 100,100 40 name=hole
+subtract ring hole
+text ACME size=60 font=Inter style=SemiBold color=#222222 at=290,100
+"""
+
+
+def have_app() -> bool:
+    return shutil.which("flatpak") is not None and subprocess.run(
+        ["flatpak", "info", "ai.storyteller.vectorcraft"], capture_output=True).returncode == 0
+
+
+def vc(*args, env=None) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(VC), *map(str, args)], capture_output=True, text=True,
+                          timeout=600, env={**os.environ, **(env or {})})
+
+
+def pixels(path: Path):
+    """(w, h, [(r, g, b, a)...]) of a PNG."""
+    data = path.read_bytes()
+    w, h, px = lite.decode_png(data)
+    alphas = lite.png_alphas(data) or [255] * len(px)
+    # decode_png composites over black; undo it for partly or fully opaque pixels
+    out = [tuple(min(255, c * 255 // a) if a else 0 for c in p) + (a,) for p, a in zip(px, alphas)]
+    return w, h, out
+
+
+def at(img, x, y):
+    w, _, px = img
+    return px[y * w + x]
+
+
+def near(c, hexcol, tol=40):
+    want = tuple(int(hexcol[i:i + 2], 16) for i in (1, 3, 5))
+    return all(abs(a - b) <= tol for a, b in zip(c[:3], want)) and c[3] > 200
+
+
+@unittest.skipUnless(have_app(), "VectorCraft Flatpak not installed")
+class Headless(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.fixture_bytes = FIGURE.read_bytes()
+
+    @classmethod
+    def tearDownClass(cls):
+        assert FIGURE.read_bytes() == cls.fixture_bytes, "tests/fixtures/figure.png was changed"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="vc-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.figure = self.tmp / "figure.png"  # fixtures are shared read-only inputs: the app gets a copy
+        shutil.copy(FIGURE, self.figure)
+
+    def test_help_lists_every_command(self):
+        out = vc().stdout
+        for cmd in ("make", "edit", "convert", "icons", "check", "look", "fonts", "effects", "traces", "commands",
+                    "params", "start", "show", "do", "save", "quit"):
+            self.assertIn(f"  {cmd}", out)
+
+    def test_a_logo_saves_svg_and_png_with_the_hole_cut(self):
+        svg, png = self.tmp / "logo.svg", self.tmp / "logo.png"
+        r = vc("make", LOGO, svg, png)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn(f"saved {svg} (400x200", r.stdout)
+        self.assertIn(f"saved {png} (400x200 px", r.stdout)
+        text = svg.read_text()
+        self.assertIn('id="ring"', text)
+        self.assertIn('fill="#ff6600"', text)
+        self.assertIn("font-family=\"Inter", text)
+        img = pixels(png)
+        self.assertTrue(near(at(img, 40, 100), "#ff6600"), at(img, 40, 100))  # the ring
+        self.assertEqual(at(img, 100, 100)[3], 0)                              # the hole is see-through
+        self.assertEqual(at(img, 5, 5)[3], 0)                                  # transparent canvas
+        dark = [x for x in range(200, 400) if any(at(img, x, y)[3] > 200 and sum(at(img, x, y)[:3]) < 200
+                                                  for y in range(60, 140))]
+        self.assertTrue(dark and abs((dark[0] + dark[-1]) / 2 - 290) < 6, dark[:1] + dark[-1:])  # centred on 290
+
+    def test_every_mistake_is_reported_before_drawing(self):
+        out = self.tmp / "x.svg"
+        r = vc("make", "canvas 512x512\ncircel 200\nrect 10,10 100 fill=#ff660\nstar 100 points=2\n"
+                       "text Hi font=Intr\nsubtract ring hole\neffect star1 shadw\n"
+                       "step shape.rectangle x=1 y=2 widht=3 height=4\nstep document.export path=/tmp/a.svg\n"
+                       "export logo.png\nalign star1 middel", out)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED: 13 problem(s)", r.stdout)
+        for text in ('did you mean "circle"', 'size must be two numbers like 120,80, not "100"',
+                     'fill must look like #ff6600', "points must be from 3 to 1000", 'did you mean "Inter"',
+                     'nothing is named "ring" above this line', 'did you mean "shadow"', 'did you mean "width"',
+                     'leave out "document.export"', '"export" is not a plan word', 'did you mean "middle"',
+                     "line 11:", "nothing was drawn"):
+            self.assertIn(text, r.stdout)
+        self.assertFalse(out.exists())
+
+    def test_an_existing_out_needs_replace_and_inputs_are_never_overwritten(self):
+        svg = self.tmp / "a.svg"
+        self.assertEqual(vc("make", "circle 100", svg).returncode, 0)
+        r = vc("make", "circle 50", svg)
+        self.assertIn("already exists: pick a new name (or add --replace", r.stdout)
+        self.assertEqual(vc("make", "circle 50", svg, "--replace").returncode, 0)
+        self.assertIn("never overwritten", vc("edit", svg, "circle 10", svg, "--replace").stdout)
+        self.assertIn("can't save .bmp", vc("make", "circle 10", self.tmp / "x.bmp").stdout)
+
+    def test_artboards_give_one_file_each_in_their_colours(self):
+        plan = ("canvas 64x64\nartboard red\ncircle 24 fill=#ff0000\nartboard green\nrect 48,48 fill=#00ff00\n"
+                "artboard blue\nstar 28 fill=#0000ff\n")
+        r = vc("make", plan, self.tmp / "set.png", self.tmp / "set.svg", self.tmp / "set.pdf")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        for name, col in (("red", "#ff0000"), ("green", "#00ff00"), ("blue", "#0000ff")):
+            img = pixels(self.tmp / f"set-{name}.png")
+            self.assertEqual(img[:2], (64, 64))
+            self.assertTrue(near(at(img, 32, 32), col, 10), (name, at(img, 32, 32)))
+            self.assertTrue((self.tmp / f"set-{name}.svg").exists())
+        self.assertIn("set.pdf (3 page(s)", r.stdout)
+
+    def test_sizes_2x_and_print_canvases(self):
+        r = vc("make", "canvas 100x50\nrect 100,50 fill=#1e88e5\noutput sizes=16,200", self.tmp / "i.png")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(pixels(self.tmp / "i-16.png")[:2], (16, 8))
+        self.assertEqual(pixels(self.tmp / "i-200.png")[:2], (200, 100))
+        r = vc("make", "canvas 100x50\nrect 100,50 fill=#1e88e5", self.tmp / "b@2x.png", self.tmp / "b.jpg")
+        self.assertIn("(200x100 px", r.stdout)
+        self.assertEqual((self.tmp / "b.jpg").read_bytes()[:2], b"\xff\xd8")
+        r = vc("make", "canvas a5\nrect 0,0 148,20 fill=#000000", self.tmp / "a5.png", self.tmp / "a5.pdf")
+        self.assertIn("(1748x2480 px", r.stdout)  # 148x210 mm at 300 ppi
+        self.assertEqual((self.tmp / "a5.pdf").read_bytes()[:4], b"%PDF")
+
+    def test_edit_recolors_and_convert_and_icons(self):
+        svg = self.tmp / "logo.svg"
+        self.assertEqual(vc("make", LOGO, svg).returncode, 0)
+        teal = self.tmp / "teal.png"
+        r = vc("edit", svg, "recolor #ff6600 #00897b\nstyle ring stroke=#000000 weight=4", teal)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(near(at(pixels(teal), 40, 100), "#00897b"), at(pixels(teal), 40, 100))
+        r = vc("convert", svg, self.tmp / "logo.eps", self.tmp / "logo.pdf", self.tmp / "big.png", "--size", "800")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn((self.tmp / "logo.eps").read_bytes()[:4], (b"%!PS", b"\xc5\xd0\xd3\xc6"))  # DOS EPS header
+        self.assertEqual(pixels(self.tmp / "big.png")[:2], (800, 400))
+        r = vc("icons", svg, self.tmp / "icons", "16,48")
+        self.assertIn("not square", r.stdout)
+        self.assertEqual(pixels(self.tmp / "icons" / "logo-48.png")[:2], (48, 48))
+
+    def test_trace_turns_a_picture_into_shapes(self):
+        out = self.tmp / "t.svg"
+        r = vc("make", f"canvas 400x300\ntrace {self.figure} preset=logo name=fig\nrecolor fig #50963c #8e24aa", out)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("traced figure.png:", r.stdout)
+        png = self.tmp / "t.png"
+        self.assertEqual(vc("make", f"canvas 400x300\ntrace {self.figure} preset=logo", png).returncode, 0)
+        self.assertEqual(at(pixels(png), 5, 150)[3], 0)       # the grey background was left out
+        self.assertTrue(near(at(pixels(png), 210, 200), "#50963c"), at(pixels(png), 210, 200))  # the face stays
+        text = out.read_text()
+        self.assertGreater(text.count("<path"), 5)
+        self.assertIn("#8e24aa", text)
+        look = vc("look", out).stdout
+        self.assertIn("t.svg: 400x300 pixels", look)
+        self.assertIn("#8e24aa", look)
+
+    def test_text_fits_a_width_and_runs_off_warn(self):
+        png = self.tmp / "w.png"
+        r = vc("make", "canvas 400x100\ntext WIDE size=20 width=300 color=#000000\n"
+                       "text A VERY LONG LINE THAT CANNOT FIT size=40 at=200,90", png)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("text2 runs off the canvas at the left and right", r.stdout)
+        img = pixels(png)
+        dark = [x for x in range(400) if any(at(img, x, y)[3] > 128 for y in range(0, 75))]
+        self.assertTrue(296 <= dark[-1] - dark[0] <= 302, dark[-1] - dark[0])
+
+    def test_sticker_puts_a_white_border_round_the_art(self):
+        png = self.tmp / "s.png"
+        r = vc("make", "canvas 200x200\ncircle 60 fill=#e53935 name=dot\nsticker dot border=12", png)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        img = pixels(png)
+        self.assertTrue(near(at(img, 100, 100), "#e53935"))
+        self.assertTrue(near(at(img, 100, 34), "#ffffff", 10), at(img, 100, 34))  # inside the 12 px border
+        self.assertEqual(at(img, 100, 10)[3], 0)
+
+    def test_lookups(self):
+        self.assertIn("Inter: Regular", vc("fonts", "Inter").stdout)
+        self.assertIn("stylize.dropShadow", vc("effects", "shadow").stdout)
+        self.assertIn("Flat Logo   (or: logo)", vc("traces").stdout)
+        self.assertIn("radius1", vc("params", "shape.star").stdout)
+        self.assertIn("shape.polygon", vc("commands", "shape").stdout)
+        self.assertIn("figure.png (400x300 PNG): brightness", vc("look", self.figure).stdout)
+
+
+@unittest.skipUnless(have_app() and os.environ.get("VC_LIVE"), "set VC_LIVE=1 to open VectorCraft")
+class Live(unittest.TestCase):
+    def test_start_show_do_save_quit(self):
+        tmp = Path(tempfile.mkdtemp(prefix="vc-live-"))
+        env = {"VECTORCRAFT_LITE_STATE": str(tmp / "state")}  # never the user's own app
+        try:
+            r = vc("start", "--port", "7963", env=env)
+            self.assertIn("remote control on port 7963", r.stdout)
+            r = vc("show", "canvas 200x200\ncircle 80 fill=#ff6600 name=dot", env=env)
+            self.assertIn("names: dot", r.stdout)
+            r = vc("show", "move dot by=10,0", env=env)  # names carry over
+            self.assertIn("ok: 1 line(s)", r.stdout)
+            self.assertIn('"id"', vc("do", "shape.star", "cx=50", "cy=50", "radius1=20", "radius2=8", env=env).stdout)
+            r = vc("save", tmp / "live.png", env=env)
+            self.assertIn("(200x200 px", r.stdout)
+            self.assertTrue(near(at(pixels(tmp / "live.png"), 110, 100), "#ff6600"))
+        finally:
+            vc("quit", env=env)
+            shutil.rmtree(tmp, True)
+
+
+if __name__ == "__main__":
+    unittest.main()
