@@ -27,12 +27,12 @@ import subprocess
 import sys
 import wave
 import zlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (REPLACE, App, Failed, Mcp, Problems, decode_png, did_you_mean, fail, parse_step,  # noqa: E402
-                  plan_lines, read_plan_text, report, resolve, settings)
+from lite import (REPLACE, App, Failed, Mcp, Problems, decode_png, did_you_mean, fail, guard_outputs,  # noqa: E402
+                  parse_step, plan_lines, read_plan_text, report, resolve, settings)
 
 APP = App("ai.storyteller.craft-anything", "craft-anything-cli")
 STATE = Path(os.environ.get("CRAFT_ANYTHING_LITE_STATE") or Path.home() / ".cache" / "craft-anything-lite")
@@ -526,6 +526,9 @@ def compile_plan(text: str, base: Path, out_kind: str, chk: Problems) -> Plan:
                                    f"not {json.dumps(opts[k])}")
             elif k in opts and typ is str:
                 opts[k] = str(opts[k])
+        if "into" in opts and not inside_out(opts["into"]):
+            chk.add(where, f'into= is a folder name inside OUT (e.g. into=textures), not "{opts["into"]}": '
+                           "the files go in OUT")
         item = {"_where": where, "word": word, "opts": opts, "arg": arg, "files": []}
         if word == "finding":
             if opts.get("confidence", "inferred") not in ("observed", "derived", "inferred"):
@@ -587,6 +590,12 @@ def compile_plan(text: str, base: Path, out_kind: str, chk: Problems) -> Plan:
         chk.add("OUT", "a folder OUT is for extracted files, and no line extracts anything: end OUT with .md "
                        "for a report, or add an extract line")
     return plan
+
+
+def inside_out(v) -> bool:
+    """A name for a file or folder inside OUT (textures, zip/textures), never a path that leaves it."""
+    return isinstance(v, str) and bool(v.strip()) and not v.startswith(("/", "~")) \
+        and ".." not in PurePosixPath(v).parts
 
 
 def suggest(word: str, choices) -> str:
@@ -671,7 +680,7 @@ def check_step(s: dict, tools: dict, clean: set, base: Path, out_kind: str, chk:
             chk.add(where, f'{name} has no parameter "{k}"{did_you_mean(k, props)} {usage}')
             continue
         if k in OUTPUT_KEYS:
-            if not isinstance(v, str) or v.startswith(("/", "~")) or ".." in v:
+            if not inside_out(v):
                 chk.add(where, f"{k}= is a name inside OUT (e.g. {k}=textures), not a path: the files go in OUT")
             continue
         if k in PATH_KEYS and isinstance(v, str):
@@ -1421,8 +1430,7 @@ def out_place(out: str, kind: str, inputs: list[Path]) -> Path | None:
         fail(f"no such folder: {dst.parent}")
     if not any(r in dst.parents for r in (Path.home(), Path("/tmp"))):
         fail(f"{dst.parent} is outside your home folder and /tmp, where Craft Anything can't write")
-    if dst.exists() and not REPLACE and (dst.is_file() or any(dst.iterdir())):
-        fail(f"{dst} already exists: pick a new name (or add --replace to replace it)")
+    guard_outputs([dst], inputs)  # also a hard link to an input; then an existing OUT needs --replace
     if dst.exists() and REPLACE:
         if kind == "folder" and dst.is_dir() and any(dst.iterdir()) and not (dst / MARK).exists():
             fail(f"{dst} is a folder this tool didn't make: pick a new name (--replace only replaces its own folders)")
@@ -1444,15 +1452,24 @@ def load(plan_arg: str, out_kind: str) -> Plan:
     return plan
 
 
+def new_stage(dst: Path) -> Path:
+    """A staging folder next to OUT made for this run only: a name nothing else has, so the cleanup
+    never removes a folder this run didn't make."""
+    for i in range(1000):
+        stage = dst.with_name(f".{dst.name}.{os.getpid()}-{i}.part")
+        try:
+            stage.mkdir()
+            return stage
+        except FileExistsError:
+            continue
+    fail(f"can't make a staging folder next to {dst}: clear the old .{dst.name}.*.part folders there")
+
+
 def cmd_make(plan_arg: str, out: str) -> None:
     kind = out_kind_of(out)
     plan = load(plan_arg, kind)
     dst = out_place(out, kind, plan.inputs)
-    stage = None
-    if kind == "folder":
-        stage = dst.with_name("." + dst.name + ".part")
-        shutil.rmtree(stage, ignore_errors=True)
-        stage.mkdir()
+    stage = new_stage(dst) if kind == "folder" else None
     try:
         recs, s = run_plan(plan, kind, stage)
         if kind == "print":

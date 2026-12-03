@@ -163,6 +163,29 @@ class Headless(unittest.TestCase):
         self.assertIn("godot/sounds/beep.wav: a WAV sound, length 0.50 s", look)
         self.assertEqual([p.name for p in self.out.iterdir()], ["assets"])  # no .part folder left
 
+    def test_a_folder_named_like_the_staging_folder_is_left_alone(self):
+        theirs = self.out / ".results.part"
+        theirs.mkdir()
+        (theirs / "keep.txt").write_text("the user's")
+        r = ca("make", "deep\nextract assets.zip only=readme", self.out / "results", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual((theirs / "keep.txt").read_text(), "the user's")
+        self.assertTrue((self.out / "results" / "readme.txt").is_file())
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), [".results.part", "results"])
+
+    def test_into_is_a_folder_inside_out(self):
+        for into in (self.out / "abs", "../escape", "~/Documents", "a/../../escape"):
+            r = ca("check", f"deep\nextract assets.zip into={into}", cwd=self.d)
+            self.assertEqual(r.returncode, 1, f"{into}: {r.stdout}")
+            self.assertIn(f'into= is a folder name inside OUT (e.g. into=textures), not "{into}"', r.stdout)
+        for into in (self.out / "abs", "../escape"):
+            r = ca("make", f"deep\nextract assets.zip into={into}", self.out / "x", cwd=self.d)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("nothing was saved", r.stdout)
+            self.assertEqual(list(self.out.iterdir()), [])  # nothing written beside OUT either
+        r = ca("check", "deep\nextract assets.zip into=zip/textures", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stdout)
+
     def test_saves_and_their_differences(self):
         r = ca("make", "deep\nsqlite save.db\ndiff save.db save2.db\ndiff assets.zip assets2.zip\n"
                        "diff red.png red2.png", "-", cwd=self.d)
