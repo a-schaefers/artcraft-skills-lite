@@ -220,6 +220,36 @@ class Headless(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("not valid JSON (line 1, column", r.stdout)
 
+    def test_steps_that_write_files_are_refused_and_nothing_runs(self):
+        out, side = self.tmp / "out.mp4", self.tmp / "side.fcproj"
+        (self.tmp / "steps.txt").write_text("\n".join([
+            f"clip {COLORS} to=1",
+            f"step file.saveAs path={side}",                                  # a writer by its name
+            f"step export.queue.add path={self.tmp / 'q.mp4'} start=true",    # reads as "add", still writes
+            f"step markers.exportCsv path={self.tmp / 'm.csv'}",
+            "step tts.preview text=hi path=narration",                        # a file param, any spelling
+            "step media.makeOffline deleteFiles=true",                        # deletes media on disk
+            'step effects.apply {"clips": ["$clip1"], "effect": "Black & White"}',  # fine
+        ]))
+        r = fc("make", self.tmp / "steps.txt", out)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        for msg in ['line 2: leave out "file.saveAs": it writes files (its name says "saveAs"); only OUT is saved, '
+                    "and no other file is changed",
+                    'line 3: leave out "export.queue.add": it queues an export to a file (start=true writes it)',
+                    'line 4: leave out "markers.exportCsv": it writes files',
+                    'line 5: leave out "tts.preview": path=narration is where it writes a file',
+                    'line 6: leave out "media.makeOffline": deleteFiles=true deletes the media files on disk',
+                    "FAILED: 5 problem(s)", "nothing was saved"]:
+            self.assertIn(msg, r.stdout)
+        self.assertNotIn("line 7", r.stdout)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["steps.txt"])
+        # a file a reading step names is an input: never OUT, even with --replace
+        shutil.copy(COLORS, out)
+        r = fc("make", f"clip {COLORS} to=1\nstep graphics.newFromFile path={out}", out, "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(out.read_bytes(), COLORS.read_bytes())
+
     def test_never_overwrites_an_input_and_refuses_mkv(self):
         copy = self.tmp / "in.mp4"
         shutil.copy(COLORS, copy)
@@ -398,6 +428,77 @@ class Headless(unittest.TestCase):
         r = fc("params", "no.such.command")
         self.assertEqual(r.returncode, 1)
         self.assertIn("fc.py find", r.stdout)
+
+
+FAKE_MCP = r"""
+import json, sys, time
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    if m["method"] == "initialize":
+        sys.stderr.write("a log line the app writes\n" * 20000)  # 520 KB: far more than a pipe holds
+        sys.stderr.flush()
+        print("FilmCraft headless starting", flush=True)           # not JSON-RPC: log noise
+        print(json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {}}), flush=True)
+        continue
+    cmd = m["params"]["arguments"]["id"]
+    if cmd == "slow":
+        time.sleep(120)
+    if cmd == "die":
+        sys.stderr.write("boom: out of memory\n")
+        sys.exit(3)
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [
+        {"type": "text", "text": json.dumps({"ok": cmd})}]}}), flush=True)
+"""
+
+CLIENT = r"""
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("fc", sys.argv[1])
+fc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fc)
+fc.flatpak = lambda *a: [sys.executable, sys.argv[2]]
+eng = fc.Headless()
+print("ping", eng.run("ping"))
+eng.timeout = 2
+eng.run(sys.argv[3])
+print("not reached")  # (the last call answered)
+"""
+
+
+class HeadlessClient(unittest.TestCase):
+    """fc.py's own MCP client against a fake server (no FilmCraft needed): a chatty stderr, log lines and
+    notifications on stdout, a call that never answers, a server that dies."""
+
+    def client(self, then: str) -> subprocess.CompletedProcess:
+        tmp = Path(tempfile.mkdtemp(prefix="fc-mcp-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "server.py").write_text(FAKE_MCP)
+        (tmp / "client.py").write_text(CLIENT)
+        try:
+            return subprocess.run([sys.executable, tmp / "client.py", FC, tmp / "server.py", then],
+                                  capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail(f"the client hung on {then!r} (a full stderr pipe, or no timeout)")
+
+    def test_a_chatty_app_with_log_lines_never_hangs(self):
+        r = self.client("ping")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["ping {'ok': 'ping'}", "not reached"], r.stdout)
+
+    def test_a_call_with_no_answer_stops_the_app_and_says_so(self):
+        r = self.client("slow")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("error: FilmCraft gave no answer to slow in 2 s, so it was stopped and nothing more was "
+                      "done: try a shorter video or fewer steps", r.stdout)
+        self.assertNotIn("not reached", r.stdout)
+
+    def test_a_server_that_dies_is_named_with_its_last_words(self):
+        r = self.client("die")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("error: filmcraft-cli stopped: boom: out of memory; its last output: "
+                      "FilmCraft headless starting", r.stdout)
 
 
 @unittest.skipUnless(have_app() and os.environ.get("FC_LIVE") == "1", "set FC_LIVE=1 (opens a window)")

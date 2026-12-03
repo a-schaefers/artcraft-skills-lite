@@ -14,14 +14,18 @@ import base64
 import difflib
 import json
 import os
+import queue
 import re
 import secrets
 import socket
 import subprocess
 import sys
+import threading
 import time
 import zlib
+from collections import deque
 from pathlib import Path
+from typing import NamedTuple
 
 APP = "ai.storyteller.filmcraft"
 HOME = Path.home()
@@ -37,6 +41,8 @@ ROOTS = (HOME, Path("/tmp"))
 # `--replace` anywhere on the command line (main() takes it off) lets OUT replace an existing file.
 # Without it an existing OUT is refused; an input is refused even with it.
 REPLACE = False
+# Seconds one export may take in the headless app before it is stopped (other calls get 900).
+EXPORT_TIMEOUT = 3600
 
 # Output file extension -> export preset (see `filmcraft-cli export --list-presets`).
 PRESETS = {
@@ -143,40 +149,94 @@ def check_installed(stderr: str) -> None:
 # ---------- engines: the same commands, headless or in the open app ----------
 
 class Headless:
-    """filmcraft-cli's MCP server on stdio: one headless FilmCraft for this run."""
+    """filmcraft-cli's MCP server on stdio: one headless FilmCraft for this run.
 
-    def __init__(self) -> None:
+    Its stderr is read in the background (the last 200 lines kept for messages), so a chatty app never
+    blocks on a full pipe while we wait on stdout. Stdout lines that are not the answer we wait for (log
+    noise, notifications, other ids) are skipped. A call with no answer in `timeout` seconds (900; an
+    export gets EXPORT_TIMEOUT) stops the app and fails plainly, naming the call."""
+
+    def __init__(self, cmd: list[str] | None = None, timeout: float = 900) -> None:
+        self.timeout = timeout
         try:
-            self.proc = subprocess.Popen(flatpak("--command=filmcraft-cli", APP, "mcp"), stdin=subprocess.PIPE,
-                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+            self.proc = subprocess.Popen(cmd or flatpak("--command=filmcraft-cli", APP, "mcp"), stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
+                                         errors="replace")
         except FileNotFoundError:
             fail("flatpak is not installed")
-        self.n = 0
+        self.n, self.eof = 0, False
+        self.err: deque[str] = deque(maxlen=200)
+        self.noise: deque[str] = deque(maxlen=50)
+        self.lines: queue.Queue = queue.Queue()
+        self._err_reader = threading.Thread(target=self._drain, args=(self.proc.stderr, self.err.append), daemon=True)
+        self._err_reader.start()
+        threading.Thread(target=self._drain, args=(self.proc.stdout, self.lines.put, True), daemon=True).start()
         self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
                                 "clientInfo": {"name": "filmcraft-lite", "version": "1"}})
-        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def _drain(self, stream, put, mark_end: bool = False) -> None:
+        try:
+            for line in stream:
+                put(line.rstrip("\n"))
+        except (OSError, ValueError):
+            pass
+        if mark_end:
+            self.lines.put(None)
+
+    def send(self, msg: dict) -> None:
+        self.proc.stdin.write(json.dumps(msg) + "\n")
         self.proc.stdin.flush()
 
-    def rpc(self, method: str, params: dict) -> dict:
-        self.n += 1
-        try:
-            self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method,
-                                              "params": params}) + "\n")
-            self.proc.stdin.flush()
-            line = self.proc.stdout.readline()
-        except BrokenPipeError:
-            line = ""
-        if not line:
-            err = self.proc.stderr.read()
-            check_installed(err)
-            fail("filmcraft-cli stopped: " + (err.strip().splitlines() or ["no message"])[-1])
-        reply = json.loads(line)
-        if "error" in reply:
-            raise Failed(reply["error"].get("message", str(reply["error"])))
-        return reply["result"]
+    def stopped(self) -> None:
+        self._err_reader.join(timeout=2)
+        err = "\n".join(self.err)
+        check_installed(err)
+        last = next((ln.strip() for ln in reversed(self.err) if ln.strip()), "no message")
+        said = f"; its last output: {self.noise[-1]}" if self.noise else ""
+        fail(f"filmcraft-cli stopped: {last}{said}")
 
-    def tool(self, name: str, args: dict) -> dict:
-        res = self.rpc("tools/call", {"name": name, "arguments": args})
+    def rpc(self, method: str, params: dict, timeout: float | None = None) -> dict:
+        self.n += 1
+        wait = timeout or self.timeout
+        deadline = time.monotonic() + wait
+        try:
+            self.send({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params})
+        except (BrokenPipeError, OSError, ValueError):
+            self.eof = True
+        while not self.eof:
+            try:
+                line = self.lines.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                self.eof = True
+                self.proc.kill()
+                try:
+                    self.proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+                what = (f"{params.get('arguments', {}).get('id') or params.get('name')}"
+                        if method == "tools/call" else method)
+                fail(f"FilmCraft gave no answer to {what} in {fmt(wait)} s, so it was stopped and nothing more "
+                     "was done: try a shorter video or fewer steps")
+            if line is None:
+                self.eof = True
+                break
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                reply = None
+            if not isinstance(reply, dict) or reply.get("id") != self.n:
+                if line.strip() and not isinstance(reply, dict):
+                    self.noise.append(line.strip()[:300])
+                continue
+            if "error" in reply:
+                err = reply["error"]
+                raise Failed(err.get("message", str(err)) if isinstance(err, dict) else str(err))
+            return reply.get("result") or {}
+        self.stopped()
+
+    def tool(self, name: str, args: dict, timeout: float | None = None) -> dict:
+        res = self.rpc("tools/call", {"name": name, "arguments": args}, timeout)
         text = "\n".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
         if res.get("isError"):
             raise Failed(text.strip().removeprefix("error: ") or "failed")
@@ -184,7 +244,8 @@ class Headless:
         return res
 
     def run(self, cmd: str, params: dict | None = None):
-        text = self.tool("command_run", {"id": cmd, "params": params or {}})["text"]
+        text = self.tool("command_run", {"id": cmd, "params": params or {}},
+                         EXPORT_TIMEOUT if cmd == "file.exportMedia" else None)["text"]
         try:
             return json.loads(text)
         except json.JSONDecodeError:
@@ -759,6 +820,7 @@ def prepare(plan: dict, base: Path, chk: Problems) -> dict:
                             "transitions")}
     spec["steps"] = [e for e in plan["steps"] if e["id"]]
     spec["export"] = plan.get("export", {})
+    spec["base"], spec["step_reads"] = base, []  # step_reads: existing files that raw steps read
     size = plan.get("size")
     spec["size"] = None
     if size is not None:
@@ -1086,7 +1148,7 @@ def check_media(eng, spec: dict, chk: Problems) -> dict:
             chk.add(x["where"], f'at {fmt(x["at"])} is past the end of the video (about {fmt(round(total, 1))} s)')
     check_names(spec, chk)
     if spec["steps"]:
-        check_steps(spec, chk)
+        check_steps(spec, chk, spec["step_reads"], spec["base"])
     return files
 
 
@@ -1164,7 +1226,283 @@ def check_names(spec: dict, chk: Problems) -> None:
             chk.add(x["where"], f'no font "{x["font"]}"{did_you_mean(x["font"], fonts())} (fonts: fc.py fonts)')
 
 
-def check_steps(spec: dict, chk: Problems) -> None:
+# ---------- raw steps that write files ----------
+# A copy of shared/lite.py's step_files() (fc.py stands alone; keep the two in step). FilmCraft's
+# command list gives each command a one-line signature such as {"path":str,"items":[id]?}: that is the doc.
+
+# Command ids are read word by word: parts split on . : /, each part on _ - and camelCase
+# (file.export.quickExportAsPng -> [file] [export] [quick export as png]). The verb is the first word
+# of the last part.
+STRONG_WRITES = {"export", "exports", "dump", "backup", "serialize"}       # anywhere in the last part
+VERB_WRITES = {"publish", "package"}                                       # as the verb only
+AMBIGUOUS = {"save", "bounce", "render", "print", "write"}                 # judged by context (see step_files)
+# after save/bounce/render/print in the same part: it surely makes a file
+TO_FILE = {"as", "copy", "a", "to", "bytes", "version", "frame", "frames", "all", "metadata", "template", "file",
+           "files", "pdf", "png", "jpg", "jpeg", "image", "images", "movie", "video", "booklet",
+           "sidecar", "sidecars", "disk", "mix", "stems", "audio"}
+# where a save/bounce/render keeps its result inside the app (presets, templates, tracks...), when such a
+# word comes before the verb (brush.presets.save, track.bounce) or right after it (savePreset)
+IN_APP = {"preset", "presets", "template", "templates", "style", "styles", "swatch", "swatches", "workspace",
+          "workspaces", "snapshot", "snapshots", "brush", "brushes", "track", "tracks", "selection", "state",
+          "states", "bookmark", "bookmarks", "favorite", "favorites", "shortcut", "shortcuts", "layout", "layouts",
+          "view", "views", "palette", "palettes", "macro", "macros", "keymap", "preview", "previews", "thumbnail",
+          "thumbnails", "clip", "clips", "region", "regions", "cache", "lane", "lanes"}
+FILE_AREAS = {"file", "files", "document", "doc", "project", "workbook", "package", "session", "drawing",
+              "presentation", "deck", "app", "catalog", "library", "disk"}
+# a last part that asks or sets, never writes: export.presets, file.export_formats, export.set, export.add
+# (a layer's export settings), getExportPath
+QUERIES = {"get", "list", "set", "describe", "inspect", "show", "query", "cancel", "clear", "reset", "estimate",
+           "validate", "can", "is", "has", "choose", "pick", "toggle", "enable", "disable", "open", "close",
+           "add", "update", "remove", "delete", "check"}
+QUERY_ENDS = {"status", "settings", "options", "formats", "format", "info", "list", "presets", "profiles",
+              "defaults", "history", "progress", "capabilities", "schema", "path", "paths", "folder", "dir",
+              "name", "names", "size", "types", "kinds", "queue", "jobs", "help", "templates", "imports",
+              "preferences"}
+# an earlier part that holds preferences: pref.autoSave, script.settings.save set options, write no file
+PREFS = {"pref", "prefs", "preference", "preferences", "settings", "setting", "config"}
+# a word of the last part that reads files (import, place, insertPicture, styles.copyFrom), or asks
+READ_VERBS = {"import", "imports", "open", "load", "read", "place", "insert", "inspect", "browse", "relink", "scan",
+              "probe", "add", "link", "attach", "embed", "from", "replace", "change", "apply", "bind", "reuse",
+              "get", "list", "describe", "show", "query", "find", "check", "estimate", "validate", "compare", "info"}
+# a doc sentence that says the command writes a file: "writes a .lccurve JSON file", "replaces an existing
+# output", "(writes the contents there)", "saves it to disk"
+WRITE_DOC = re.compile(
+    r"\b(?:writes|saves|exports|dumps|renders|bounces|overwrites)\s(?!\s*(?:nothing|no\b))"
+    r"[^.;→\n]{0,60}?"
+    r"(?:\bfiles?\b(?!')|\bfolders?\b(?!')|\bsidecars?\b|\bdisk\b|\bthere\b|\bpath\b|(?<![\w.])\.[a-z][a-z0-9]{1,7}\b"
+    r"|\b(?:PDF|PNG|JPE?G|TIFF?|DNG|JSON|CSV|SVG|MP4|WAV|ZIP|XML|HTML)\b)"
+    r"|\breplaces? an existing (?:output|file)"
+    r"|\b(?:creates?|moves?|renames?|deletes?|trash(?:es)?|removes?)\s[^.;→\n]{0,60}?(?<!stay )\bon disk\b(?!\s+stay)",
+    re.I)
+READ_DOC = re.compile(r"\b(?:read|import|open|place|load|inspect|link|embed|relink)(?:s|ing|ed)?\b", re.I)
+# params that name a file or folder: path, paths, file, filename, out, output, dest, target, dir, xxxPath...
+PATH_KEYS = re.compile(r"(?:^|_)(?:paths?|files?|filenames?|out|outputs?|dest|destination|targets?|folders?|"
+                       r"dirs?|directory)$|[a-z](?:Paths?|Files?|Filename|Dir|Directory|Folder|Output|Dest|Destination)$")
+FILE_KEYS = re.compile(r"(?:^|_)(?:files?|filenames?|out|outputs?|dest|destination)$|[a-z](?:Files?|Filename|Output)$")
+MEDIA = ("png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "psd", "svg", "pdf", "json", "txt", "md", "csv",
+         "tsv", "xml", "html", "mp4", "mov", "mkv", "webm", "wav", "mp3", "flac", "ogg", "m4a", "aif", "aiff", "mid",
+         "midi", "zip", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "glb", "gltf", "obj", "stl", "fbx",
+         "exr", "hdr", "dng", "avif", "jxl", "cube", "xmp", "ttf", "otf", "dxf", "dwg", "lut", "icc", "gpl", "lrtemplate")
+
+
+class StepFiles(NamedTuple):
+    writes: str | None   # why the step may write or change a file (None: it doesn't, as far as can be told)
+    reads: list          # existing files it reads, resolved Paths: guard them like inputs
+
+
+def _words(part: str) -> list[str]:
+    """quickExportAsPng -> [quick, export, as, png]; export_png -> [export, png]; PDFExport -> [pdf, export]."""
+    out = []
+    for chunk in re.split(r"[_\-\s]+", part):
+        out += re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", chunk)
+    return [w.lower() for w in out]
+
+
+def _writer_verb(ident: str, doc: str = "") -> str | None:
+    """The part of a command id that says it writes a file, as written (keyword.export -> "export",
+    file.saveACopy -> "saveACopy", file.export.artboardsToPdf -> "export"), or None. See step_files."""
+    raw = [x for x in re.split(r"[.:/]", ident) if x]
+    parts = [_words(x) for x in raw]
+    if not parts or not parts[-1]:
+        return None
+    if len(parts) == 1 and len(parts[0]) > 1 and parts[0][0] not in AMBIGUOUS | STRONG_WRITES | VERB_WRITES:
+        parts = [parts[0][:1], parts[0][1:]]           # doc_export_text: the first word names the area
+        raw = [raw[0], raw[0]]
+    last, before = parts[-1], [w for p in parts[:-1] for w in p]
+    if last[0] in QUERIES or last[-1] in QUERY_ENDS:
+        return None
+    if any(w in STRONG_WRITES for w in last):
+        return raw[-1]
+    if last[0] in VERB_WRITES and not any(x in PREFS for x in before):
+        return raw[-1]
+    names = set(re.findall(r'"([A-Za-z_]\w*)"\s*:', doc)) if doc.strip()[:1] == "{" else None
+    if doc.strip().startswith("{}"):
+        names = set()
+
+    def kept_in_app(area: list[str]) -> bool:
+        """No file-ish word before the verb, a known parameter list with no file parameter, and a doc
+        that doesn't say it writes one: kept in the app (keyword.saveSet {name}, automation.write_range)."""
+        return not any(x in FILE_AREAS for x in area) and names is not None and \
+            not any(PATH_KEYS.search(n) for n in names) and not WRITE_DOC.search(doc)
+
+    # one lowercase word (CAD's saveas, qsave, exportpdf, tableexport, wblock)
+    if len(last) == 1 and (m := re.search(r"export|saveas|savecopy|^q?save$|wblock$", last[0])) and \
+            last[0] not in STRONG_WRITES | AMBIGUOUS and not kept_in_app(before):
+        return raw[-1].lstrip("-")
+    for i, w in enumerate(last):
+        if w not in AMBIGUOUS or (i and w in ("print", "render", "write")):
+            continue
+        nxt = last[i + 1] if i + 1 < len(last) else None
+        area = before + last[:i]
+        if any(x in PREFS for x in before):
+            continue
+        if nxt in TO_FILE and nxt != "template" and w != "write":
+            return raw[-1]
+        if kept_in_app(area):
+            continue
+        if nxt == "template":
+            return raw[-1]
+        if nxt in IN_APP or (nxt and w == "print"):
+            continue
+        # bare (or another word after it): in the app when an in-app word is the object (after the last
+        # file-ish word: document.presets.save, file.export.presets.save), else a file
+        cut = max((k for k, x in enumerate(area) if x in FILE_AREAS), default=-1)
+        if not any(x in IN_APP for x in area[cut + 1:]):
+            return raw[-1]
+    # export (or saveAs) in an earlier part: file.export.artboardsToPdf, unless an in-app word follows it
+    for k, p in enumerate(parts[:-1]):
+        if any(w in STRONG_WRITES for w in p):
+            later = [w for q in parts[k + 1:] for w in q]
+            if not any(w in IN_APP for w in later):
+                return raw[k]
+    return None
+
+
+def _looks_like_path(key: str, v, doc: str, base: Path) -> bool:
+    """Is this param value a file name? A /, ~ or ./ start, a known file ending (.png, .json...), a/b whose
+    folder a exists, or (for file=, out=... keys, or when the doc speaks of files) any short ending.
+    transform/position, Frame 1/Circle and layer.opacity are not."""
+    if not isinstance(v, str) or not v.strip() or "\n" in v:
+        return False
+    if v.startswith(("/", "~", "./", "../")):
+        return True
+    end = re.search(r"(?<=[^.\s/])\.([A-Za-z][A-Za-z0-9]{0,11})$", v)
+    if end and end.group(1).lower() in MEDIA:
+        return True
+    if "/" in v:
+        try:
+            return (base / v).parent.is_dir()
+        except (OSError, ValueError):
+            return True
+    if end and " " not in v:
+        return bool(FILE_KEYS.search(key) or re.search(r"\bfiles?\b|(?<![\w.])\.%s\b" % re.escape(end.group(1)),
+                                                       doc, re.I))
+    return False
+
+
+def step_files(ident: str, params, doc=None, inputs=(), base: Path | None = None) -> StepFiles:
+    """What a raw `step ID key=value` does to files, judged conservatively (a guess errs toward writes).
+
+    ident: the command id. params: its params (a dict; anything else is not looked into). doc: the
+    command's description or prose signature from the app's own command list (a str), or None.
+    inputs: the plan's input files (paths or str): only used to word the reason. base: the folder
+    relative paths are read from (default: the current folder).
+
+    `writes` is a plain reason (no line number, no "leave out") when the step may write or change a file:
+    1. its id says so (words split on . _ - and camelCase; the verb is the first word of the last part):
+       - export/dump/backup/serialize anywhere in the last part (keyword.export, file.export_png,
+         layer.quickExportAsPng), or the verb write/publish/package/archive/bake;
+       - export in an earlier part (file.export.artboardsToPdf), unless an in-app word follows it;
+       - save/bounce/render (and print as the verb) followed by As/Copy/To/File/Pdf/Template/Mix...
+         (saveAs, saveACopy, file.saveTemplate, printPdf, file.bounce_mix), or bare, unless an in-app word
+         (preset(s), template(s), style, swatch, workspace, track, selection, view...) is its object:
+         before it and after any file-ish word (brush.presets.save, document.presets.save,
+         print.template.save, track.bounce), or right after it (savePreset, saveSelection);
+       - never when the last part asks or sets (get/list/set/describe..., or ends in status, settings,
+         options, formats, presets, path...: export.presets, file.export_formats, print.set);
+    2. else, for a command that doesn't read files, its doc says it writes, saves, exports, renders or
+       overwrites a file/folder/.ext/JSON/PDF/sidecar/path/"there", or "replaces an existing output";
+    3. else a path-like param (path, paths, file, filename, out, output, dest, destination, target(s),
+       folder, dir, directory, xxxPath, xxx_file...; the value must look like a file name: a / ~ or ./
+       start, a known file ending, a/b with an existing folder a, or any ending for file=/out=... keys)
+       names a file and the command is not a reading one: a missing file would be written, an existing
+       one (an input or not) might be changed. A reading command (a verb import/open/load/read/place/
+       insert/inspect/browse/relink/scan/probe/add/link/attach/embed/from, or a doc that says it reads/
+       imports/opens/places/loads/inspects/links/embeds) may name existing files: they come back in
+       `reads`, so the tool guards them as inputs; a missing one is left for the app to report.
+    `writes` is None when nothing above holds. In-app preset/template saves with no file param pass."""
+    p = params if isinstance(params, dict) else {}
+    doc = doc if isinstance(doc, str) else ""
+    if verb := _writer_verb(ident, doc):
+        return StepFiles(f'it writes files (its name says "{verb}")', [])
+    words = [w for x in re.split(r"[.:/]", ident) for w in _words(x)]
+    last = _words(re.split(r"[.:/]", ident)[-1])
+    reading = any(w in READ_VERBS for w in last) or any(w in ("import", "imports") for w in words) or \
+        (len(last) == 1 and bool(re.search(r"import|load|attach|insert|open", last[0])))
+    if not reading and (m := WRITE_DOC.search(doc)):
+        said = re.split(r"\s*(?:→|->|;|\n|\.\s)", doc[m.start():])[0].strip()[:100]
+        return StepFiles(f'it writes files (its description: "{said}")', [])
+    reading = reading or bool(READ_DOC.search(doc))
+    base = base or Path.cwd()
+    ins = []
+    for i in inputs or ():
+        try:
+            ins.append(Path(os.path.expanduser(str(i))).resolve())
+        except (OSError, RuntimeError, ValueError):
+            pass
+    reads: list[Path] = []
+    for key in sorted(p):
+        if not PATH_KEYS.search(key):
+            continue
+        for v in (p[key] if isinstance(p[key], list) else [p[key]]):
+            if not _looks_like_path(key, v, doc, base):
+                continue
+            try:
+                f = Path(os.path.expanduser(v))
+                f = (f if f.is_absolute() else base / f).resolve()
+                there = f.exists()
+            except (ValueError, OSError, RuntimeError) as e:  # a NUL in the name, a symlink loop...
+                return StepFiles(f"{key}={v!r} is not a usable file name ({e})", [])
+            if reading:
+                if there and f not in reads:
+                    reads.append(f)
+            elif not there:
+                return StepFiles(f"{key}={v} names a file that doesn't exist yet, so the step would write it", [])
+            elif f in ins or any(i.exists() and os.path.samefile(f, i) for i in ins):
+                return StepFiles(f"{key}={v} is one of the input files, and this step (not one that reads files) "
+                                 "might change it", [])
+            else:
+                return StepFiles(f"{key}={v} is a file this plan doesn't read, and the step might change it", [])
+    return StepFiles(None, reads)
+
+
+def step_writes(ident: str, params, doc=None, inputs=(), base: Path | None = None) -> str | None:
+    """Why a raw step may write a file, or None: step_files(...).writes (see there for the rules)."""
+    return step_files(ident, params, doc, inputs, base).writes
+
+
+# FilmCraft 0.21.0 commands the word rules above misjudge, read from `filmcraft-cli commands --json`:
+# these write files whatever their params say (export.queue.add reads as "add"; tts.create and the rest
+# write into a folder of their own when none is given)...
+FC_WRITES = {
+    "export.queue.add": "it queues an export to a file (start=true writes it)",
+    "file.projectManager": "it copies or transcodes the media into another folder",
+    "media.createProxies": "it writes proxy files",
+    "clip.extractAudio": "it writes the clips' sound as new files",
+    "audio.voiceover.stop": "it writes the recording to a file",
+    "tts.create": "it writes the narration to a file (use a voice line instead)",
+}
+# ...these write a file when this param is given at all ("narration" counts, not only "a/b.wav")...
+FC_WRITE_PARAMS = {"tts.preview": "path", "graphics.template.thumbnail": "path", "lumetri.presetThumbnails": "path",
+                   "media.makeOffline": "deleteFiles"}
+# ...these only read the files they name (a LUT, a template to install, a folder to look in)...
+FC_READS = {"lumetri.setLook", "lumetri.setInputLut", "graphics.template.install", "media.reconnectFullRes",
+            "media.search", "mediaBrowser.navigate", "mediaBrowser.select", "mediaBrowser.favorite"}
+# ...and these keep what they save inside the app (a view preset, an arrangement in a bin, preview audio).
+FC_IN_APP = {"project.viewPreset.saveAs", "project.freeform.saveArrangement", "sequence.renderAudio"}
+
+
+def fc_step_files(ident: str, params, doc=None, inputs=(), base: Path | None = None) -> StepFiles:
+    """step_files() with FilmCraft's own exceptions (FC_WRITES, FC_WRITE_PARAMS, FC_READS, FC_IN_APP)."""
+    p = params if isinstance(params, dict) else {}
+    if ident in FC_WRITES:
+        return StepFiles(FC_WRITES[ident], [])
+    key = FC_WRITE_PARAMS.get(ident)
+    if key and p.get(key) not in (None, False, ""):
+        what = "deletes the media files on disk" if key == "deleteFiles" else "is where it writes a file"
+        return StepFiles(f"{key}={json.dumps(p[key]) if not isinstance(p[key], str) else p[key]} {what}", [])
+    if ident in FC_IN_APP:
+        return StepFiles(None, [])
+    if ident in FC_READS:
+        doc = (doc or "") + " (reads it)"
+    return step_files(ident, p, doc, inputs, base)
+
+
+def check_steps(spec: dict, chk: Problems, inputs: list | None = None, base: Path | None = None) -> None:
+    """Each raw step: its id and param names against FilmCraft's command list, its $names, and the files it
+    touches: a step that may write or change a file is refused (fc_step_files); the existing files a reading
+    step names are added to `inputs`."""
+    inputs = [] if inputs is None else inputs
     cmds = {c["id"]: c for c in json.loads(cli("commands", "--json"))}
     names = ({f"$clip{i}" for i in range(1, len(spec["clips"]) + 1)}
              | {f"$audio{i}" for i, c in enumerate(spec["clips"], 1) if c.get("kind") == "video" and not c["mute"]}
@@ -1180,6 +1518,11 @@ def check_steps(spec: dict, chk: Problems) -> None:
                 hint = "; the name you give make (OUT.mp4, ...) decides how it is saved: leave this step out"
             chk.add(where, f'no command "{ident}"{hint or "; look it up with: fc.py find WORD"}')
             continue
+        files = fc_step_files(ident, s["params"], cmds[ident].get("params"), inputs, base)
+        if files.writes:
+            chk.add(where, f'leave out "{ident}": {files.writes}; only OUT is saved, and no other file is changed')
+            continue
+        inputs.extend(f for f in files.reads if f not in inputs)
         allowed = set(re.findall(r'"([A-Za-z_]\w*)"\s*:', cmds[ident].get("params") or ""))
         if allowed and isinstance(s["params"], dict):
             for k in sorted(set(s["params"]) - allowed):
@@ -1688,7 +2031,7 @@ def save_out(eng, dst: Path, extra: dict, spec: dict | None = None) -> None:
     started = time.time()
     try:
         r = eng.run("file.exportMedia", params)
-    except Failed:
+    except BaseException:  # Failed, or the app stopped for taking too long (SystemExit)
         tmp.unlink(missing_ok=True)
         raise
     for w in r.get("warnings") or []:
@@ -1826,6 +2169,7 @@ def cmd_make(plan_arg: str, out: str) -> None:
     eng = Headless()
     check_media(eng, spec, chk)
     report(chk, "saved")
+    refuse_inputs([dst, part_name(dst)], spec["step_reads"])  # files the steps read (plan_inputs has most)
     try:
         build(eng, spec)
         refuse_inputs([dst, part_name(dst)], project_media(eng))  # what the built project reads, steps too

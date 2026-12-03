@@ -71,7 +71,8 @@ text Day one at=0 for=3 where=top in=typewriter
   green screen, `opacity=`, `at=`, `for=`.
 - `music FILE` (`duck=true` lowers it under speech), `voice WORDS` (text to speech),
   `text WORDS`, `subtitles FILE.srt`, `size WxH`, `fps N`, `loudness -14`, `quality high`.
-- `step ID key=value`: any other FilmCraft command (`find`, `params`).
+- `step ID key=value`: any other FilmCraft command (`find`, `params`); one that
+  writes files is refused (OUT is the only file saved).
 
 Every word and setting: `references/plan.md`. `make` checks every line before it runs
 anything and lists all the problems at once.

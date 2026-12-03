@@ -89,3 +89,9 @@ only means the command ran, not that the video looks right. Check every result.
     cut from, so `export` (and `frame`, `sheet`) refuse any of them as OUT, even with
     `--replace`: exporting a 1 s cut over its 4 s source would lose the source. An OUT
     that already exists is refused until you add `--replace` (only for your own output).
+
+23. **Many commands write files, not only `export` and `save`.** In testing, raw steps
+    `file.saveAs`, `export.queue.add start=true`, `markers.exportCsv` and
+    `tts.preview path=narration` each wrote a file (the last one into the current
+    folder). `make` now refuses every step that may write, change or delete a file,
+    and says `leave out "ID"`: only OUT is saved. For speech use a `voice` line.

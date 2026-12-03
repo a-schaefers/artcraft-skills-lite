@@ -215,7 +215,8 @@ step clip.audioGain clips=["$audio1"] mode=set db=-3
 In a step, `$clip1` is the picture of the first clip line, `$audio1` its sound, `$music1`,
 `$text1`, `$overlay1` and `$voice1` the first of those lines. Any command works
 (`filmcraft-lite find WORD`, then `filmcraft-lite params ID`); `make` checks every step's
-name and parameter names first. Saving is never a step: OUT's ending decides it.
+name and parameter names first. Saving is never a step: OUT's ending decides it, and a
+step that would write or change any other file is refused.
 
 ## Hand it to the user to finish in the app
 
