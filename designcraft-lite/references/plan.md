@@ -78,7 +78,7 @@ Frame settings for every content line: `name=` `fill=` `stroke=` `weight=` `corn
 |---|---|
 | `replace OLD with NEW` | every match in the document (for `edit`) |
 | `output` | `dpi=300` (PNG/JPG) `quality=90` (JPG) `marks=true` (crop marks, PDF) `bleed=false` `standard=x4\|x1a\|a2b` (PDF/X) `pages=1-2` `spreads=true` |
-| `step ID key=value` or `step ID {json}` | any DesignCraft command (`commands WORD`, `params ID`). `$name` is the id of a `name=` frame, `$name.story` its story. Save/export/close/new/open steps are refused: OUT's ending decides the file |
+| `step ID key=value` or `step ID {json}` | any DesignCraft command (`commands WORD`, `params ID`). `$name` is the id of a `name=` frame, `$name.story` its story. Steps that write files (save/export, links.copyTo, script.run...) and close/new/open steps are refused: OUT's ending decides the file |
 
 OUT endings: `.pdf` (with bleed, if the page has one), `.png` `.jpg` (one file per page:
 OUT-1.png, OUT-2.png...; one page writes OUT itself), `.designcraft`, `.idml`, `.pptx`, `.html`, `.epub`.

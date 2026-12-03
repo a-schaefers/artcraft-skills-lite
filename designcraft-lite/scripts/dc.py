@@ -26,9 +26,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (SANDBOX, App, Failed, Mcp, Problems, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
-                  fail, fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report,
-                  resolve, settings, sheet, warn)
+from lite import (PATH_KEYS, SANDBOX, App, Failed, Mcp, Problems, decode_png, describe, did_you_mean,  # noqa: E402
+                  encode_png, fail, fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report,
+                  resolve, settings, sheet, step_files, warn)
 
 APP = App("ai.storyteller.designcraft", "designcraft-cli")
 STATE = Path(os.environ.get("DESIGNCRAFT_LITE_STATE") or Path.home() / ".cache" / "designcraft-lite")
@@ -267,6 +267,61 @@ def check_color(v, where, key, chk, colors) -> None:
                    "a name from a `color NAME #rrggbb` line above")
 
 
+# Raw steps and files. lite.step_files() judges a step by its id, its description and its path params; these
+# are the DesignCraft commands it can't judge right from those (each met in a headless run).
+STEP_PLAN = {"file.new", "file.open", "file.openIdml", "file.revert", "file.close", "book.close", "library.close"}
+STEP_WRITES = {
+    "links.copyTo": "it writes copies of the placed files into dir",       # its doc says "relink": read as reading
+    "links.unembed": "it writes the embedded picture out as a file",
+    "library.add": "it rewrites the library's .dclib file", "library.remove": "it rewrites the library's .dclib file",
+    "library.new": "it makes a library file",
+    "file.savePreset": "it is kept with DesignCraft's preferences, outside OUT",
+    "file.deletePreset": "it deletes a preset kept with DesignCraft's preferences",
+}
+BOOK_READS = {"book.open", "book.list"}  # every other book.* step changes the .dcbook or its chapter files
+STEP_READS = {"place.styles", "place.load", "data.source.select", "data.merge", "data.fields"}  # path: read only
+IN_DOCUMENT = {"style.exportTag"}  # a style's Export Tagging (h1, p...), kept in the document: no file
+OUT_DECIDES = "only OUT is saved (its ending decides the file; an `output` line sets dpi, quality, marks, bleed)"
+
+
+def step_refusal(ident: str, params, doc: str | None, base: Path) -> str | None:
+    """Why a raw plan step is refused (the text after `leave out "ID": `), or None. doc is the command's
+    signature from DesignCraft's list (None before the app is asked: then the id alone decides)."""
+    if ident in STEP_PLAN:
+        return "the plan builds one document (make starts it, edit IN opens it) and OUT's ending decides the file"
+    if ident == "script.run":
+        return "it runs other commands unchecked: write each of them as a step line of its own"
+    why = STEP_WRITES.get(ident)
+    if not why and ident not in STEP_READS | IN_DOCUMENT:
+        why = step_files(ident, params, doc, base=base).writes
+    if not why and ident.startswith("book.") and ident not in BOOK_READS:
+        why = "it changes the book's files on disk (the .dcbook or its chapters)"
+    return f"{why}; {OUT_DECIDES}" if why else None
+
+
+def step_reads(params, base: Path) -> list[Path]:
+    """The existing files a step's path params name, nested ones too (place.load files=[{path}])."""
+    found: list[Path] = []
+
+    def walk(v, key=""):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, k)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, key)
+        elif isinstance(v, str) and v and PATH_KEYS.search(key):
+            try:
+                f = Path(os.path.expanduser(v))
+                f = (f if f.is_absolute() else base / f).resolve()
+                if f.is_file() and f not in found:
+                    found.append(f)
+            except (OSError, RuntimeError, ValueError):
+                pass
+    walk(params)
+    return found
+
+
 class Plan:
     """Plan lines -> items, with every static mistake collected."""
 
@@ -282,6 +337,7 @@ class Plan:
         self.names: dict = {}
         self.pages = 1
         self.steps: list[dict] = []
+        self.step_files: list[Path] = []  # existing files the raw steps read (inputs: never OUT)
         self.size_tried = False
         self.parse(text)
 
@@ -304,10 +360,9 @@ class Plan:
             if word in ("step", "steps"):
                 s = parse_step(where, rest, chk)
                 if s:
-                    if re.search(r"(^|\.)(export\w*|save\w*|print\w*|package|close|serialize)$", s["id"]) or \
-                            s["id"] in ("file.new", "file.open", "file.openIdml", "file.revert"):
-                        chk.add(where, f'leave out "{s["id"]}": OUT\'s ending decides the file (an `output` line '
-                                       "sets dpi, quality, marks, bleed); the plan builds one document")
+                    why = step_refusal(s["id"], s["params"], None, self.base)  # by its id; its doc: app_checks
+                    if why:
+                        chk.add(where, f'leave out "{s["id"]}": {why}')
                     else:
                         it = Item(where=where, word="step", step=s)
                         self.items.append(it)
@@ -738,12 +793,17 @@ def catalog(eng: Engine) -> dict:
     return _CAT
 
 
-def check_steps_app(steps: list[dict], cat: dict, chk: Problems) -> None:
-    for s in steps:
+def check_steps_app(plan: Plan, cat: dict, chk: Problems) -> None:
+    for s in plan.steps:
         where, ident = s["_where"], s["id"]
         if ident not in cat:
             chk.add(where, f'no command "{ident}"{did_you_mean(ident, cat) or "; look it up with: designcraft-lite commands WORD"}')
             continue
+        why = step_refusal(ident, s["params"], cat[ident]["doc"], plan.base)  # now with its description
+        if why:
+            chk.add(where, f'leave out "{ident}": {why}')
+            continue
+        plan.step_files += [f for f in step_reads(s["params"], plan.base) if f not in plan.step_files]
         allowed = cat[ident]["params"]
         if allowed is not None and isinstance(s["params"], dict):
             for k in sorted(set(s["params"]) - allowed):
@@ -1519,8 +1579,9 @@ def outputs_for(dst: Path, n: int, pages: list[int] | None) -> list[Path]:
 
 
 def plan_inputs(plan: Plan) -> list[Path]:
-    """Every file the plan reads: its pictures, stories, and any path= given to a raw step."""
-    found = list(plan.files)
+    """Every file the plan reads: its pictures, stories, any path= given to a raw step, and the files its
+    reading steps name (place.load files=[{path}])."""
+    found = list(plan.files) + plan.step_files
     for s in plan.steps:
         for k, v in (s["params"].items() if isinstance(s["params"], dict) else ()):
             if k.lower() in ("path", "file", "src", "source") and isinstance(v, str) and v:
@@ -1666,7 +1727,7 @@ def load_plan(arg: str, eng: Engine | None, edit: bool = False) -> Plan:
 def app_checks(plan: Plan, eng: Engine, chk: Problems) -> None:
     """The checks that need DesignCraft's own lists: command ids and parameters, fonts."""
     if plan.steps:
-        check_steps_app(plan.steps, catalog(eng), chk)
+        check_steps_app(plan, catalog(eng), chk)
     if plan.fonts:
         found = probe_fonts(eng, plan.fonts)
         fams = None

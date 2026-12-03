@@ -166,6 +166,38 @@ class Headless(unittest.TestCase):
             self.assertIn("never overwritten", r.stdout)
         self.assertEqual(self.fig.read_bytes(), pic)
 
+    def test_steps_that_write_files_are_refused_whatever_their_name(self):
+        out, side, copies = self.tmp / "o.png", self.tmp / "side.designcraft", self.tmp / "copies"
+        lib, book = self.tmp / "l.dclib", self.tmp / "b.dcbook"
+        lib.write_bytes(b"")
+        r = dc("make", out, f"page A6\nimage {self.fig}\n"
+                            f"step script.run text='file.saveACopy {{\"path\": \"{side}\"}}'\n"  # runs any command
+                            f"step links.copyTo dir={copies}\n"      # writes the placed files there
+                            f"step book.new path={book}\n"           # path param: a new file
+                            f"step library.open path={lib}\nstep library.add name=x\n"  # rewrites the .dclib
+                            f"step book.paginate\nstep links.unembed asset=a dir={copies}\n"
+                            "step file.exportPdf path=/tmp/x.pdf")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        for ident in ("script.run", "links.copyTo", "book.new", "library.add", "book.paginate", "links.unembed",
+                      "file.exportPdf"):
+            self.assertIn(f'leave out "{ident}"', r.stdout)
+        self.assertNotIn('leave out "library.open"', r.stdout)  # it only reads the file
+        self.assertIn("only OUT is saved", r.stdout)
+        self.assertIn("nothing was saved", r.stdout)
+        for f in (out, side, copies, book):
+            self.assertFalse(f.exists(), f)
+        self.assertEqual(lib.read_bytes(), b"")
+        # in-document settings and reading steps are not file writes
+        r = dc("check", f"page A6\nstep object.exportOptions altText=Hi\nstep path.close id=1\n"
+                        f"step place.styles path={self.fig} name=f.png")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        # a file a reading step names is an input: never OUT, even nested (place.load files=[{path}])
+        pic = self.fig.read_bytes()
+        r = dc("make", self.fig, f'page A6\nstep place.load {{"files": [{{"path": "{self.fig}"}}]}}', "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("never overwritten", r.stdout)
+        self.assertEqual(self.fig.read_bytes(), pic)
+
     def test_page_files_and_linked_pictures_are_never_overwritten(self):
         pic = self.fig.read_bytes()
         p1 = self.tmp / "p-1.png"  # a 2-page p.png is saved as p-1.png, p-2.png: p-1.png is the plan's picture

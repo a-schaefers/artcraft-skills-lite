@@ -34,6 +34,12 @@ The plan words handle all of these. They matter when you write `step` lines.
   would write over its own picture. Refused, even with `--replace`: `p-1.png is one of the input
   files ... (p.png has several pages, so it is saved one file per page: p-1.png, p-2.png)`. A
   `.designcraft` links its pictures, so they count as inputs for `edit` and `sheet` too.
-- **Export and save steps are refused** (`leave out "file.exportPdf": OUT's ending decides the file`).
+- **Steps that write files are refused**, whatever their name: export/save/print steps, a path
+  param naming a new file (`book.new path=...`), and steps met writing without saying so in their
+  id: `links.copyTo` and `links.unembed` (write pictures into `dir`), `library.add`/`remove`
+  (rewrite the open .dclib), `book.paginate` (saves the chapter files), `script.run` (runs any
+  command, `file.saveACopy` too). They read `leave out "ID": REASON; only OUT is saved`. Reading
+  steps (`file.place`, `place.load files=[{path}]`, `style.load`) pass, and their files count as
+  inputs, so OUT can't be one of them.
 - **The open app:** killing the `flatpak` process alone leaves the window open; `quit` closes the
   whole process group that `start` began. Never close DesignCraft windows you did not start.
