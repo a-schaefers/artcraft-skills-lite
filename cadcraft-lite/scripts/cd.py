@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lite import plan_and_out  # noqa: E402
 from lite import (HOME, SANDBOX, App, Control, Failed, Mcp, Problems, check_steps, decode_png,  # noqa: E402
                   did_you_mean, fail, fmt, out_path, parse_step, plan_lines, read_plan_text, report,
                   resolve, settings)
@@ -2195,6 +2196,8 @@ def main(argv: list[str]) -> None:
         if not opts["--port"].isdigit():
             fail("--port needs a number")
         port = int(opts["--port"])
+    if cmd == "make":
+        args = plan_and_out(args, plan_first=False)  # either order works
     try:
         {"make": lambda: cmd_make(args[0], args[1]),
          "edit": lambda: cmd_edit(args[0], args[1], args[2]),

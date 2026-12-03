@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Problems, check_steps, did_you_mean, fail, fmt, out_path, parse_step,  # noqa: E402
                   plan_lines, read_plan_text, report, resolve, value)
 
@@ -2152,6 +2153,8 @@ def main(argv: list[str]) -> None:
     if len(args) < need[cmd]:
         fail(f"{cmd} needs {need[cmd]} argument(s); run gridcraft-lite with no arguments for help")
     sheet, chart_n = opts.get("--sheet"), opts.get("--chart")
+    if cmd == "make":
+        args = plan_and_out(args, plan_first=False)  # either order works
     try:
         {"make": lambda: job(None, args[0], plan_text_of(args[1]), sheet, chart_n),
          "edit": lambda: job(input_file(args[0]), args[1], plan_text_of(args[2]), sheet, chart_n),

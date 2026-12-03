@@ -45,6 +45,31 @@ class Shared(unittest.TestCase):
         self.assertEqual(len(chk.items), 2)
         self.assertIn('did you mean "value"', chk.items[0])
 
+    def test_make_takes_plan_and_out_in_either_order(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            plan = Path(d) / "plan.txt"
+            plan.write_text("title Hi\n")
+            out = str(Path(d) / "o.docx")
+            for first in (True, False):
+                want = [str(plan), out] if first else [out, str(plan)]
+                self.assertEqual(lite.plan_and_out([str(plan), out], first), want)
+                self.assertEqual(lite.plan_and_out([out, str(plan)], first), want)
+                lines = "title Hi\np Body"
+                want = [lines, out] if first else [out, lines]
+                self.assertEqual(lite.plan_and_out([out, lines], first), want)
+                self.assertEqual(lite.plan_and_out([lines, out], first), want)
+                one = "title Hi there"  # one quoted line, no file
+                want = [one, out] if first else [out, one]
+                self.assertEqual(lite.plan_and_out([out, one], first), want)
+                self.assertEqual(lite.plan_and_out([one, out], first), want)
+            # an existing OUT (remade with --replace) opposite a one-line plan stays put
+            Path(out).write_text("x")
+            self.assertEqual(lite.plan_and_out(["title Hi there", out]), ["title Hi there", out])
+            # a folder OUT with no ending is left alone
+            self.assertEqual(lite.plan_and_out(["material bricks", "/tmp/x/bricks"]),
+                             ["material bricks", "/tmp/x/bricks"])
+
     def test_png_round_trip(self):
         px = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (10, 20, 30)]
         self.assertEqual(lite.decode_png(lite.encode_png(2, 2, px)), (2, 2, px))

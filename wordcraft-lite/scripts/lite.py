@@ -113,6 +113,28 @@ def resolve(name: str, base: Path, what: str) -> Path:
     return p
 
 
+def plan_and_out(args: list[str], plan_first: bool = True) -> list[str]:
+    """`make` takes a PLAN and an OUT; tools differ in which comes first (PLAN OUT, or OUT PLAN
+    like `edit IN OUT PLAN`). Models trained on one skill write the other order, so put the two
+    first arguments in this tool's order when it's clear which is the plan: lines (a newline), or
+    an existing file opposite a not-yet-existing file name; else a file name opposite words."""
+    if len(args) < 2:
+        return args
+    plan, out = (args[0], args[1]) if plan_first else (args[1], args[0])
+
+    def is_plan(a: str) -> bool:
+        return "\n" in a or Path(a).expanduser().is_file()
+
+    def file_name(a: str) -> bool:  # out.docx, ~/x/y.png: one word with an ending
+        return "\n" not in a and " " not in a and bool(re.fullmatch(r"\.[A-Za-z0-9]{1,6}", Path(a).suffix))
+
+    swap = (is_plan(out) and not is_plan(plan) and file_name(plan)) or \
+           (not is_plan(plan) and not is_plan(out) and file_name(plan) and not file_name(out) and " " in out)
+    if swap:
+        plan, out = out, plan
+    return ([plan, out] if plan_first else [out, plan]) + args[2:]
+
+
 def out_path(out: str, inputs: list[Path], kinds: tuple[str, ...] = ()) -> Path:
     """Where to save: never an input, in an existing folder inside the sandbox, with a known ending."""
     dst = Path(out).expanduser().resolve()

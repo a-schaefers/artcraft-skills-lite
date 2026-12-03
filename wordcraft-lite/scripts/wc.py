@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Mcp, Problems, check_steps, decode_png, describe, did_you_mean, fail,  # noqa: E402
                   fmt, out_path, parse_step, plan_lines, read_plan_text, report, resolve, settings, warn)
 
@@ -1918,6 +1919,8 @@ def main(argv: list[str]) -> None:
             del args[i:i + 2]
     if len(args) < need[cmd]:
         fail(f"{cmd} needs {need[cmd]} argument(s); run wordcraft-lite with no arguments for help")
+    if cmd == "make":
+        args = plan_and_out(args, plan_first=False)  # either order works
     try:
         {"make": lambda: cmd_make(args[0], args[1], None, page), "edit": lambda: cmd_make(args[1], args[2], args[0], page),
          "convert": lambda: cmd_convert(args[0], args[1]),

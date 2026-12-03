@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Mcp, Problems, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
                   parse_step, plan_lines, png_alphas, read_plan_text, refuse_existing, report, resolve,
                   settings)
@@ -2113,6 +2114,8 @@ def main(argv: list[str]) -> None:
     args, flags = export_flags(args)
     if len(args) < need[cmd]:
         fail(f"{cmd} needs {need[cmd]} argument(s); run vectorcraft-lite with no arguments for help")
+    if cmd == "make":
+        args = plan_and_out(args, plan_first=True)  # either order works
     try:
         {"make": lambda: cmd_make(args[0], args[1:]), "edit": lambda: cmd_edit(args[0], args[1], args[2:]),
          "convert": lambda: cmd_convert(args[0], args[1:], flags),

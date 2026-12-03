@@ -22,6 +22,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
                   fail, fmt, parse_step, plan_lines, png_alpha, read_plan_text, refuse_existing, report, resolve,
                   settings, sheet)
@@ -1358,6 +1359,8 @@ def main(argv: list[str]) -> None:
         del args[i:i + 2]
     if len(args) < need[cmd]:
         fail(f"{cmd} needs {need[cmd]} argument(s); run anicraft-lite with no arguments for help")
+    if cmd == "make":
+        args = plan_and_out(args, plan_first=True)  # either order works
     try:
         {"make": lambda: cmd_make(args[0], args[1], on), "check": lambda: cmd_check(args[0]),
          "export": lambda: cmd_export(args[0], args[1]), "info": lambda: cmd_info(args[0]),

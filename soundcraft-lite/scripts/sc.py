@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Mcp, Problems, check_steps, did_you_mean, fail, fmt, out_path,  # noqa: E402
                   parse_step, plan_lines, read_plan_text, report, resolve, settings, wav_levels)
 
@@ -1206,6 +1207,8 @@ def main(argv: list[str]) -> None:
         del args[i:i + 2]
     if len(args) < need[cmd]:
         fail(f"{cmd} needs {need[cmd]} argument(s); run soundcraft-lite with no arguments for help")
+    if cmd == "make":
+        args = plan_and_out(args, plan_first=True)  # either order works
     try:
         if cmd == "levels":
             n = int(args[1]) if len(args) > 1 and args[1].isdigit() else 12

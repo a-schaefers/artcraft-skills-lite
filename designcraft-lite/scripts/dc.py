@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lite import plan_and_out  # noqa: E402
 from lite import (SANDBOX, App, Failed, Mcp, Problems, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
                   fail, fmt, out_path, parse_step, plan_lines, read_plan_text, refuse_existing, report,
                   resolve, settings, sheet, warn)
@@ -2026,9 +2027,8 @@ def main(argv: list[str]) -> None:
         del args[i:i + 2]
     if len(args) < need[cmd]:
         fail(f"{cmd} needs {need[cmd]} argument(s); run designcraft-lite with no arguments for help")
-    if cmd == "make" and len(args) >= 2 and Path(args[0]).suffix.lower() in (".txt", ".plan") and \
-            Path(args[1]).suffix.lower() in OUTS:
-        fail("make takes OUT first, then the PLAN: designcraft-lite make OUT PLAN")
+    if cmd == "make":
+        args = plan_and_out(args, plan_first=False)  # either order works
     try:
         {"make": lambda: cmd_make(args[0], args[1]), "edit": lambda: cmd_edit(*args[:3]),
          "check": lambda: cmd_check(args[0]), "look": lambda: cmd_look(args[0]),
