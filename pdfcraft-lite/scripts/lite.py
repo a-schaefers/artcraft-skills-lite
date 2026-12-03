@@ -7,24 +7,32 @@ What every tool gets from here:
 - App: run the Flatpak's headless CLI (sandboxed to home and /tmp), with plain errors.
 - Problems: collect EVERY mistake in a plan before anything runs, with did-you-mean.
 - parse_steps(): plan lines `ID key=value ...` or `ID {json}` (bullets and # comments ok).
-- check_steps(): step ids and parameter names against the app's own command list.
+- check_steps(): step ids and parameter names against the app's own command list, and (step_files /
+  step_writes) raw steps that would write files refused, the files they read reported as inputs.
+- settings() / value() / raw_value(): key=value settings; text that only looks like a number keeps its spelling.
 - Mcp / Control: an app's MCP server on stdio, or its live control channel (JSON lines + token).
 - decode_png / encode_png / describe(): see a picture without vision (brightness, 3x3 colours).
+- wav_levels(): length, peak and RMS of a WAV, read in blocks.
 """
 from __future__ import annotations
 
 import base64
 import difflib
 import json
+import math
 import os
+import queue
 import re
 import secrets
 import socket
 import subprocess
 import sys
+import threading
 import time
 import zlib
+from collections import deque
 from pathlib import Path
+from typing import NamedTuple
 
 HOME = Path.home()
 # `--replace` anywhere on a tool's command line lets OUT replace an existing file (it is taken off
@@ -33,7 +41,20 @@ REPLACE = "--replace" in sys.argv
 if REPLACE:
     sys.argv = [a for a in sys.argv if a != "--replace"]
 SANDBOX = ["--filesystem=home", "--filesystem=/tmp"]
-ROOTS = (HOME, Path("/tmp"))
+
+
+def _roots() -> tuple[Path, ...]:
+    """Home and /tmp as spelled and as resolved: paths are resolved before they are compared, so a $HOME
+    that is a symlink (or a /tmp that is one) must count in its real place too."""
+    out: list[Path] = []
+    for r in (HOME, Path("/tmp")):
+        for p in (r, r.resolve()):
+            if p not in out:
+                out.append(p)
+    return tuple(out)
+
+
+ROOTS = _roots()
 
 
 class Failed(Exception):
@@ -113,11 +134,18 @@ def resolve(name: str, base: Path, what: str) -> Path:
     return p
 
 
+PLAN_ENDINGS = (".txt", ".plan", ".md")
+
+
 def plan_and_out(args: list[str], plan_first: bool = True) -> list[str]:
     """`make` takes a PLAN and an OUT; tools differ in which comes first (PLAN OUT, or OUT PLAN
     like `edit IN OUT PLAN`). Models trained on one skill write the other order, so put the two
-    first arguments in this tool's order when it's clear which is the plan: lines (a newline), or
-    an existing file opposite a not-yet-existing file name; else a file name opposite words."""
+    first arguments in this tool's order when it's clear which is the plan: lines (a newline) or an
+    existing file, opposite a not-yet-existing file name or a folder (no ending); else a file name or
+    folder opposite words. A missing file named like a plan (.txt .plan .md) in the plan's place is
+    left there, so the tool says "no such file" instead of reading the other file (perhaps the old
+    OUT of a --replace remake) as the plan; it moves only opposite plan words, or as an .md OUT
+    opposite an existing .txt/.plan file."""
     if len(args) < 2:
         return args
     plan, out = (args[0], args[1]) if plan_first else (args[1], args[0])
@@ -125,11 +153,26 @@ def plan_and_out(args: list[str], plan_first: bool = True) -> list[str]:
     def is_plan(a: str) -> bool:
         return "\n" in a or Path(a).expanduser().is_file()
 
-    def file_name(a: str) -> bool:  # out.docx, ~/x/y.png: one word with an ending
-        return "\n" not in a and " " not in a and bool(re.fullmatch(r"\.[A-Za-z0-9]{1,6}", Path(a).suffix))
+    def one_word(a: str) -> bool:
+        return "\n" not in a and " " not in a
 
-    swap = (is_plan(out) and not is_plan(plan) and file_name(plan)) or \
-           (not is_plan(plan) and not is_plan(out) and file_name(plan) and not file_name(out) and " " in out)
+    def file_name(a: str) -> bool:  # out.docx, ~/x/y.png: one word with an ending
+        return one_word(a) and bool(re.fullmatch(r"\.[A-Za-z0-9]{1,6}", Path(a).suffix))
+
+    def folder(a: str) -> bool:  # ~/texout, /tmp/x/bricks: one path-like word, no ending
+        return one_word(a) and not Path(a).suffix and (a.startswith(("/", "~", ".")) or "/" in a or
+                                                        Path(a).expanduser().is_dir())
+
+    def words(a: str) -> bool:  # plan text, not a file name or a path
+        return "\n" in a or (" " in a and not a.startswith(("/", "~", "./", "../")) and not Path(a).exists())
+
+    ending = Path(plan).suffix.lower()
+    if one_word(plan) and ending in PLAN_ENDINGS and not Path(plan).expanduser().exists():
+        swap = (words(out) and not file_name(out)) or \
+               (ending == ".md" and Path(out).suffix.lower() in (".txt", ".plan") and Path(out).expanduser().is_file())
+    else:
+        swap = (file_name(plan) or folder(plan)) and not is_plan(plan) and \
+               (is_plan(out) or (words(out) and not file_name(out)))
     if swap:
         plan, out = out, plan
     return ([plan, out] if plan_first else [out, plan]) + args[2:]
@@ -196,12 +239,16 @@ class Problems:
         self.items.append(f"{where}: {msg}")
 
     def number(self, d: dict, key: str, where: str, default=None, low=None, high=None):
+        """A finite number: JSON numbers, numeric text ("1.50" -> 1.5, "007" -> 7, "1e3" -> 1000.0) and
+        times (1:05 -> 65.0). NaN and Infinity never pass."""
         v = d.get(key, default)
         if v is None:
             return None
         if isinstance(v, str) and re.fullmatch(r"\d+(:[0-5]?\d){1,2}(\.\d+)?", v):  # 1:05 or 1:02:03.5
             v = sum(float(x) * 60 ** k for k, x in enumerate(reversed(v.split(":"))))
-        if isinstance(v, bool) or not isinstance(v, (int, float)):
+        elif isinstance(v, str) and NUMBER.fullmatch(v.strip()):
+            v = int(v) if re.fullmatch(r"\s*[+-]?\d+\s*", v) else float(v)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
             self.add(where, f"{key} must be a number, not {json.dumps(v)}")
             return default
         if low is not None and v < low:
@@ -266,14 +313,83 @@ def report(chk: Problems, then: str = "saved") -> None:
 
 KV = re.compile(r'\s([A-Za-z_][\w.-]*)=("(?:[^"\\]|\\.)*"|\S+)\s*$')
 LOOSE = re.compile(r'^(.*)\s([A-Za-z_][\w.-]*)=(\S.*)$')  # the LAST key= takes the rest: text=AMMO 42
+NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+class Num(float):
+    """A number written in a way JSON would respell (2.50, 1e3, 1.0): a float everywhere (sums, checks,
+    isinstance(v, float), json.dumps -> 2.5), whose str() and f"{v}" give back the text as written
+    (.raw), so a caption or password made from it keeps every character."""
+
+    def __new__(cls, x: float, raw: str):
+        self = super().__new__(cls, x)
+        self.raw = raw
+        return self
+
+    def __str__(self) -> str:
+        return self.raw
+
+    def __format__(self, spec: str) -> str:
+        return self.raw if not spec else super().__format__(spec)
+
+
+class Int(int):
+    """An integer written in a way JSON would respell (-0): an int everywhere, str() gives .raw."""
+
+    def __new__(cls, x: int, raw: str):
+        self = super().__new__(cls, x)
+        self.raw = raw
+        return self
+
+    def __str__(self) -> str:
+        return self.raw
+
+    def __format__(self, spec: str) -> str:
+        return self.raw if not spec else super().__format__(spec)
 
 
 def value(v: str):
-    """key=value values: JSON when it parses (3.5, true, "a b", [1]), else the text itself."""
+    """key=value values: JSON when it parses (3.5, true, null, "a b", [1]), else the text itself.
+    A number JSON would respell (2.50, 0.50, 1e3, -0) is still a number (a Num or Int: a float/int for
+    every check, sum and json.dumps) whose str() is the text as written, so a caption or password
+    keeps its spelling. NaN and Infinity stay text (no number check accepts them). true and null still
+    become True and None: a tool that wants a setting's exact text uses raw_value()."""
     try:
-        return json.loads(v)
+        x = json.loads(v)
     except json.JSONDecodeError:
         return v
+    if isinstance(x, float) and not math.isfinite(x):
+        return v
+    if isinstance(x, (int, float)) and not isinstance(x, bool) and json.dumps(x) != v:
+        return Num(x, v) if isinstance(x, float) else Int(x, v)
+    return x
+
+
+class Opts(dict):
+    """Settings read off a plan line by settings(): a plain dict of values, plus .raw = {key: the text
+    exactly as written, quotes taken off}. A copy made with dict(...) loses .raw (raw_value() still
+    gives a Num's or Int's spelling)."""
+
+    def __init__(self, *args, **kw) -> None:
+        super().__init__(*args, **kw)
+        self.raw: dict[str, str] = {}
+
+
+def raw_value(opts: dict, key: str, default=None):
+    """A setting's exact text, for settings that are words, not numbers or flags (passwords, captions,
+    text=): `password=1.50` -> "1.50", `text=true` -> "true", `x=null` -> "null". From settings()'s Opts
+    it is the text as written (quotes taken off); from any other dict, a Num/Int's own spelling, or the
+    value written back as text (True -> "true", None -> "null", 2.5 -> "2.5"). default when the key is
+    missing."""
+    raw = getattr(opts, "raw", None)
+    if isinstance(raw, dict) and key in raw:
+        return raw[key]
+    if key not in opts:
+        return default
+    v = opts[key]
+    if isinstance(v, (str, Num, Int)):
+        return str(v)
+    return json.dumps(v, ensure_ascii=False)
 
 
 def unquote(s: str) -> str:
@@ -281,14 +397,19 @@ def unquote(s: str) -> str:
     return s[1:-1] if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'" else s
 
 
-def settings(s: str) -> tuple[dict, str]:
-    """Peel key=value settings off the end of a line; return them and what is left."""
-    opts = {}
+def settings(s: str) -> tuple[Opts, str]:
+    """Peel key=value settings off the end of a line; return them (an Opts: a dict, with each setting's
+    exact text in .raw for raw_value()) and what is left."""
+    opts = Opts()
     while True:
         if m := KV.search(s):
-            opts.setdefault(m.group(1), value(m.group(2)))
+            if m.group(1) not in opts:
+                v = value(m.group(2))
+                opts[m.group(1)] = v
+                opts.raw[m.group(1)] = v if m.group(2).startswith('"') and isinstance(v, str) else m.group(2)
         elif m := LOOSE.match(s):  # the rest of the line after the last key= is its value (quotes optional)
-            opts.setdefault(m.group(2), unquote(m.group(3)))
+            if m.group(2) not in opts:
+                opts[m.group(2)] = opts.raw[m.group(2)] = unquote(m.group(3))
             s = m.group(1)
             continue
         else:
@@ -409,10 +530,264 @@ def prose_params(doc: str) -> set[str] | None:
     return names or None
 
 
+# ---------- raw steps that write files ----------
+
+# Command ids are read word by word: parts split on . : /, each part on _ - and camelCase
+# (file.export.quickExportAsPng -> [file] [export] [quick export as png]). The verb is the first word
+# of the last part.
+STRONG_WRITES = {"export", "exports", "dump", "backup", "serialize"}       # anywhere in the last part
+VERB_WRITES = {"publish", "package"}                                       # as the verb only
+AMBIGUOUS = {"save", "bounce", "render", "print", "write"}                 # judged by context (see step_files)
+# after save/bounce/render/print in the same part: it surely makes a file
+TO_FILE = {"as", "copy", "a", "to", "bytes", "version", "frame", "frames", "all", "metadata", "template", "file",
+           "files", "pdf", "png", "jpg", "jpeg", "image", "images", "movie", "video", "booklet",
+           "sidecar", "sidecars", "disk", "mix", "stems", "audio"}
+# where a save/bounce/render keeps its result inside the app (presets, templates, tracks...), when such a
+# word comes before the verb (brush.presets.save, track.bounce) or right after it (savePreset)
+IN_APP = {"preset", "presets", "template", "templates", "style", "styles", "swatch", "swatches", "workspace",
+          "workspaces", "snapshot", "snapshots", "brush", "brushes", "track", "tracks", "selection", "state",
+          "states", "bookmark", "bookmarks", "favorite", "favorites", "shortcut", "shortcuts", "layout", "layouts",
+          "view", "views", "palette", "palettes", "macro", "macros", "keymap", "preview", "previews", "thumbnail",
+          "thumbnails", "clip", "clips", "region", "regions", "cache", "lane", "lanes"}
+FILE_AREAS = {"file", "files", "document", "doc", "project", "workbook", "package", "session", "drawing",
+              "presentation", "deck", "app", "catalog", "library", "disk"}
+# a last part that asks or sets, never writes: export.presets, file.export_formats, export.set, export.add
+# (a layer's export settings), getExportPath
+QUERIES = {"get", "list", "set", "describe", "inspect", "show", "query", "cancel", "clear", "reset", "estimate",
+           "validate", "can", "is", "has", "choose", "pick", "toggle", "enable", "disable", "open", "close",
+           "add", "update", "remove", "delete", "check"}
+QUERY_ENDS = {"status", "settings", "options", "formats", "format", "info", "list", "presets", "profiles",
+              "defaults", "history", "progress", "capabilities", "schema", "path", "paths", "folder", "dir",
+              "name", "names", "size", "types", "kinds", "queue", "jobs", "help", "templates", "imports",
+              "preferences"}
+# an earlier part that holds preferences: pref.autoSave, script.settings.save set options, write no file
+PREFS = {"pref", "prefs", "preference", "preferences", "settings", "setting", "config"}
+# a word of the last part that reads files (import, place, insertPicture, styles.copyFrom), or asks
+READ_VERBS = {"import", "imports", "open", "load", "read", "place", "insert", "inspect", "browse", "relink", "scan",
+              "probe", "add", "link", "attach", "embed", "from", "replace", "change", "apply", "bind", "reuse",
+              "get", "list", "describe", "show", "query", "find", "check", "estimate", "validate", "compare", "info"}
+# a doc sentence that says the command writes a file: "writes a .lccurve JSON file", "replaces an existing
+# output", "(writes the contents there)", "saves it to disk"
+WRITE_DOC = re.compile(
+    r"\b(?:writes|saves|exports|dumps|renders|bounces|overwrites)\s(?!\s*(?:nothing|no\b))"
+    r"[^.;→\n]{0,60}?"
+    r"(?:\bfiles?\b(?!')|\bfolders?\b(?!')|\bsidecars?\b|\bdisk\b|\bthere\b|\bpath\b|(?<![\w.])\.[a-z][a-z0-9]{1,7}\b"
+    r"|\b(?:PDF|PNG|JPE?G|TIFF?|DNG|JSON|CSV|SVG|MP4|WAV|ZIP|XML|HTML)\b)"
+    r"|\breplaces? an existing (?:output|file)"
+    r"|\b(?:creates?|moves?|renames?|deletes?|trash(?:es)?|removes?)\s[^.;→\n]{0,60}?(?<!stay )\bon disk\b(?!\s+stay)",
+    re.I)
+READ_DOC = re.compile(r"\b(?:read|import|open|place|load|inspect|link|embed|relink)(?:s|ing|ed)?\b", re.I)
+# params that name a file or folder: path, paths, file, filename, out, output, dest, target, dir, xxxPath...
+PATH_KEYS = re.compile(r"(?:^|_)(?:paths?|files?|filenames?|out|outputs?|dest|destination|targets?|folders?|"
+                       r"dirs?|directory)$|[a-z](?:Paths?|Files?|Filename|Dir|Directory|Folder|Output|Dest|Destination)$")
+FILE_KEYS = re.compile(r"(?:^|_)(?:files?|filenames?|out|outputs?|dest|destination)$|[a-z](?:Files?|Filename|Output)$")
+MEDIA = ("png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "psd", "svg", "pdf", "json", "txt", "md", "csv",
+         "tsv", "xml", "html", "mp4", "mov", "mkv", "webm", "wav", "mp3", "flac", "ogg", "m4a", "aif", "aiff", "mid",
+         "midi", "zip", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "glb", "gltf", "obj", "stl", "fbx",
+         "exr", "hdr", "dng", "avif", "jxl", "cube", "xmp", "ttf", "otf", "dxf", "dwg", "lut", "icc", "gpl", "lrtemplate")
+
+
+class StepFiles(NamedTuple):
+    writes: str | None   # why the step may write or change a file (None: it doesn't, as far as can be told)
+    reads: list          # existing files it reads, resolved Paths: guard them like inputs
+
+
+def _words(part: str) -> list[str]:
+    """quickExportAsPng -> [quick, export, as, png]; export_png -> [export, png]; PDFExport -> [pdf, export]."""
+    out = []
+    for chunk in re.split(r"[_\-\s]+", part):
+        out += re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", chunk)
+    return [w.lower() for w in out]
+
+
+def _writer_verb(ident: str, doc: str = "") -> str | None:
+    """The part of a command id that says it writes a file, as written (keyword.export -> "export",
+    file.saveACopy -> "saveACopy", file.export.artboardsToPdf -> "export"), or None. See step_files."""
+    raw = [x for x in re.split(r"[.:/]", ident) if x]
+    parts = [_words(x) for x in raw]
+    if not parts or not parts[-1]:
+        return None
+    if len(parts) == 1 and len(parts[0]) > 1 and parts[0][0] not in AMBIGUOUS | STRONG_WRITES | VERB_WRITES:
+        parts = [parts[0][:1], parts[0][1:]]           # doc_export_text: the first word names the area
+        raw = [raw[0], raw[0]]
+    last, before = parts[-1], [w for p in parts[:-1] for w in p]
+    if last[0] in QUERIES or last[-1] in QUERY_ENDS:
+        return None
+    if any(w in STRONG_WRITES for w in last):
+        return raw[-1]
+    if last[0] in VERB_WRITES and not any(x in PREFS for x in before):
+        return raw[-1]
+    names = param_names(doc) if doc.strip()[:1] == "{" else None
+    if doc.strip().startswith("{}"):
+        names = set()
+
+    def kept_in_app(area: list[str]) -> bool:
+        """No file-ish word before the verb, a known parameter list with no file parameter, and a doc
+        that doesn't say it writes one: kept in the app (keyword.saveSet {name}, automation.write_range)."""
+        return not any(x in FILE_AREAS for x in area) and names is not None and \
+            not any(PATH_KEYS.search(n) for n in names) and not WRITE_DOC.search(doc)
+
+    # one lowercase word (CAD's saveas, qsave, exportpdf, tableexport, wblock)
+    if len(last) == 1 and (m := re.search(r"export|saveas|savecopy|^q?save$|wblock$", last[0])) and \
+            last[0] not in STRONG_WRITES | AMBIGUOUS and not kept_in_app(before):
+        return raw[-1].lstrip("-")
+    for i, w in enumerate(last):
+        if w not in AMBIGUOUS or (i and w in ("print", "render", "write")):
+            continue
+        nxt = last[i + 1] if i + 1 < len(last) else None
+        area = before + last[:i]
+        if any(x in PREFS for x in before):
+            continue
+        if nxt in TO_FILE and nxt != "template" and w != "write":
+            return raw[-1]
+        if kept_in_app(area):
+            continue
+        if nxt == "template":
+            return raw[-1]
+        if nxt in IN_APP or (nxt and w == "print"):
+            continue
+        # bare (or another word after it): in the app when an in-app word is the object (after the last
+        # file-ish word: document.presets.save, file.export.presets.save), else a file
+        cut = max((k for k, x in enumerate(area) if x in FILE_AREAS), default=-1)
+        if not any(x in IN_APP for x in area[cut + 1:]):
+            return raw[-1]
+    # export (or saveAs) in an earlier part: file.export.artboardsToPdf, unless an in-app word follows it
+    for k, p in enumerate(parts[:-1]):
+        if any(w in STRONG_WRITES for w in p):
+            later = [w for q in parts[k + 1:] for w in q]
+            if not any(w in IN_APP for w in later):
+                return raw[k]
+    return None
+
+
+def _looks_like_path(key: str, v, doc: str, base: Path) -> bool:
+    """Is this param value a file name? A /, ~ or ./ start, a known file ending (.png, .json...), a/b whose
+    folder a exists, or (for file=, out=... keys, or when the doc speaks of files) any short ending.
+    transform/position, Frame 1/Circle and layer.opacity are not."""
+    if not isinstance(v, str) or not v.strip() or "\n" in v:
+        return False
+    if v.startswith(("/", "~", "./", "../")):
+        return True
+    end = re.search(r"(?<=[^.\s/])\.([A-Za-z][A-Za-z0-9]{0,11})$", v)
+    if end and end.group(1).lower() in MEDIA:
+        return True
+    if "/" in v:
+        try:
+            return (base / v).parent.is_dir()
+        except (OSError, ValueError):
+            return True
+    if end and " " not in v:
+        return bool(FILE_KEYS.search(key) or re.search(r"\bfiles?\b|(?<![\w.])\.%s\b" % re.escape(end.group(1)),
+                                                       doc, re.I))
+    return False
+
+
+def step_files(ident: str, params, doc=None, inputs=(), base: Path | None = None) -> StepFiles:
+    """What a raw `step ID key=value` does to files, judged conservatively (a guess errs toward writes).
+
+    ident: the command id. params: its params (a dict; anything else is not looked into). doc: the
+    command's description or prose signature from the app's own command list (a str), or None.
+    inputs: the plan's input files (paths or str): only used to word the reason. base: the folder
+    relative paths are read from (default: the current folder).
+
+    `writes` is a plain reason (no line number, no "leave out") when the step may write or change a file:
+    1. its id says so (words split on . _ - and camelCase; the verb is the first word of the last part):
+       - export/dump/backup/serialize anywhere in the last part (keyword.export, file.export_png,
+         layer.quickExportAsPng), or the verb write/publish/package/archive/bake;
+       - export in an earlier part (file.export.artboardsToPdf), unless an in-app word follows it;
+       - save/bounce/render (and print as the verb) followed by As/Copy/To/File/Pdf/Template/Mix...
+         (saveAs, saveACopy, file.saveTemplate, printPdf, file.bounce_mix), or bare, unless an in-app word
+         (preset(s), template(s), style, swatch, workspace, track, selection, view...) is its object:
+         before it and after any file-ish word (brush.presets.save, document.presets.save,
+         print.template.save, track.bounce), or right after it (savePreset, saveSelection);
+       - never when the last part asks or sets (get/list/set/describe..., or ends in status, settings,
+         options, formats, presets, path...: export.presets, file.export_formats, print.set);
+    2. else, for a command that doesn't read files, its doc says it writes, saves, exports, renders or
+       overwrites a file/folder/.ext/JSON/PDF/sidecar/path/"there", or "replaces an existing output";
+    3. else a path-like param (path, paths, file, filename, out, output, dest, destination, target(s),
+       folder, dir, directory, xxxPath, xxx_file...; the value must look like a file name: a / ~ or ./
+       start, a known file ending, a/b with an existing folder a, or any ending for file=/out=... keys)
+       names a file and the command is not a reading one: a missing file would be written, an existing
+       one (an input or not) might be changed. A reading command (a verb import/open/load/read/place/
+       insert/inspect/browse/relink/scan/probe/add/link/attach/embed/from, or a doc that says it reads/
+       imports/opens/places/loads/inspects/links/embeds) may name existing files: they come back in
+       `reads`, so the tool guards them as inputs; a missing one is left for the app to report.
+    `writes` is None when nothing above holds. In-app preset/template saves with no file param pass."""
+    p = params if isinstance(params, dict) else {}
+    doc = doc if isinstance(doc, str) else ""
+    if verb := _writer_verb(ident, doc):
+        return StepFiles(f'it writes files (its name says "{verb}")', [])
+    words = [w for x in re.split(r"[.:/]", ident) for w in _words(x)]
+    last = _words(re.split(r"[.:/]", ident)[-1])
+    reading = any(w in READ_VERBS for w in last) or any(w in ("import", "imports") for w in words) or \
+        (len(last) == 1 and bool(re.search(r"import|load|attach|insert|open", last[0])))
+    if not reading and (m := WRITE_DOC.search(doc)):
+        said = re.split(r"\s*(?:→|->|;|\n|\.\s)", doc[m.start():])[0].strip()[:100]
+        return StepFiles(f'it writes files (its description: "{said}")', [])
+    reading = reading or bool(READ_DOC.search(doc))
+    base = base or Path.cwd()
+    ins = []
+    for i in inputs or ():
+        try:
+            ins.append(Path(os.path.expanduser(str(i))).resolve())
+        except (OSError, RuntimeError, ValueError):
+            pass
+    reads: list[Path] = []
+    for key in sorted(p):
+        if not PATH_KEYS.search(key):
+            continue
+        for v in (p[key] if isinstance(p[key], list) else [p[key]]):
+            if not _looks_like_path(key, v, doc, base):
+                continue
+            try:
+                f = Path(os.path.expanduser(v))
+                f = (f if f.is_absolute() else base / f).resolve()
+                there = f.exists()
+            except (ValueError, OSError, RuntimeError) as e:  # a NUL in the name, a symlink loop...
+                return StepFiles(f"{key}={v!r} is not a usable file name ({e})", [])
+            if reading:
+                if there and f not in reads:
+                    reads.append(f)
+            elif not there:
+                return StepFiles(f"{key}={v} names a file that doesn't exist yet, so the step would write it", [])
+            elif f in ins or any(i.exists() and os.path.samefile(f, i) for i in ins):
+                return StepFiles(f"{key}={v} is one of the input files, and this step (not one that reads files) "
+                                 "might change it", [])
+            else:
+                return StepFiles(f"{key}={v} is a file this plan doesn't read, and the step might change it", [])
+    return StepFiles(None, reads)
+
+
+def step_writes(ident: str, params, doc=None, inputs=(), base: Path | None = None) -> str | None:
+    """Why a raw step may write a file, or None: step_files(...).writes (see there for the rules)."""
+    return step_files(ident, params, doc, inputs, base).writes
+
+
+def command_doc(schema) -> str | None:
+    """A command's doc text from its entry in an app's command list: a prose signature/description
+    string, or a JSON-schema dict's "description". None when there is none."""
+    if isinstance(schema, str):
+        return schema
+    if isinstance(schema, dict) and isinstance(schema.get("description"), str):
+        return schema["description"]
+    return None
+
+
 def check_steps(steps: list[dict], commands: dict, chk: Problems, refuse: tuple[str, ...] = (),
-                refuse_msg: str = "", lookup: str = "find WORD", hint=None) -> None:
+                refuse_msg: str = "", lookup: str = "find WORD", hint=None, inputs=None,
+                refuse_writes: bool | None = None, base: Path | None = None) -> None:
     """Each step's id against the app's command list ({id: schema}), and its parameter names.
-    hint(word, choices) words the did-you-mean (did_you_mean unless a tool knows its names better)."""
+    hint(word, choices) words the did-you-mean (did_you_mean unless a tool knows its names better).
+
+    Files: a step that step_files() says may write or change a file is refused
+    (`line N: leave out "ID": REASON; only OUT is saved, and no other file is changed`) and its params
+    are not checked further. refuse_writes=None (the default) does this for every command whose doc is
+    known (command_doc(): a prose signature string, or a schema's "description"); True for every
+    command (an id-only judgement where there is no doc); False never (for a tool that lets raw steps
+    write files and guards each one as an output itself, with guard_outputs). inputs: the plan's input
+    files; given as a list, the existing files reading steps name are appended to it (resolved Paths, no
+    repeats) so the tool can pass it to guard_outputs; a tuple is read but not added to. base: the folder
+    relative paths are read from (the plan's folder; default the current one)."""
     hint = hint or did_you_mean
     for s in steps:
         where, ident = s["_where"], s["id"]
@@ -422,6 +797,15 @@ def check_steps(steps: list[dict], commands: dict, chk: Problems, refuse: tuple[
         if ident not in commands:
             chk.add(where, f'no command "{ident}"{hint(ident, commands) or "; look it up with: " + lookup}')
             continue
+        doc = command_doc(commands[ident])
+        if refuse_writes or (refuse_writes is None and doc is not None):
+            files = step_files(ident, s["params"], doc, inputs or (), base)
+            if files.writes:
+                chk.add(where, f'leave out "{ident}": {files.writes}; only OUT is saved, and no other file '
+                               "is changed")
+                continue
+            if isinstance(inputs, list):
+                inputs.extend(f for f in files.reads if f not in inputs)
         allowed = param_names(commands[ident])
         if allowed and isinstance(s["params"], dict):
             for k in sorted(set(s["params"]) - allowed):
@@ -432,66 +816,130 @@ def check_steps(steps: list[dict], commands: dict, chk: Problems, refuse: tuple[
 # ---------- MCP over stdio (most apps' headless server) ----------
 
 class Mcp:
-    def __init__(self, cmd: list[str], app: App | None = None) -> None:
-        self.app = app
+    """An app's MCP server on stdio, one process for a whole job.
+
+    Mcp(cmd, app=None, timeout=900): timeout is how many seconds one call may wait for its answer; every
+    call (rpc, tool, tool_json, image, tools) also takes timeout= for itself. A call that gets no answer
+    in time stops the app and fails plainly, naming the call. The app's stderr is read in the background
+    (its last 200 lines kept for messages), so a chatty app never blocks on a full pipe; stdout lines that
+    are not JSON-RPC are log noise, skipped (and shown if the app stops). close() ends the process."""
+
+    def __init__(self, cmd: list[str], app: App | None = None, timeout: float = 900) -> None:
+        self.app, self.timeout = app, timeout
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                         text=True, bufsize=1)
+                                         text=True, bufsize=1, errors="replace")
         except FileNotFoundError:
             fail("flatpak is not installed")
-        self.n = 0
+        self.n, self.eof = 0, False
+        self.err: deque[str] = deque(maxlen=200)
+        self.noise: deque[str] = deque(maxlen=50)
+        self.lines: queue.Queue = queue.Queue()
+        self._err_reader = threading.Thread(target=self._drain, args=(self.proc.stderr, self.err.append), daemon=True)
+        self._err_reader.start()
+        threading.Thread(target=self._drain, args=(self.proc.stdout, self.lines.put, True), daemon=True).start()
         self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
                                 "clientInfo": {"name": "artcraft-skills-lite", "version": "1"}})
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def _drain(self, stream, put, mark_end: bool = False) -> None:
+        try:
+            for line in stream:
+                put(line.rstrip("\n") if not mark_end else line)
+        except (OSError, ValueError):
+            pass
+        if mark_end:
+            self.lines.put(None)
 
     def send(self, msg: dict) -> None:
         self.proc.stdin.write(json.dumps(msg) + "\n")
         self.proc.stdin.flush()
 
-    def rpc(self, method: str, params: dict) -> dict:
+    @staticmethod
+    def _what(method: str, params: dict) -> str:
+        if method != "tools/call":
+            return method
+        args = params.get("arguments") or {}
+        sub = next((args[k] for k in ("command", "id", "name") if isinstance(args.get(k), str)), "")
+        return f"tools/call {params.get('name')}" + (f" ({sub})" if sub else "")
+
+    def _stopped(self) -> None:
+        self._err_reader.join(timeout=2)
+        err = "\n".join(self.err)
+        if self.app:
+            self.app.check_installed(err)
+        last = next((ln.strip() for ln in reversed(self.err) if ln.strip()), "no message")
+        said = f"; its last output: {self.noise[-1]}" if self.noise else ""
+        fail(f"the app's MCP server stopped: {last}{said}")
+
+    def rpc(self, method: str, params: dict, timeout: float | None = None) -> dict:
         self.n += 1
+        wait = timeout or self.timeout
+        deadline = time.monotonic() + wait
         try:
             self.send({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params})
-            while True:
-                line = self.proc.stdout.readline()
-                if not line:
-                    break
+        except (BrokenPipeError, OSError, ValueError):
+            self.eof = True
+        while not self.eof:
+            try:
+                line = self.lines.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                self.proc.kill()
+                self.eof = True
+                fail(f"{self._what(method, params)} got no answer in {fmt(wait)} s, so the app was stopped and "
+                     "nothing more was done: try a smaller job")
+            if line is None:
+                self.eof = True
+                break
+            try:
                 reply = json.loads(line)
-                if reply.get("id") == self.n:
-                    break
-        except BrokenPipeError:
-            line = ""
-        if not line:
-            err = self.proc.stderr.read()
-            if self.app:
-                self.app.check_installed(err)
-            fail("the app's MCP server stopped: " + ((err or "").strip().splitlines() or ["no message"])[-1])
-        if "error" in reply:
-            raise Failed(reply["error"].get("message", str(reply["error"])))
-        return reply["result"]
+            except ValueError:
+                reply = None
+            if not isinstance(reply, dict):
+                if line.strip():
+                    self.noise.append(line.strip()[:300])
+                continue
+            if reply.get("id") == self.n:
+                if "error" in reply:
+                    err = reply["error"]
+                    raise Failed(err.get("message", str(err)) if isinstance(err, dict) else str(err))
+                return reply.get("result") or {}
+        self._stopped()
 
-    def tool(self, name: str, args: dict) -> dict:
-        res = self.rpc("tools/call", {"name": name, "arguments": args})
+    def tool(self, name: str, args: dict, timeout: float | None = None) -> dict:
+        res = self.rpc("tools/call", {"name": name, "arguments": args}, timeout)
         res["text"] = "\n".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
         if res.get("isError"):
             raise Failed(res["text"].strip().removeprefix("error: ") or "failed")
         return res
 
-    def tool_json(self, name: str, args: dict):
-        text = self.tool(name, args)["text"]
+    def tool_json(self, name: str, args: dict, timeout: float | None = None):
+        text = self.tool(name, args, timeout)["text"]
         try:
             return json.loads(text)
         except json.JSONDecodeError:
             return text
 
-    def image(self, name: str, args: dict) -> bytes:
-        for c in self.tool(name, args).get("content", []):
+    def image(self, name: str, args: dict, timeout: float | None = None) -> bytes:
+        for c in self.tool(name, args, timeout).get("content", []):
             if c.get("type") == "image":
                 return base64.b64decode(c["data"])
         raise Failed("no picture came back")
 
-    def tools(self) -> list[dict]:
-        return self.rpc("tools/list", {}).get("tools", [])
+    def tools(self, timeout: float | None = None) -> list[dict]:
+        return self.rpc("tools/list", {}, timeout).get("tools", [])
+
+    def close(self, wait: float = 10) -> None:
+        """End the server: close its stdin, wait up to `wait` seconds, then kill it."""
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.proc.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
 
 
 # ---------- the open app's control channel ----------
@@ -706,22 +1154,66 @@ def sheet(frames: list[tuple[int, int, list]], cols: int, gap: int = 4) -> tuple
 
 # ---------- sound without ears (16-bit PCM WAV) ----------
 
+WAV_BLOCK = 1 << 16  # frames read at a time
+
+
 def wav_levels(path: Path, windows: int = 0) -> dict:
-    """Length, peak and RMS (dBFS) of a 16/24/32-bit PCM WAV; with windows=N, also N RMS slices."""
-    import math
+    """Length, peak and RMS (dBFS) of a 16/24/32-bit PCM WAV; with windows=N, also N RMS slices
+    (each len(samples) // N samples long, every channel's samples counted). Read in blocks of
+    WAV_BLOCK frames, so a long file costs little memory: {seconds, rate, channels, bits, peak_db,
+    rms_db[, slices_db]}."""
+    import array
+    import operator
     import wave
-    with wave.open(str(path), "rb") as f:
-        ch, width, rate, n = f.getnchannels(), f.getsampwidth(), f.getframerate(), f.getnframes()
-        raw = f.readframes(n)
-    if width not in (2, 3, 4):
-        raise Failed(f"{path.name}: {8 * width}-bit WAV is not supported")
-    full = float(2 ** (8 * width - 1))
-    vals = [int.from_bytes(raw[i:i + width], "little", signed=True) for i in range(0, len(raw) - width + 1, width)]
     db = lambda x: 20 * math.log10(x) if x > 0 else -120.0  # noqa: E731
-    rms = lambda v: math.sqrt(sum(x * x for x in v) / len(v)) / full if v else 0.0  # noqa: E731
+    with open(path, "rb") as fh, wave.open(fh, "rb") as f:
+        ch, width, rate, n = f.getnchannels(), f.getsampwidth(), f.getframerate(), f.getnframes()
+        if width not in (2, 3, 4):
+            raise Failed(f"{path.name}: {8 * width}-bit WAV is not supported")
+        # the samples there are: the header's count, or fewer when the file is cut short
+        there = min(n, max(0, (os.fstat(fh.fileno()).st_size - fh.tell()) // (ch * width))) * ch
+        # 24-bit samples are widened to 32 bits (shifted up 8): their ratios to full scale stay exact
+        full = float(2 ** (15 if width == 2 else 31))
+        kind = "h" if width == 2 else next(t for t in "ilq" if array.array(t).itemsize == 4)
+        total_samples = 0
+        squares, peak = 0, 0
+        step = max(1, there // windows) if windows else 0
+        sl_sq = [0] * windows
+        sl_len = [0] * windows
+        while True:
+            raw = f.readframes(WAV_BLOCK)
+            if not raw:
+                break
+            if width == 3:
+                raw = raw[:len(raw) - len(raw) % 3]
+                wide = bytearray(len(raw) // 3 * 4)
+                wide[1::4], wide[2::4], wide[3::4] = raw[0::3], raw[1::3], raw[2::3]
+                raw = wide
+            else:
+                raw = raw[:len(raw) - len(raw) % width]
+            a = array.array(kind)
+            a.frombytes(bytes(raw))
+            if sys.byteorder == "big":
+                a.byteswap()
+            if not a:
+                continue
+            peak = max(peak, max(a), -min(a))
+            sq = sum(map(operator.mul, a, a))
+            squares += sq
+            start = total_samples
+            total_samples += len(a)
+            if windows:
+                k = start // step
+                while k < windows and k * step < total_samples:
+                    lo, hi = max(k * step, start), min((k + 1) * step, total_samples)
+                    if lo < hi:
+                        part = a[lo - start:hi - start]
+                        sl_sq[k] += sq if len(part) == len(a) else sum(map(operator.mul, part, part))
+                        sl_len[k] += hi - lo
+                    k += 1
+    rms = lambda s, c: math.sqrt(s / c) / full if c else 0.0  # noqa: E731
     out = {"seconds": n / rate, "rate": rate, "channels": ch, "bits": 8 * width,
-           "peak_db": db(max((abs(x) for x in vals), default=0) / full), "rms_db": db(rms(vals))}
+           "peak_db": db(peak / full), "rms_db": db(rms(squares, total_samples))}
     if windows:
-        step = max(1, len(vals) // windows)
-        out["slices_db"] = [db(rms(vals[i:i + step])) for i in range(0, step * windows, step)]
+        out["slices_db"] = [db(rms(sl_sq[k], sl_len[k])) for k in range(windows)]
     return out

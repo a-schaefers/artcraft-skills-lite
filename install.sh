@@ -6,7 +6,7 @@
 #   SKILL       photocraft-lite, filmcraft-lite, lightcraft-lite, ... (default: all; see all_skills)
 #   no --claude/--opencode: both
 #   --skip-app  don't touch Flatpak (the apps are already installed)
-#   --force     replace a skill folder of the same name that this script didn't make
+#   --force     replace a skill folder or command of the same name that this script didn't make
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")" && pwd)"
@@ -94,10 +94,17 @@ for name in "${wanted[@]}"; do
     fi
   fi
 
-  # 3. The command, a link into this clone (a git pull updates it).
+  # 3. The command, a link into this clone (a git pull updates it). Only our own link (into this
+  #    clone, or an older clone's $name/scripts/$script) is replaced, unless --force.
   chmod 755 "$skill/scripts/$script"
-  ln -sfn "$skill/scripts/$script" "$HOME/.local/bin/$name"
-  echo "command: $HOME/.local/bin/$name"
+  cmd="$HOME/.local/bin/$name"
+  if { [ -e "$cmd" ] || [ -L "$cmd" ]; } && ! $force && \
+     ! { [ -L "$cmd" ] && case "$(readlink "$cmd")" in */"$name/scripts/$script") true ;; *) false ;; esac; }; then
+    echo "skip $cmd: something else is there (use --force to replace it)" >&2
+  else
+    ln -sfn "$skill/scripts/$script" "$cmd"
+    echo "command: $cmd"
+  fi
 
   # 4. The skill. Claude Code: a link into this clone. OpenCode: a copy (its scan of linked
   #    skill folders isn't verified), refreshed by running this script again after a pull.
