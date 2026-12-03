@@ -166,6 +166,31 @@ class Headless(unittest.TestCase):
             self.assertIn("never overwritten", r.stdout)
         self.assertEqual(self.fig.read_bytes(), pic)
 
+    def test_page_files_and_linked_pictures_are_never_overwritten(self):
+        pic = self.fig.read_bytes()
+        p1 = self.tmp / "p-1.png"  # a 2-page p.png is saved as p-1.png, p-2.png: p-1.png is the plan's picture
+        shutil.copy(self.fig, p1)
+        r = dc("make", self.tmp / "p.png", f"page A6 pages=2\nimage {p1}\npage 2\ntext two", "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{p1} is one of the input files", r.stdout)
+        self.assertIn("one file per page", r.stdout)
+        self.assertEqual(p1.read_bytes(), pic)
+        self.assertFalse((self.tmp / "p-2.png").exists())
+        story = self.tmp / "s.txt"  # one page in the plan, more once the story flows: still refused
+        story.write_text("\n".join("Lorem ipsum dolor sit amet, consectetur adipiscing elit. " * 6 for _ in range(12)))
+        r = dc("make", self.tmp / "p.png", f"page A6\nimage {p1} h=20mm\nstory {story} flow=true", "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{p1} is one of the input files", r.stdout)
+        self.assertEqual(p1.read_bytes(), pic)
+        self.assertFalse((self.tmp / "p-2.png").exists())
+        doc = self.tmp / "d.designcraft"  # the document links its picture: edit and sheet never write over it
+        self.assertEqual(dc("make", doc, f"page A6\nimage {self.fig}").returncode, 0)
+        for args in (("edit", doc, self.fig, ""), ("sheet", doc, self.fig)):
+            r = dc(*args, "--replace")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn(f"{self.fig} is one of the input files", r.stdout)
+            self.assertEqual(self.fig.read_bytes(), pic)
+
     def test_edit_replaces_text_and_converts(self):
         src = self.tmp / "a.designcraft"
         self.assertEqual(dc("make", src, "page A5\ntext Saturday 14 June style=subhead").returncode, 0)

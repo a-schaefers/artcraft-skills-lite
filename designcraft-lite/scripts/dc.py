@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (SANDBOX, App, Failed, Mcp, Problems, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
-                  fail, fmt, out_path, parse_step, plan_lines, read_plan_text, refuse_existing, report,
+                  fail, fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report,
                   resolve, settings, sheet, warn)
 
 APP = App("ai.storyteller.designcraft", "designcraft-cli")
@@ -1518,7 +1518,45 @@ def outputs_for(dst: Path, n: int, pages: list[int] | None) -> list[Path]:
     return [dst]
 
 
-def save(eng: Engine, dst: Path, out: dict, unit: str, bleed: float) -> str:
+def plan_inputs(plan: Plan) -> list[Path]:
+    """Every file the plan reads: its pictures, stories, and any path= given to a raw step."""
+    found = list(plan.files)
+    for s in plan.steps:
+        for k, v in (s["params"].items() if isinstance(s["params"], dict) else ()):
+            if k.lower() in ("path", "file", "src", "source") and isinstance(v, str) and v:
+                p = Path(os.path.expanduser(v))
+                found.append(p if p.is_absolute() else plan.base / p)
+    return found
+
+
+def linked_files(eng: Engine) -> list[Path]:
+    """The pictures and stories the open document links to: it reads them, so they are inputs too."""
+    found = []
+    for cmd in ("links.list", "story.links"):
+        try:
+            r = eng.run(cmd)
+        except Failed:
+            continue
+        for ln in r if isinstance(r, list) else []:
+            if isinstance(ln, dict) and isinstance(ln.get("path"), str) and ln["path"]:
+                found.append(Path(ln["path"]))
+    return found
+
+
+def guard(dst: Path, targets: list[Path], inputs) -> None:
+    """Before anything is written: no file the save makes may be an input (even with --replace), and an
+    existing one needs --replace. A page file (OUT-1.png...) that is an input says why it is written."""
+    ins = [Path(p).expanduser().resolve() for p in inputs]
+    for t in targets:
+        t = t.resolve()
+        if t != dst and (t in ins or (t.exists() and any(i.exists() and os.path.samefile(t, i) for i in ins))):
+            fail(f"{t} is one of the input files: pick a new name for OUT, inputs are never overwritten "
+                 f"({dst.name} has several pages, so it is saved one file per page: "
+                 f"{', '.join(x.name for x in targets)})")
+    guard_outputs(targets, ins)
+
+
+def save(eng: Engine, dst: Path, out: dict, unit: str, bleed: float, inputs=()) -> str:
     """Write OUT by its ending; return the facts for `saved OUT (...)`."""
     doc = eng.inspect()
     n = page_count(doc)
@@ -1526,6 +1564,8 @@ def save(eng: Engine, dst: Path, out: dict, unit: str, bleed: float) -> str:
     pages = page_numbers(out["pages"]) if out.get("pages") else None
     if pages and max(pages) > n:
         fail(f"output pages={out['pages']}: the document has {n} page(s)")
+    targets = outputs_for(dst, n, pages)  # the pages may have grown (flow=true): checked again on the real ones
+    guard(dst, targets, list(inputs) + linked_files(eng))
     s = doc["settings"]
     size = f"{fmt(round(s['pageWidth']))}x{fmt(round(s['pageHeight']))} px" if unit == "px" else \
         f"{to_mm(s['pageWidth'])}x{to_mm(s['pageHeight'])} mm"
@@ -1557,10 +1597,7 @@ def save(eng: Engine, dst: Path, out: dict, unit: str, bleed: float) -> str:
         return f"{r.get('pages', n)} page(s), {size}{', ' + ', '.join(extra) if extra else ''}, {dst.stat().st_size // 1024} KB"
     if ext in (".png", ".jpg", ".jpeg"):
         dpi = float(out.get("dpi", 72 if unit == "px" else 150))
-        targets = outputs_for(dst, n, pages)
         nums = pages or list(range(1, n + 1))
-        for t in targets:
-            refuse_existing(t)
         STATE.mkdir(parents=True, exist_ok=True)
         if ext == ".png":
             for num, t in zip(nums, targets):
@@ -1647,7 +1684,10 @@ def app_checks(plan: Plan, eng: Engine, chk: Problems) -> None:
 def cmd_make(out: str, plan_arg: str) -> None:
     eng = Engine()
     plan = load_plan(plan_arg, eng)
-    dst = out_path(out, [Path(p).resolve() for p in plan.files], OUTS)  # an input is refused before "already exists"
+    ins = [p.resolve() for p in plan_inputs(plan)]
+    dst = out_path(out, ins, OUTS)  # an input is refused before "already exists"
+    guard(dst, outputs_for(dst, plan.pages, page_numbers(plan.output["pages"]) if plan.output.get("pages") else None),
+          ins)  # every page file, before the build
     for n in plan.output.get("_notes", []):
         print("note: " + n)
     b = Build(eng, plan)
@@ -1655,7 +1695,7 @@ def cmd_make(out: str, plan_arg: str) -> None:
     b.build()
     for w in b.report(dst, plan.output):
         warn(w)
-    facts = save(eng, dst, plan.output, b.unit, b.bleed)
+    facts = save(eng, dst, plan.output, b.unit, b.bleed, ins)
     eng.close()
     print(saved_line(dst, facts))
 
@@ -1669,7 +1709,8 @@ def cmd_edit(src: str, out: str, plan_arg: str) -> None:
         fail(f"IN must be {' '.join(OPENS)}; a picture or PDF goes in a new document: make OUT with image FILE")
     eng = Engine()
     plan = load_plan(plan_arg, eng, edit=True)
-    dst = out_path(out, [inp] + [Path(p).resolve() for p in plan.files], OUTS)
+    ins = [inp] + [p.resolve() for p in plan_inputs(plan)]
+    dst = out_path(out, ins, OUTS)
     try:
         before = eng.run("document.list")
         eng.run("file.open", path=str(inp))
@@ -1677,12 +1718,15 @@ def cmd_edit(src: str, out: str, plan_arg: str) -> None:
             eng.run("file.close", index=d["index"])
     except Failed as e:
         fail(f"DesignCraft could not open {inp.name}: {e}")
+    pages = page_numbers(plan.output["pages"]) if plan.output.get("pages") else None
+    ins += linked_files(eng)  # the document's own pictures are inputs too
+    guard(dst, outputs_for(dst, max([page_count(eng.inspect())] + (pages or [])), pages), ins)
     b = Build(eng, plan, edit_doc=True)
     b.open_document()
     b.build()
     for w in b.report(dst, plan.output):
         warn(w)
-    facts = save(eng, dst, plan.output, b.unit, bleed_of(eng))
+    facts = save(eng, dst, plan.output, b.unit, bleed_of(eng), ins)
     eng.close()
     print(saved_line(dst, facts))
 
@@ -1828,6 +1872,7 @@ def cmd_sheet(f: str, out: str) -> None:
         open_any(eng, p)
     except Failed as e:
         fail(f"DesignCraft could not open {p.name}: {e}")
+    guard(dst, [dst], [p] + linked_files(eng))  # a document's linked pictures are never written over
     doc = eng.inspect()
     s = doc["settings"]
     n = page_count(doc)

@@ -30,6 +30,10 @@ The plan words handle all of these. They matter when you write `step` lines.
   does not use the empty columns left on the current page. Put a `more` frame there yourself.
 - **Small pictures print soft:** `warning: line 5: figure.png: effective 66 ppi (< 150)` on PDFs.
   Use a bigger picture or a smaller frame; PNG/JPG previews don't warn.
+- **A many-page PNG/JPG writes OUT-1.png, OUT-2.png...**, so `make p.png` with `image p-1.png`
+  would write over its own picture. Refused, even with `--replace`: `p-1.png is one of the input
+  files ... (p.png has several pages, so it is saved one file per page: p-1.png, p-2.png)`. A
+  `.designcraft` links its pictures, so they count as inputs for `edit` and `sheet` too.
 - **Export and save steps are refused** (`leave out "file.exportPdf": OUT's ending decides the file`).
 - **The open app:** killing the `flatpak` process alone leaves the window open; `quit` closes the
   whole process group that `start` began. Never close DesignCraft windows you did not start.

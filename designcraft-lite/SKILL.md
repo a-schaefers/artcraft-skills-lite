@@ -15,7 +15,8 @@ in the shell. It prints a few plain lines and exits 0 on success, 1 on failure. 
 ## Rules
 
 1. Never overwrite the user's files. Always save to a new file name. The tool refuses an OUT that
-   already exists; when you remake your own output after a fix, add `--replace`.
+   already exists; when you remake your own output after a fix, add `--replace`. It never writes
+   over a file the job reads (a plan picture, a document's linked picture), even with `--replace`.
 2. Use only `designcraft-lite`. Do not write your own Python, HTML or ImageMagick code.
 3. When `make` reports problems, fix those lines in the plan and run it again. Never
    write a program to repair a plan: rewrite the plan.
