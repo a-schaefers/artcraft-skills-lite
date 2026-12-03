@@ -117,11 +117,14 @@ The tools run whichever install of an app they find, in this order:
    set;
 2. the Flatpak `ai.storyteller.<app>`, for your user or the whole system;
 3. `<app>-cli` and `<app>` on your PATH: the release's .deb, .rpm or Arch package (they
-   install to `/usr/bin`), or an unpacked .tar.gz whose `bin/` is on PATH;
+   install to `/usr/bin`), an unpacked .tar.gz whose `bin/` is on PATH, or a link to the
+   AppImage (`~/.local/bin/photocraft`);
 4. a release's AppImage (`chmod +x` it) or unpacked .tar.gz folder in `~/Applications`,
-   `~/.local/bin`, `~/.local/opt` or `/opt`, the newest version first. An AppImage is
-   unpacked once into `~/.cache/<app>-lite/appimage/` (only unpacked, nothing run), because
-   not every app's AppImage reaches its CLI.
+   `~/AppImages` (Gear Lever's), `~/.local/bin`, `~/.local/opt` or `/opt`, the newest version
+   first. Its name starts with the app's, in any case: `photocraft-0.23.1-linux-x86_64.AppImage`,
+   `PhotoCraft.AppImage`, `photocraft.appimage`, a folder `photocraft-0.23.1-linux-x86_64/` or
+   `photocraft/`. An AppImage is unpacked once into `~/.cache/<app>-lite/appimage/` (only
+   unpacked, nothing run), because not every app's AppImage reaches its CLI.
 
 Each app's releases are at `github.com/storytold/<app>/releases` (the GitHub column of the
 table). `ARTCRAFT_LITE_INSTALL=flatpak` or `native` (or per app,
@@ -132,7 +135,9 @@ what you can.
 
 macOS: the tools also look for the release's .dmg app in `/Applications` or
 `~/Applications`, with the CLI from its own .zip on PATH or unzipped into
-`~/Applications`. This is untested, as there is no Mac here. Windows isn't supported.
+`~/Applications`; install.sh runs with macOS's own bash and `ln`, and, with no Flatpak there,
+says to install a missing app yourself. This is untested, as there is no Mac here. Windows
+isn't supported.
 
 install.sh never replaces a skill folder it didn't make (unless `--force`), so it won't clash with
 upstream's `photocraft` or `filmcraft` skills: both can be installed, under different names. A good split

@@ -107,7 +107,8 @@ KINDS = ("flatpak", "native", "appimage", "macos")
 TITLES = {"cadcraft": "CADCraft", "craft-anything": "Craft Anything"}  # the rest: photo+craft = PhotoCraft
 # Linux places a release's AppImage, unpacked .tar.gz folder or bare binaries are looked for (besides
 # PATH, which covers the .deb, .rpm and Arch package's /usr/bin); tests swap these for their own.
-SEARCH_DIRS = ("~/Applications", "~/.local/bin", "~/.local/opt", "/opt")
+# ~/AppImages is Gear Lever's default (it renames each to <app>.appimage: the 2026-12-03 review).
+SEARCH_DIRS = ("~/Applications", "~/AppImages", "~/.local/bin", "~/.local/opt", "/opt")
 MACOS = sys.platform == "darwin"
 MAC_DIRS = ("/Applications", "~/Applications")
 RELEASES = "https://github.com/storytold/{name}/releases"
@@ -176,8 +177,7 @@ class Install:
             return self.command().argv
         cli = self._paths()[0]
         if not cli:
-            fail(f"found {self.app.title} at {self.where}, but not its {self.app.cli_name}, the part the tools "
-                 f"run: {self.app.get_it()}")
+            fail(self.app.no_cli(self))
         return [cli]
 
     @property
@@ -307,8 +307,8 @@ class Install:
             if isinstance(v, str) and k == f"{path}:{pst.st_size}:{pst.st_mtime_ns}":
                 keep[k] = v
         for d in cache.iterdir():
-            if re.fullmatch(r"[0-9a-f]{12}", d.name) and d.name not in keep.values():
-                shutil.rmtree(d, ignore_errors=True)
+            if re.fullmatch(r"[0-9a-f]{12}", d.name) and d.name not in keep.values() and not _in_use(d):
+                shutil.rmtree(d, ignore_errors=True)  # one in use goes on a later unpack, once it's closed
         tmp_index = cache / f".index-{os.getpid()}.json"
         tmp_index.write_text(json.dumps(keep, indent=1))
         tmp_index.replace(index_file)
@@ -323,6 +323,48 @@ def _version_key(name: str, prefix: str) -> tuple:
 
 def _executable(p: Path) -> bool:
     return p.is_file() and os.access(p, os.X_OK)
+
+
+def _appimage(p) -> Path | None:
+    """The AppImage p is, through any symlinks, else None: by its name (.AppImage, any case) or, renamed,
+    by the AppImage magic (AI\\x01/AI\\x02 at byte 8 of the ELF). `~/.local/bin/photocraft` linked to a
+    release's AppImage is a common setup, and was taken for a GUI-only install with no CLI, so the tools
+    sent the user to install.sh, which skipped the app (the 2026-12-03 review)."""
+    try:
+        real = Path(p).resolve()
+        if not real.is_file():
+            return None
+        if real.name.lower().endswith(".appimage"):
+            return real
+        with open(real, "rb") as f:
+            head = f.read(11)
+    except OSError:
+        return None
+    return real if head[:4] == b"\x7fELF" and head[8:11] in (b"AI\x01", b"AI\x02") else None
+
+
+def _in_use(folder: Path) -> bool:
+    """Does a running process run from folder (its executable or an argument inside it)? A live app
+    started from an unpacked AppImage must keep its files when a newer AppImage is unpacked (the
+    2026-12-03 review). Linux's /proc only; elsewhere nothing is unpacked."""
+    inside = str(folder) + os.sep
+    try:
+        pids = [d for d in os.listdir("/proc") if d.isdigit()]
+    except OSError:
+        return False
+    for pid in pids:
+        try:
+            if os.readlink(f"/proc/{pid}/exe").startswith(inside):
+                return True
+        except OSError:
+            pass
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                if any(a.decode(errors="replace").startswith(inside) for a in f.read().split(b"\0")):
+                    return True
+        except OSError:
+            pass
+    return False
 
 
 def _runs_flatpak(p) -> bool:
@@ -408,12 +450,16 @@ class App:
             return None
         paths = []
         for var, v in ((f"{self.env_prefix}_LITE_CLI", cli), (f"{self.env_prefix}_LITE_GUI", gui)):
-            p = Path(os.path.expanduser(v)) if v else None
+            # absolute: an AppImage is unpacked from another folder, and a bare name would be run through
+            # PATH, not the file checked here (the 2026-12-03 review)
+            p = Path(os.path.expanduser(v)).absolute() if v else None
+            if p:
+                self._looked.append(f"{var}={p}")
             if p and not _executable(p):
-                raise Failed(f"{var}={v}: no such program (it must be an executable file)")
+                raise Failed(f"{var}={v}: no such program (it must be an executable file: {p})")
             paths.append(p)
         cli_p, gui_p = paths
-        image = next((p for p in paths if p and p.name.lower().endswith(".appimage")), None)
+        image = next((_appimage(p) for p in paths if p and _appimage(p)), None)
         if image:
             return Install(self, "appimage", where=str(image), appimage=image)
         if cli_p and not gui_p and _executable(cli_p.parent / self.gui_name):
@@ -431,17 +477,25 @@ class App:
             if found and _runs_flatpak(found):
                 self._notes.append(f"{found} only runs the Flatpak, so it isn't counted")
         cli, gui = (None if not x or _runs_flatpak(x) else x for x in (cli, gui))
-        if cli or gui:
+        image = next((_appimage(x) for x in (cli, gui) if x and _appimage(x)), None)
+        if image:  # `photocraft` on PATH linked to (or renamed from) a release's AppImage
+            yield Install(self, "appimage", where=f"{cli or gui} -> {image}", appimage=image)
+        elif cli or gui:
             yield Install(self, "native", cli, gui, where=cli or gui)
         dirs = [Path(os.path.expanduser(d)) for d in SEARCH_DIRS]
-        self._looked.append(f"an AppImage or an unpacked {self.name}-* folder in {', '.join(SEARCH_DIRS)}")
+        self._looked.append(f"an AppImage ({self.name}*.AppImage, any case) or an unpacked {self.name} or "
+                            f"{self.name}-* folder in {', '.join(SEARCH_DIRS)}")
         found = []  # (version, rank, Install): a folder before an AppImage of the same version
         for d in dirs:
             if not d.is_dir():
                 continue
             c, g = (x if _executable(x) and not _runs_flatpak(x) else None
                     for x in (d / self.cli_name, d / self.gui_name))
-            if c or g:
+            image = next((_appimage(x) for x in (c, g) if x and _appimage(x)), None)
+            if image:
+                found.append((_version_key(image.name, self.name), 1,
+                              Install(self, "appimage", where=f"{c or g} -> {image}", appimage=image)))
+            elif c or g:
                 found.append(((), 0, Install(self, "native", str(c) if c else None, str(g) if g else None,
                                              where=str(c or g))))
             try:
@@ -450,10 +504,16 @@ class App:
                 continue
             for e in entries:
                 low = e.name.lower()
-                if not low.startswith(self.name + "-") or low.startswith(self.cli_name + "-"):
+                # photocraft-0.23.1-linux-x86_64.AppImage, PhotoCraft.AppImage, photocraft_0.23.1.appimage,
+                # a folder photocraft-0.23.1-linux-x86_64/ or photocraft/; never the macOS CLI zip's folder
+                # (only <app>-* was matched, so a renamed AppImage or ~/.local/opt/photocraft/ got a second
+                # copy from install.sh: the 2026-12-03 review). Unversioned names sort after versioned ones.
+                named = low in (self.name, self.name + ".appimage") or low.startswith((self.name + "-", self.name + "_"))
+                if not named or low.startswith(self.cli_name + "-") or \
+                        (e.name in (self.cli_name, self.gui_name) and not e.is_dir()):  # the bare binaries: above
                     continue
                 ver = _version_key(e.name, self.name)
-                if low.endswith(".appimage") and e.is_file():
+                if e.is_file() and (low.endswith(".appimage") or _appimage(e)):
                     if os.access(e, os.X_OK):
                         found.append((ver, 1, Install(self, "appimage", where=str(e), appimage=e)))
                     else:
@@ -502,6 +562,14 @@ class App:
                 f"the .AppImage (into ~/Applications, chmod +x), the .deb, .rpm or Arch package, or the .tar.gz "
                 f"(unpack it in ~/.local/opt); on macOS the .dmg plus the {self.cli_name} .zip (unzip it in "
                 f"~/Applications). Or set {self.env_prefix}_LITE_CLI to its {self.cli_name}")
+
+    def no_cli(self, found: "Install") -> str:
+        """The message for an install without the headless CLI. It never sends the user to a plain
+        install.sh run, which counts this install and skips the app (the 2026-12-03 review: a loop)."""
+        return (f"found {self.title} at {found.where}, but not its {self.cli_name}, the part the tools run. Every "
+                f"release has it ({RELEASES.format(name=self.name)}: the .tar.gz's bin/, the .deb, .rpm and Arch "
+                f"package, the AppImage; on macOS its own .zip): put it on PATH or set {self.env_prefix}_LITE_CLI "
+                f"to it. Or use the Flatpak: {self.env_prefix}_LITE_INSTALL=flatpak ./install.sh {self.name}-lite")
 
     def missing(self) -> str:
         """The not-installed message: what was looked for, and how to install it."""
@@ -586,6 +654,21 @@ class App:
             return json.loads(out)
         except json.JSONDecodeError:
             raise Failed(f"{self.cli_name} did not answer in JSON: {out.strip()[:200]}")
+
+    def stopped(self, proc, log) -> None:
+        """While waiting for a live app to open: fail at once when the app's own process has exited, with
+        the last line of its log. A native app with no display (WSL2 without WSLg) dies at once with
+        "cannot open display", and the tools waited 45 s to say it timed out (the 2026-12-03 review). Not
+        under Flatpak, where `flatpak run` may hand off and exit by design, nor on exit 0 (a hand-off to a
+        window already open, which may still open the port)."""
+        if proc.poll() in (None, 0) or self.sandboxed():
+            return
+        try:
+            lines = [ln.strip() for ln in Path(log).read_text(errors="replace").splitlines() if ln.strip()]
+        except OSError:
+            lines = []
+        fail(f"{self.title} stopped at once (exit {proc.returncode})" + (f": {lines[-1]}" if lines else "")
+             + f"; see {log}")
 
     def check_installed(self, stderr: str) -> None:
         """Flatpak's own "not installed" (the app removed since it was found): say so plainly."""
@@ -1599,6 +1682,7 @@ class Control:
                 self.state.write_text(json.dumps({"port": port, "pid": proc.pid}))
                 print(f"{app.title} is running, remote control on port {port}")
                 return
+            app.stopped(proc, self.dir / "app.log")
             time.sleep(0.5)
         fail(f"the app did not start in 45 s; see {self.dir / 'app.log'}")
 
@@ -1824,14 +1908,21 @@ if __name__ == "__main__":
     # `python3 lite.py find <app>` (photocraft, craft-anything...): which install the tools would run, for
     # install.sh and people. Exit 0 with "<kind> <where>" (and the version, with --version), else 1 with
     # the not-installed message.
+    # Exit 3: found, but without the CLI the tools run (so install.sh neither counts it as installed nor
+    # adds a second copy); 4: a setting (<APP>_LITE_CLI, _INSTALL) is wrong, said instead of quietly
+    # installing the Flatpak (the 2026-12-03 review).
     if len(sys.argv) >= 3 and sys.argv[1] == "find":
         _app = App(f"ai.storyteller.{sys.argv[2]}", f"{sys.argv[2]}-cli")
         try:
             _found = _app.find()
         except Failed as e:
-            fail(str(e))
+            print(f"error: {e}")
+            sys.exit(4)
         if _found is None:
             fail(_app.missing())
+        if not _found.has_cli:
+            print(f"error: {_app.no_cli(_found)}")
+            sys.exit(3)
         _ver = _found.version() if "--version" in sys.argv[3:] else None
         print(f"{_found.kind} {_found.where}" + (f" ({_ver.text})" if _ver else ""))
         sys.exit(0)

@@ -1959,6 +1959,7 @@ def cmd_start(file: str | None, port: int) -> None:
                 return
             except OSError:
                 pass
+        APP.stopped(proc, STATE / "app.log")  # a native app that died at once
         time.sleep(0.5)
     fail(f"WordCraft did not start in 45 s; see {STATE / 'app.log'}")
 

@@ -1709,6 +1709,7 @@ def cmd_start(file: str | None, port: int) -> None:
     for _ in range(90):
         if port_open(port):
             break
+        APP.stopped(proc, STATE / "app.log")  # a native app that died at once
         time.sleep(0.5)
     else:
         fail(f"DeckCraft did not start in 45 s; see {STATE / 'app.log'}")

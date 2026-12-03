@@ -890,6 +890,7 @@ def cmd_start(file: str | None, port: int) -> None:
             print(f"LightCraft is open, remote control on port {port}")
             return
         except OSError:
+            APP.stopped(proc, STATE / "app.log")  # a native app that died at once
             time.sleep(0.5)
     fail(f"LightCraft did not start in 45 s; see {STATE / 'app.log'}")
 

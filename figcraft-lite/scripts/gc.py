@@ -2921,6 +2921,7 @@ def cmd_start(doc: str | None, port: int) -> None:
                     pass
             print(f"FigCraft is open, remote control on port {port}")
             return
+        APP.stopped(proc, STATE / "app.log")  # a native app that died at once
         time.sleep(0.5)
     fail(f"FigCraft did not start in 45 s; see {STATE / 'app.log'}")
 

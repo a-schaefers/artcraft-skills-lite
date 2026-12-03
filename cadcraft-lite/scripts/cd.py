@@ -2441,6 +2441,7 @@ def cmd_start(file: str | None, port: int) -> None:
             remember(extra, fresh=True)  # the drawing's xrefs and images are asked for when saving
             print(f"CADCraft is open, remote control on port {port}")
             return
+        APP.stopped(proc, STATE / "app.log")  # a native app that died at once
         time.sleep(0.5)
     fail(f"CADCraft did not start in 45 s; see {STATE / 'app.log'}")
 

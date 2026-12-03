@@ -861,5 +861,94 @@ class Core(unittest.TestCase):
         self.assertEqual({t: t.stat().st_mode for t in tools}, modes)
 
 
+    def test_install_runs_with_the_bash_and_ln_macos_ships(self):
+        """macOS's /bin/bash 3.2 has no mapfile and BSD ln no -T: install.sh stopped at the first and
+        linked no command with the second (the 2026-12-03 review)."""
+        import os
+        import subprocess
+        import tempfile
+        code = [ln for ln in (ROOT / "install.sh").read_text().splitlines() if not ln.lstrip().startswith("#")]
+        self.assertFalse([ln for ln in code if "mapfile" in ln or "readarray" in ln])
+        with tempfile.TemporaryDirectory() as home:
+            fake = Path(home) / "fakebin"
+            fake.mkdir()
+            (fake / "ln").write_text(f"#!{sys.executable}\nimport os, sys\n"  # BSD ln: no -T, no --long options
+                                     "bad = [a for a in sys.argv[1:] if a.startswith('--') or a.startswith('-') and 'T' in a]\n"
+                                     "sys.exit(f'ln: illegal option {bad}') if bad else os.execv('/usr/bin/ln', sys.argv)\n")
+            (fake / "ln").chmod(0o755)
+            env = {**os.environ, "HOME": home, "PATH": f"{fake}:{os.environ['PATH']}"}
+            r = subprocess.run(["bash", str(ROOT / "install.sh"), "--skip-app", "--claude"], env=env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("could not link", r.stderr)
+            names = re.findall(r"^([\w-]+):", re.search(r'all_skills="([^"]+)"', (ROOT / "install.sh").read_text())
+                               .group(1), re.M)
+            self.assertEqual(len(names), 17)
+            for name in names:  # every skill when none is named, each command linked
+                self.assertTrue((Path(home) / ".local" / "bin" / name).is_symlink(), name)
+
+    def test_install_adds_the_flatpak_only_for_a_missing_app(self):
+        """An app found any way with its CLI is left alone; one found without its CLI, or a wrong
+        PHOTOCRAFT_LITE_CLI, is said and skipped: never counted as installed (the tools then failed and
+        sent the user back to install.sh) nor quietly installed again (the 2026-12-03 review)."""
+        import os
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            fake, calls = home / "fakebin", home / "flatpak.calls"
+            fake.mkdir()
+            (fake / "flatpak").write_text(f"#!{sys.executable}\nimport sys\n"
+                                          f"open({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                                          "sys.exit(1 if sys.argv[1:2] == ['info'] else 0)\n")
+            (fake / "flatpak").chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if not k.endswith("_LITE_INSTALL") and "_LITE_" not in k}
+            env.update(HOME=str(home), PATH=f"{fake}:/usr/bin:/bin")
+
+            def run(**extra):
+                calls.write_text("")
+                r = subprocess.run(["bash", str(ROOT / "install.sh"), "--claude", "photocraft-lite"],
+                                   env={**env, **extra}, capture_output=True, text=True)
+                return r, [c for c in calls.read_text().splitlines() if c.startswith(("install", "remote-add"))]
+
+            def program(path):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\necho photocraft-cli 0.23.1\n")
+                path.chmod(0o755)
+                return path
+
+            img = program(home / "Applications" / "PhotoCraft.AppImage")  # renamed: no version, any case
+            r, added = run()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f"photocraft is installed ({img}); not adding the Flatpak", r.stdout)
+            self.assertEqual(added, [])
+            img.unlink()
+            gui = program(home / "x" / "photocraft")  # the window only: no photocraft-cli beside it
+            r, added = run(PHOTOCRAFT_LITE_GUI=str(gui))
+            self.assertEqual((r.returncode, added), (0, []), r.stderr)
+            self.assertIn("skip photocraft: found PhotoCraft at", r.stderr)
+            self.assertIn("PHOTOCRAFT_LITE_INSTALL=flatpak ./install.sh photocraft-lite", r.stderr)
+            self.assertNotIn("is installed", r.stdout)
+            r, added = run(PHOTOCRAFT_LITE_CLI="/typo")
+            self.assertEqual((r.returncode, added), (0, []), r.stderr)
+            self.assertIn("skip photocraft: PHOTOCRAFT_LITE_CLI=/typo: no such program", r.stderr)
+            r, added = run()  # nothing: the Flatpak
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual([c.split()[0] for c in added], ["remote-add", "install"])
+            r, added = run(PHOTOCRAFT_LITE_INSTALL="flatpak", PHOTOCRAFT_LITE_GUI=str(gui))  # the way no_cli names
+            self.assertEqual([c.split()[0] for c in added], ["remote-add", "install"])
+            import shutil
+            bare = home / "bare"  # no flatpak (macOS): said, and the rest of the install goes on
+            bare.mkdir()
+            for tool in ("bash", "dirname", "grep", "sed", "cut", "tr", "awk", "readlink", "rm", "mkdir", "ln",
+                         "tar", "chmod", "cat"):
+                (bare / tool).symlink_to(shutil.which(tool, path="/usr/bin:/bin"))
+            (bare / "python3").symlink_to(sys.executable)
+            env["PATH"] = str(bare)
+            r, added = run()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("skip photocraft: it isn't installed, and flatpak isn't here", r.stderr)
+            self.assertTrue((home / ".local" / "bin" / "photocraft-lite").is_symlink())
+
 if __name__ == "__main__":
     unittest.main()

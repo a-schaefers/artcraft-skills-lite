@@ -1369,6 +1369,7 @@ def cmd_start(file: str | None, port: int, quiet: bool) -> None:
             print(f"SoundCraft is open, remote control on port {port}")
             return
         except OSError:
+            APP.stopped(proc, STATE / "app.log")  # a native app that died at once
             time.sleep(0.5)
     fail(f"SoundCraft did not start in 45 s; see {STATE / 'app.log'}")
 

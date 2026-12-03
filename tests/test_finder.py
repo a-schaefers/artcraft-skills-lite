@@ -4,6 +4,7 @@ than one install method"). Fake binaries, AppImages, tarball folders and .app bu
 and HOME: no real app is needed, and nothing outside the temp folder is read for an install."""
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -61,7 +62,8 @@ class Finder(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k not in CLEAR}
         env.update(HOME=str(self.home), PATH=str(self.bin))
         for p in (mock.patch.dict(os.environ, env, clear=True),
-                  mock.patch.object(lite, "SEARCH_DIRS", ("~/Applications", "~/.local/bin", "~/.local/opt")),
+                  mock.patch.object(lite, "SEARCH_DIRS", ("~/Applications", "~/AppImages", "~/.local/bin",
+                                                          "~/.local/opt")),
                   mock.patch.object(lite, "MACOS", False),
                   mock.patch.object(lite, "MAC_DIRS", (str(self.home / "Mac"), "~/Applications")),
                   mock.patch.object(lite, "CURRENT", None),
@@ -143,6 +145,70 @@ class Finder(unittest.TestCase):
         self.assertEqual((i.kind, i.where), ("appimage", str(self.home / "Applications" /
                                                                 "photocraft-0.23.1-linux-x86_64.AppImage")))
 
+    def test_a_renamed_appimage_or_a_plain_app_folder_is_found_after_versioned_ones(self):
+        """Only <app>-* was matched (the 2026-12-03 review): PhotoCraft.AppImage, Gear Lever's
+        ~/AppImages/photocraft.appimage and ~/.local/opt/photocraft/ were missed, and install.sh added
+        the Flatpak as a second copy."""
+        for name in ("PhotoCraft.AppImage", "photocraft.appimage", "photocraft_0.23.1.AppImage"):
+            img = appimage(self.home / "AppImages" / name)
+            i = self.app().install
+            self.assertEqual((i.kind, i.where), ("appimage", str(img)), name)
+            img.unlink()
+        cli = program(self.home / ".local" / "opt" / "photocraft" / "bin" / "photocraft-cli")
+        program(cli.parent / "photocraft")
+        i = self.app().install
+        self.assertEqual((i.kind, i.cli, i.where), ("native", [str(cli)], str(cli.parents[1])))
+        new = appimage(self.home / "Applications" / "photocraft-0.23.1-linux-x86_64.AppImage")
+        appimage(self.home / "AppImages" / "PhotoCraft.AppImage")
+        self.assertEqual(self.app().install.where, str(new))  # a version in the name ranks first
+        program(self.home / "Applications" / "photocraft-cli-0.23.1-macos-universal" / "photocraft-cli")
+        new.unlink()
+        self.assertEqual(self.app().install.where, str(self.home / ".local" / "opt" / "photocraft"))
+
+    def test_an_appimage_linked_on_path_under_the_apps_name_is_an_appimage(self):
+        """~/.local/bin/photocraft -> the release's AppImage was counted as a GUI-only native install:
+        the tools failed and sent the user to install.sh, which skipped the app (the 2026-12-03 review)."""
+        img = appimage(self.home / "Downloads" / "photocraft-0.23.1-linux-x86_64.AppImage")
+        (self.bin / "photocraft").symlink_to(img)
+        a = self.app()
+        i = a.install
+        self.assertEqual((i.kind, i.appimage), ("appimage", img.resolve()))
+        self.assertTrue(a.installed())
+        self.assertEqual(a.version().commit, "45066c482")
+        (self.bin / "photocraft").unlink()
+        local = self.home / ".local" / "bin" / "photocraft"  # not on PATH: the usual folders
+        local.parent.mkdir(parents=True)
+        local.symlink_to(img)
+        self.assertEqual(self.app().install.kind, "appimage")
+        local.unlink()
+        renamed = self.bin / "photocraft"  # an AppImage copied without its ending: told by its magic
+        renamed.write_bytes(b"\x7fELF\x02\x01\x01\x00AI\x02" + bytes(64))
+        renamed.chmod(0o755)
+        i = self.app().install
+        self.assertEqual((i.kind, i.appimage), ("appimage", renamed.resolve()))
+
+    def test_paths_given_in_the_environment_are_made_absolute(self):
+        """A relative PHOTOCRAFT_LITE_CLI was unpacked from the cache folder (no such file) or, bare, run
+        through PATH instead of the file checked (the 2026-12-03 review)."""
+        work = self.home / "work"
+        img = appimage(work / "photocraft-0.23.1-linux-x86_64.AppImage")
+        cli = program(work / "photocraft-cli", says="photocraft-cli 9.9.9 (bbbbbbbbb)")
+        program(self.bin / "photocraft-cli")  # another one on PATH, which must not run
+        cwd = os.getcwd()
+        os.chdir(work)
+        self.addCleanup(os.chdir, cwd)
+        os.environ["PHOTOCRAFT_LITE_CLI"] = img.name
+        i = self.app().install
+        self.assertEqual((i.kind, i.appimage), ("appimage", img.resolve()))
+        self.assertEqual(i.version().number, "0.23.1")
+        os.environ["PHOTOCRAFT_LITE_CLI"] = "photocraft-cli"
+        a = self.app()
+        self.assertEqual(a.install.cli, [str(cli)])
+        self.assertEqual(a.version().number, "9.9.9")
+        os.environ["PHOTOCRAFT_LITE_CLI"] = "nope-cli"
+        with self.assertRaisesRegex(lite.Failed, f"no such program .*{work / 'nope-cli'}"):
+            self.app().find()
+
     def test_a_wrapper_that_runs_the_flatpak_is_not_a_native_install(self):
         wrapper = self.bin / "photocraft-cli"
         wrapper.write_text("#!/bin/sh\nexec flatpak run --command=photocraft-cli ai.storyteller.photocraft \"$@\"\n")
@@ -172,6 +238,24 @@ class Finder(unittest.TestCase):
         self.assertFalse(root.parent.exists())  # the old AppImage's folder is gone
         self.assertEqual(i2.version().number, "0.24.0")
 
+    def test_a_folder_a_running_app_was_started_from_is_kept_when_a_new_appimage_is_unpacked(self):
+        """A live app from the old AppImage must keep its files (the 2026-12-03 review)."""
+        img = appimage(self.home / "Applications" / "photocraft-0.23.1-linux-x86_64.AppImage")
+        gui = Path(self.app().install.gui[0])
+        live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(gui)])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        appimage(img, says="photocraft-cli 0.24.0 (aaaaaaaaa, 2026-12-01)")
+        os.utime(img, ns=(1, 1))
+        self.assertNotEqual(self.app().install.gui[0], str(gui))
+        self.assertTrue(gui.exists())  # still in use
+        live.kill()
+        live.wait()
+        appimage(img, says="photocraft-cli 0.24.1 (ccccccccc, 2026-12-02)")
+        os.utime(img, ns=(2, 2))
+        self.app().install.gui  # the next unpack clears it
+        self.assertFalse(gui.exists())
+
     def test_an_appimage_that_is_not_executable_is_named_in_the_message(self):
         img = appimage(self.home / "Applications" / "photocraft-0.23.1-linux-x86_64.AppImage")
         img.chmod(0o644)
@@ -192,7 +276,8 @@ class Finder(unittest.TestCase):
         self.assertFalse(a.installed())
         out = self.failing(lambda: a.install)
         for want in ("error: PhotoCraft isn't installed: looked for the Flatpak ai.storyteller.photocraft",
-                     "photocraft-cli on PATH", "~/Applications, ~/.local/bin, ~/.local/opt", "install.sh",
+                     "photocraft-cli on PATH", "~/Applications, ~/AppImages, ~/.local/bin, ~/.local/opt",
+                     "photocraft*.AppImage, any case", "install.sh",
                      "https://github.com/storytold/photocraft/releases", ".AppImage", ".deb, .rpm or Arch package",
                      ".tar.gz", ".dmg", "PHOTOCRAFT_LITE_CLI"):
             self.assertIn(want, out)
@@ -203,8 +288,34 @@ class Finder(unittest.TestCase):
         program(self.bin / "photocraft")
         i = self.app().install
         self.assertEqual(i.kind, "native")
-        self.assertIn("found PhotoCraft at", self.failing(lambda: i.cli))
+        out = self.failing(lambda: i.cli)
+        self.assertIn("found PhotoCraft at", out)
+        # never a plain install.sh, which skips an installed app: the way to the Flatpak is named
+        self.assertIn("PHOTOCRAFT_LITE_CLI", out)
+        self.assertIn("PHOTOCRAFT_LITE_INSTALL=flatpak ./install.sh photocraft-lite", out)
         self.assertFalse(self.app().installed())
+
+    def test_find_exits_apart_for_missing_without_its_cli_and_a_wrong_setting(self):
+        """install.sh reads find's exit: 1 installs the Flatpak; 3 (no CLI) and 4 (a wrong setting) are
+        said and skipped, not counted as installed nor quietly installed again (the 2026-12-03 review)."""
+        def find():
+            r = subprocess.run([sys.executable, str(ROOT / "shared" / "lite.py"), "find", "nosuchcraft"],
+                               capture_output=True, text=True, env=os.environ)
+            return r.returncode, r.stdout
+        code, out = find()
+        self.assertEqual(code, 1, out)
+        self.assertIn("NosuchCraft isn't installed", out)
+        os.environ["NOSUCHCRAFT_LITE_GUI"] = str(program(self.home / "x" / "nosuchcraft"))
+        code, out = find()
+        self.assertEqual(code, 3, out)
+        self.assertIn("but not its nosuchcraft-cli", out)
+        program(self.home / "x" / "nosuchcraft-cli")
+        code, out = find()
+        self.assertEqual((code, out.split()[0]), (0, "native"))
+        os.environ["NOSUCHCRAFT_LITE_CLI"] = "/typo"
+        code, out = find()
+        self.assertEqual(code, 4, out)
+        self.assertIn("NOSUCHCRAFT_LITE_CLI=/typo: no such program", out)
 
     def test_titles_and_names(self):
         a = lite.App("ai.storyteller.craft-anything", "craft-anything-cli")
@@ -251,6 +362,26 @@ class Finder(unittest.TestCase):
         m = lite.Mcp(a.launch("mcp", env={"PHOTOCRAFT_CONFIG_DIR": "/s/config"}), a)  # argv and environment
         self.assertEqual(m.rpc("tools/list", {}), {"argv": ["mcp"], "dir": "/s/config"})
         m.close()
+
+    def test_a_native_app_that_dies_at_once_is_said_at_once(self):
+        """WSL2 without a display: the app exits at once, and the tools waited 45 s to say it timed out
+        (the 2026-12-03 review). Not under Flatpak, nor on exit 0 (a hand-off)."""
+        log = self.home / "app.log"
+        log.write_text("starting\nError: cannot open display: :0\n\n")
+        died = subprocess.Popen([sys.executable, "-c", "raise SystemExit(1)"])
+        died.wait()
+        program(self.bin / "photocraft-cli")
+        out = self.failing(lambda: self.app().stopped(died, log))
+        self.assertIn("PhotoCraft stopped at once (exit 1): Error: cannot open display: :0", out)
+        handed = subprocess.Popen([sys.executable, "-c", "pass"])
+        handed.wait()
+        self.app().stopped(handed, log)
+        self.fake_flatpak()
+        self.app().stopped(died, log)
+        running = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(running.wait)
+        self.addCleanup(running.kill)
+        self.app().stopped(running, log)
 
     # -- what the app can reach --
 

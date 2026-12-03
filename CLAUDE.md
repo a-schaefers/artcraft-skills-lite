@@ -193,8 +193,9 @@ Pipeline:
 - Never overwrite an input; refuse OUT == any input (checked before `--replace`). An
   existing OUT is refused unless `--replace` (`lite.out_path`/`refuse_existing`).
 - Any install: `lite.App` finds the app (`<APP>_LITE_CLI`/`_GUI`, else the Flatpak, else a
-  package or `.tar.gz` on PATH or in `~/Applications`, `~/.local/bin`, `~/.local/opt`, `/opt`, an
-  AppImage there (unpacked once into `~/.cache/<app>-lite/appimage/`), macOS's .app;
+  package or `.tar.gz` on PATH or in `~/Applications`, `~/AppImages`, `~/.local/bin`, `~/.local/opt`,
+  `/opt` (`<app>`, `<app>-*`, `<app>_*`, any case), an AppImage there or linked on PATH (unpacked once
+  into `~/.cache/<app>-lite/appimage/`), macOS's .app;
   `ARTCRAFT_LITE_INSTALL` or `<APP>_LITE_INSTALL` = `flatpak`|`native` picks). Every command goes
   through `APP.launch()` (`cli()`/`json()`, `Mcp(APP.launch(...))`, `Control.start`), never a
   hand-made `flatpak run`; `python3 shared/lite.py find <app>` says which install is used.

@@ -2389,13 +2389,14 @@ def cmd_start(port: int) -> None:
     run = APP.launch("--control", str(port), "--empty", "--no-recover", gui=True,
                      secret_env={"FILMCRAFT_CONTROL_TOKEN": TOKEN.read_text()})
     log = open(STATE_DIR / "app.log", "w")
-    subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                     start_new_session=True)
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(60):
         if port_open(port):
             STATE.write_text(json.dumps({"port": port}))
             print(f"FilmCraft is running, remote control on port {port}")
             return
+        APP.stopped(proc, STATE_DIR / "app.log")  # a native app that died at once
         time.sleep(0.5)
     fail(f"FilmCraft did not start in 30 s; see {STATE_DIR / 'app.log'}")
 

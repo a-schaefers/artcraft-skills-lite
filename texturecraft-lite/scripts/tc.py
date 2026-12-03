@@ -1022,6 +1022,7 @@ def cmd_start(f: str | None, port: int) -> None:
             print(f"TextureCraft is open, remote control on port {port}")
             return
         except OSError:
+            APP.stopped(proc, STATE / "app.log")  # a native app that died at once
             time.sleep(0.5)
     fail(f"TextureCraft did not start in 45 s; see {STATE / 'app.log'}")
 

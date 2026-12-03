@@ -1,9 +1,9 @@
-"""Tests for filmcraft-lite's fc.py, against the real FilmCraft Flatpak.
+"""Tests for filmcraft-lite's fc.py, against the real FilmCraft (any install).
 
     python3 -m unittest tests.test_fc                    headless tests (no window)
     FC_LIVE=1 python3 -m unittest tests.test_fc          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.filmcraft isn't installed.
+Skipped entirely when FilmCraft isn't installed (the tool's own finder: Flatpak, AppImage, package...).
 Fixtures (original, generated): colors.mp4 is 4 s at 320x180, 30 fps, one colour per second
 (red #d02121, green #209f40, blue #2150cf, yellow #dfc020) over a 440 Hz tone; tone.mp3 is
 8 s of 660 Hz; figure.png is the 400x300 drawing on grey #e0e0e0 from the PhotoCraft tests.

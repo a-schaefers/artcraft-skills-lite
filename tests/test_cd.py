@@ -1,11 +1,11 @@
-"""Tests for cadcraft-lite's cd.py, against the real CADCraft Flatpak.
+"""Tests for cadcraft-lite's cd.py, against the real CADCraft (any install).
 
     python3 -m unittest tests.test_cd                    headless tests (no window)
     CD_LIVE=1 python3 -m unittest tests.test_cd          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.cadcraft isn't installed. Every drawing is made by
-the tests themselves in a temporary folder (nothing in tests/fixtures is read or written), and checked
-by reading the saved file back: coordinates, sizes, areas, PDF page geometry and PNG pixels.
+Skipped entirely when CADCraft isn't installed (the tool's own finder: Flatpak, AppImage, package...).
+Every drawing is made by the tests themselves in a temporary folder (nothing in tests/fixtures is read
+or written), and checked by reading the saved file back: coordinates, sizes, areas, PDF page geometry and PNG pixels.
 """
 import importlib.util
 import json

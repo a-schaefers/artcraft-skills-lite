@@ -1376,6 +1376,7 @@ def cmd_start(pkg: str | None, port: int) -> None:
             print(f"MaterialCraft is open, remote control on port {port}")
             return
         except OSError:
+            APP.stopped(proc, STATE / "app.log")  # a native app that died at once
             time.sleep(0.5)
     fail(f"MaterialCraft did not start in 60 s; see {STATE / 'app.log'}")
 

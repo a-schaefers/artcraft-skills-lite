@@ -1346,6 +1346,7 @@ def cmd_start(doc: str | None, port: int) -> None:
             os.umask(old)
             print(f"AniCraft is open, remote control on port {port}")
             return
+        APP.stopped(proc, STATE / "app.log")  # a native app that died at once
         time.sleep(0.5)
     os.umask(old)
     fail(f"AniCraft did not start in 45 s; see {STATE / 'app.log'}")

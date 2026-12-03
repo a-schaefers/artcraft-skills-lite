@@ -45,17 +45,19 @@ for arg in "$@"; do
   esac
 done
 if ! $claude && ! $opencode; then claude=true; opencode=true; fi
-[ ${#wanted[@]} -gt 0 ] || mapfile -t wanted < <(cut -d: -f1 <<<"$all_skills")
+# a read loop, not mapfile: macOS's /bin/bash is 3.2, which has none (the 2026-12-03 review)
+if [ ${#wanted[@]} -eq 0 ]; then
+  while IFS= read -r s; do wanted+=("$s"); done < <(cut -d: -f1 <<<"$all_skills")
+fi
 
 # 1. ArtCraft's own signed Flatpak remote (per user, no sudo), only once an app is missing.
 remote_ready=false
 need_remote() {
   $remote_ready && return 0
-  command -v flatpak >/dev/null || {
-    echo "flatpak is not installed (pacman -S flatpak), or install the apps another way (see the README)" >&2
-    exit 1; }
+  command -v flatpak >/dev/null || return 1  # macOS, or no flatpak: the app is skipped, the rest goes on
   if ! flatpak remotes --user --columns=name | grep -qx "$remote"; then
-    flatpak remote-add --user --if-not-exists "$remote" "$remote_url"
+    flatpak remote-add --user --if-not-exists "$remote" "$remote_url" ||
+      { echo "could not add the Flatpak remote $remote ($remote_url)" >&2; exit 1; }
     echo "added Flatpak remote $remote"
   fi
   remote_ready=true
@@ -99,16 +101,21 @@ for name in "${wanted[@]}"; do
     short="${app#ai.storyteller.}"
     mode_var="$(tr 'a-z-' 'A-Z_' <<<"$short")_LITE_INSTALL"
     mode="${!mode_var:-${ARTCRAFT_LITE_INSTALL:-}}"
-    if found="$(python3 "$repo/shared/lite.py" find "$short" 2>&1)"; then
+    #    find's exit: 0 installed with its CLI; 1 not installed; 3 installed without the CLI the tools
+    #    run, 4 a setting is wrong: both said and skipped (neither "installed" nor a quiet second copy).
+    rc=0; found="$(python3 "$repo/shared/lite.py" find "$short" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
       case "$found" in
         flatpak\ *) echo "$app is installed ($(flatpak info "$app" | awk '/Version:/{print $2}')); updates: flatpak update" ;;
         *) echo "$short is installed (${found#* }); not adding the Flatpak" ;;
       esac
-    elif [ "$mode" = native ]; then
+    elif [ "$rc" -ne 1 ] || [ "$mode" = native ]; then
       echo "skip $short: ${found#error: }" >&2
-    else
-      need_remote
+    elif need_remote; then
       flatpak install --user --noninteractive -y "$remote" "$app"
+    else
+      echo "skip $short: it isn't installed, and flatpak isn't here to install it (pacman -S flatpak), or" \
+           "install a release from https://github.com/storytold/$short/releases yourself (see the README)" >&2
     fi
   fi
 
@@ -123,7 +130,9 @@ for name in "${wanted[@]}"; do
   else
     # a folder in the way (only replaced with --force): ln would put the link inside it
     if [ -d "$cmd" ] && [ ! -L "$cmd" ]; then rm -rf -- "$cmd"; fi
-    if ln -sfnT "$skill/scripts/$script" "$cmd"; then
+    # rm, then ln -sfn: BSD ln (macOS) has no -T; the folder case is handled above
+    rm -f -- "$cmd"
+    if ln -sfn "$skill/scripts/$script" "$cmd"; then
       echo "command: $cmd"
     else
       echo "skip $cmd: could not link it there" >&2

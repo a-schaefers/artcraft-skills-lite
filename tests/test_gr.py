@@ -1,11 +1,11 @@
-"""Tests for gridcraft-lite's gr.py, against the real GridCraft Flatpak.
+"""Tests for gridcraft-lite's gr.py, against the real GridCraft (any install).
 
     python3 -m unittest tests.test_gr                    headless tests (no window)
     GR_LIVE=1 python3 -m unittest tests.test_gr          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.gridcraft isn't installed. Workbooks are built
-from plan lines in each test (no fixture files); results are checked by reading the saved files back
-(cells as GridCraft shows them, formulas with their values, CSV/JSON contents, PDF pages, chart pixels).
+Skipped entirely when GridCraft isn't installed (the tool's own finder: Flatpak, AppImage, package...).
+Workbooks are built from plan lines in each test (no fixture files); results are checked by reading
+the saved files back (cells as GridCraft shows them, formulas with their values, CSV/JSON contents, PDF pages, chart pixels).
 """
 import json
 import os
