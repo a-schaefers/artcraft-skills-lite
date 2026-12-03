@@ -130,6 +130,25 @@ class Headless(unittest.TestCase):
         self.assertIn("never overwritten", r.stdout)
         self.assertEqual(sha(copy), before)
 
+    def test_an_existing_out_needs_replace_and_an_input_is_refused_even_with_it(self):
+        # Trial models read a silent overwrite as breaking rule 1 (the suite's --replace, c2a9eb5);
+        # the input check comes first, so --replace never lets OUT be IN
+        copy, out = self.tmp / "figure.png", self.tmp / "o.png"
+        shutil.copy(FIGURE, copy)
+        before = sha(copy)
+        self.assertEqual(pc("run", copy, out, "look bw").returncode, 0)
+        made = sha(out)
+        r = pc("run", copy, out, "look sepia")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("already exists: pick a new name (or add --replace", r.stdout)
+        self.assertEqual(sha(out), made)
+        r = pc("run", copy, out, "look sepia", "--replace")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotEqual(sha(out), made)
+        self.assertIn("never overwritten", pc("run", copy, copy, "look bw", "--replace").stdout)
+        self.assertIn("already exists", pc("export", copy, out).stdout)
+        self.assertEqual(sha(copy), before)
+
     def test_the_same_steps_as_a_json_list_make_the_same_picture_as_a_pcraft_kept_in_layers(self):
         lines, layered = self.tmp / "lines.png", self.tmp / "kept.pcraft"
         self.assertEqual(pc("run", FIGURE, lines, DEMO).returncode, 0)
@@ -165,28 +184,28 @@ class Headless(unittest.TestCase):
         ]))
         r = pc("run", FIGURE, out, steps)
         self.assertEqual(r.returncode, 1)
-        for msg in ['line 2: select.magicWand has no param "threshold"; did you mean "tolerance"?',
+        for msg in ['line 2: select.magicWand has no parameter "threshold"; did you mean "tolerance"?',
                     'line 3: no command "layer.rename"; did you mean "layer.renameLayer"',
                     'line 4: no command "layer.newFillLayer"; did you mean "layer.newFillLayer.gradient"',
-                    'line 5: "name=Clouds mode=Soft Light" is not key=value',
-                    "line 6: the {...} is not valid JSON",
+                    "line 6: the step's {...} is not valid JSON",
                     'line 7: no step "export": OUT\'s extension decides how it is saved',
                     "line 8: select.inverse takes no params",
-                    "FAILED: 7 problem(s) in the steps", "nothing was saved",
-                    "Never write code to repair a steps file"]:
+                    "FAILED: 6 problem(s) in the plan", "nothing was saved",
+                    "Never write code to repair a plan"]:
             self.assertIn(msg, r.stdout)
         self.assertNotIn("line 1:", r.stdout)               # a list bullet is fine
+        self.assertNotIn("line 5:", r.stdout)               # the last key= takes the rest: mode=Soft Light
         self.assertFalse(out.exists())
-        self.assertIn("FAILED: 7 problem(s)", pc("check", steps).stdout)  # check says the same
+        self.assertIn("FAILED: 6 problem(s)", pc("check", steps).stdout)  # check says the same
         r = pc("run", FIGURE, out, '[["layer.selectTop", {}]')  # a JSON list missing its last bracket
         self.assertEqual(r.returncode, 1)
         self.assertIn("not valid JSON (line 1, column", r.stdout)
-        self.assertIn("one per line", r.stdout)
+        self.assertIn("one step per line", r.stdout)
         r = pc("run", FIGURE, out, '[{"cmd": "layer.selectTop"}]')
-        self.assertIn("line 1: is not [command, params]", r.stdout)
+        self.assertIn("steps[1]: is not [command, params]", r.stdout)
         r = pc("run", FIGURE, self.tmp / "x.svg", DEMO)
         self.assertEqual(r.returncode, 1)
-        self.assertIn("OUT must end in one of .pcraft .png", r.stdout)
+        self.assertIn("can't save .svg: use .pcraft .png", r.stdout)
 
 
 @unittest.skipUnless(have_app(), "PhotoCraft Flatpak not installed")
@@ -236,9 +255,9 @@ class Words(unittest.TestCase):
         r = pc("run", FIGURE, out, "fit 1080 by 1080\nlook sunset\nlook warm strenght=0.5\n"
                                     "redact 10 10 900 20\nimage.trim\ncaption HI")
         self.assertEqual(r.returncode, 1)
-        for msg in ['line 1: "1080 by 1080" is not WxH, e.g. 1080x1080; it is: fit WxH',
+        for msg in ['line 1: "1080 by 1080" is not WxH, e.g. 1080x1080; usage: fit WxH',
                     'line 2: no look "sunset"; the looks: warm, cool',
-                    'line 3: look has no setting "strenght"; did you mean "strength"?',
+                    'line 3: unknown setting "strenght"; did you mean "strength"? (usage: look warm',
                     "line 4: redact: the area 10,10 900x20 is not inside the 400x300 picture",
                     "line 6: caption needs the picture's size", "FAILED: 5 problem(s)"]:
             self.assertIn(msg, r.stdout)

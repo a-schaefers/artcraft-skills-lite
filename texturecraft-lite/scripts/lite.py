@@ -375,20 +375,22 @@ def prose_params(doc: str) -> set[str] | None:
 
 
 def check_steps(steps: list[dict], commands: dict, chk: Problems, refuse: tuple[str, ...] = (),
-                refuse_msg: str = "", lookup: str = "find WORD") -> None:
-    """Each step's id against the app's command list ({id: schema}), and its parameter names."""
+                refuse_msg: str = "", lookup: str = "find WORD", hint=None) -> None:
+    """Each step's id against the app's command list ({id: schema}), and its parameter names.
+    hint(word, choices) words the did-you-mean (did_you_mean unless a tool knows its names better)."""
+    hint = hint or did_you_mean
     for s in steps:
         where, ident = s["_where"], s["id"]
         if any(ident == r or ident.startswith(r + ".") or ident.endswith("." + r) for r in refuse):
             chk.add(where, f'leave out "{ident}": {refuse_msg}')
             continue
         if ident not in commands:
-            chk.add(where, f'no command "{ident}"{did_you_mean(ident, commands) or "; look it up with: " + lookup}')
+            chk.add(where, f'no command "{ident}"{hint(ident, commands) or "; look it up with: " + lookup}')
             continue
         allowed = param_names(commands[ident])
         if allowed and isinstance(s["params"], dict):
             for k in sorted(set(s["params"]) - allowed):
-                chk.add(where, f'{ident} has no parameter "{k}"{did_you_mean(k, allowed)} '
+                chk.add(where, f'{ident} has no parameter "{k}"{hint(k, allowed)} '
                                f'(its parameters: {", ".join(sorted(allowed))})')
 
 
@@ -531,12 +533,15 @@ class Control:
         self.file = self.sock.makefile("r", encoding="utf-8")
         self.n = 0
 
-    def call(self, method: str, params: dict | None = None, token_key: str = "token"):
+    def call(self, method: str, params: dict | None = None, token_key: str | None = "token"):
+        """One request. token_key=None sends no token: for apps that take an `auth` frame first."""
         if not self.sock:
             self.connect()
         self.n += 1
-        self.sock.sendall((json.dumps({"id": self.n, token_key: self.token, "method": method,
-                                       "params": params or {}}) + "\n").encode())
+        msg = {"id": self.n, "method": method, "params": params or {}}
+        if token_key:
+            msg[token_key] = self.token
+        self.sock.sendall((json.dumps(msg) + "\n").encode())
         line = self.file.readline()
         if not line:
             fail("the app closed the connection")

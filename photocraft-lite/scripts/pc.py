@@ -4,33 +4,29 @@
 Built for small models: every subcommand prints a few plain lines, exits 0 on
 success and 1 on failure, and never needs anything but Python 3.11+ and the
 Flatpak `ai.storyteller.photocraft`. Run `pc.py help` for the list.
+Standard library only; lite.py (the suite's shared core) sits next to this file.
 """
 from __future__ import annotations
 
-import difflib
 import json
 import re
-import os
-import secrets
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
-import time
 from collections import deque
 from pathlib import Path
 
-APP = "ai.storyteller.photocraft"
-HOME = Path.home()
-# PHOTOCRAFT_LITE_STATE: another state folder, so a test runs its own app and never drives or
-# quits the user's open one (filmcraft-lite's FILMCRAFT_LITE_STATE, 2026-12-02)
-STATE_DIR = Path(os.environ.get("PHOTOCRAFT_LITE_STATE") or HOME / ".cache" / "photocraft-lite")
-STATE = STATE_DIR / "state.json"
-TOKEN = STATE_DIR / "control.token"
-DEFAULT_PORT = 7878
-# The sandbox sees only these, so files outside them can't be opened or saved.
-SANDBOX = ["--filesystem=home", "--filesystem=/tmp"]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lite import (HOME, App, Control, Failed, Problems, check_steps, did_you_mean, fail,  # noqa: E402
+                  out_path, parse_step, parse_steps, plan_lines, read_plan_text, refuse_existing, report,
+                  resolve, settings, value)
+
+APP = App("ai.storyteller.photocraft", "photocraft-cli")
+# PHOTOCRAFT_LITE_STATE moves the state folder (lite's <APP>_LITE_STATE), so a test runs its own
+# app and never drives or quits the user's open one (filmcraft-lite's FILMCRAFT_LITE_STATE, 2026-12-02)
+CTL = Control("photocraft", 7878)
+DEFAULT_PORT = CTL.default_port
 
 HELP = """pc.py: PhotoCraft from the command line (Flatpak).
 
@@ -77,29 +73,24 @@ A value is JSON when it reads as JSON (3, 0.7, true, [[1,2]], "two words"), else
 text itself, so quote a value with spaces. Every command and param is checked before
 anything runs. OUT's extension decides how it is saved: .pcraft keeps the layers;
 .png, .jpg, .webp ... are flat. There is no export or save step.
+An OUT that already exists is refused: add --replace to replace it (an input never is).
 """
-
-
-def fail(msg: str) -> None:
-    print(f"error: {msg}")
-    sys.exit(1)
 
 
 # ---------- the CLI inside the Flatpak ----------
 
-def cli(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    cmd = ["flatpak", "run", "--die-with-parent", *SANDBOX, f"--command=photocraft-cli", APP, *args]
+def run_cli(*args: str) -> subprocess.CompletedProcess:
+    """One photocraft-cli call kept whole (exit code, stdout and stderr), for `run`: its stdout
+    has a line per step that ran and its stderr the failing step's error. Other calls use APP.cli."""
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        proc = subprocess.run(APP.flatpak(*args, command=APP.cli_name), capture_output=True, text=True,
+                              timeout=900)
     except FileNotFoundError:
         fail("flatpak is not installed")
-    if proc.returncode != 0 and f"{APP}" in proc.stderr and "not installed" in proc.stderr:
-        fail(f"PhotoCraft is not installed: run install.sh, or "
-             f"flatpak install --user artcraft-oci {APP}")
-    if check and proc.returncode != 0:
-        err = (proc.stderr or proc.stdout).strip().splitlines()
-        msg = err[-1] if err else f"photocraft-cli exited {proc.returncode}"
-        fail(msg.removeprefix("error: "))
+    except subprocess.TimeoutExpired:
+        fail(f"{APP.cli_name} took longer than 900 s")
+    if proc.returncode:
+        APP.check_installed(proc.stderr)
     return proc
 
 
@@ -109,7 +100,7 @@ _COMMANDS: list | None = None
 def commands() -> list:
     global _COMMANDS
     if _COMMANDS is None:
-        _COMMANDS = json.loads(cli("commands", "--json").stdout)
+        _COMMANDS = APP.json("commands", "--json")
     return _COMMANDS
 
 
@@ -135,12 +126,13 @@ def cmd_params(ident: str) -> None:
 # ---------- reading pixels (flattened through the CLI, parsed here) ----------
 
 def load_image(path: str) -> tuple[int, int, list[tuple[int, int, int, int]]]:
-    src = Path(path).expanduser().resolve()
-    if not src.exists():
-        fail(f"no such file: {src}")
+    """Every pixel's RGBA at full size. Through PAM, not lite.decode_png: a photo's full-size PNG
+    decodes several times slower in pure Python (3000x2250: 3.8 s against 1.2 s), and decode_png
+    blends alpha over black where stats and seeds need the raw colour and alpha."""
+    src = resolve(path, Path.cwd(), "FILE")
     with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as tmp:
         out = Path(tmp) / "flat.pam"
-        cli("convert", str(src), str(out))
+        APP.cli("convert", str(src), str(out))
         data = out.read_bytes()
     return parse_netpbm(data)
 
@@ -192,6 +184,7 @@ def parse_netpbm(data: bytes) -> tuple[int, int, list[tuple[int, int, int, int]]
 
 
 def hexcol(c) -> str:
+    """Truncates (lite.hexcol rounds): stats' colours are pinned by the tests and recipes."""
     return "#%02x%02x%02x" % tuple(int(v) for v in c[:3])
 
 
@@ -292,166 +285,89 @@ def cmd_seeds(path: str) -> None:
 
 
 # ---------- headless editing ----------
+# Steps are plan lines read by lite (plan_lines, parse_step, settings: the last key= takes the
+# rest of the line, so mode=Soft Light needs no quotes) and every problem is collected in lite's
+# Problems: a 9B model trial (2026-12-02) met the first error, then spent its time writing code
+# to repair a JSON list; every problem at once, before anything runs, gives it one rewrite.
 
-KV = re.compile(r'\s([A-Za-z_]+)=("(?:[^"\\]|\\.)*"|\S+)\s*$')
 SAVE_WORDS = ("export", "save", "render", "output")
 SAVE_HINT = "OUT's extension decides how it is saved (.pcraft keeps layers, .png is flat): leave this step out"
-# commands whose params name some keys and allow more ("…character keys")
+# commands whose params name some keys and allow more ("…character keys"): no param check
 OPEN_PARAMS = re.compile(r'…\s*[a-z]+ keys|,\s*…\s*\}\s*\Z|"\s*,\s*…\s*\}')
-
-
-class Problems:
-    """Everything wrong with a steps file, gathered so one run reports it all. A 9B model
-    trial (2026-12-02) met the first error, then spent its time writing code to repair a JSON
-    list; every problem at once, before anything runs, gives it one rewrite to make."""
-
-    def __init__(self) -> None:
-        self.items: list[tuple[int, str]] = []
-
-    def add(self, n: int, msg: str) -> None:
-        self.items.append((n, msg))
-
-    def report(self, then: str) -> None:
-        if not self.items:
-            return
-        print(f"FAILED: {len(self.items)} problem(s) in the steps:")
-        for n, msg in sorted(self.items, key=lambda x: x[0]):
-            print(f"  line {n}: {msg}")
-        print(f"nothing was {then}; fix these in the steps file and run again. "
-              "Never write code to repair a steps file: rewrite it.")
-        sys.exit(1)
-
-
+QUOTED = re.compile(r'"[A-Za-z_]\w*"\s*:')
 # a param name small models reach for, and the one PhotoCraft uses (2026-12-02 trials)
 PARAM_SYNONYMS = {"threshold": "tolerance", "color": "colour", "size": "radius"}
 
 
-def did_you_mean(word: str, choices) -> str:
-    """Up to three near names: ones that extend it first (layer.rename → layer.renameLayer,
-    layer.newFillLayer → layer.newFillLayer.gradient), then close spellings."""
+def suggest(word: str, choices) -> str:
+    """lite's did_you_mean, after up to three names that extend the word (layer.rename →
+    layer.renameLayer, layer.newFillLayer → layer.newFillLayer.gradient: PhotoCraft's 1009 dotted
+    ids make a close spelling the wrong guess there) and PARAM_SYNONYMS."""
     choices = list(choices)
     near = sorted(c for c in choices if c.startswith(word) and c != word)[:3]
-    near += [c for c in difflib.get_close_matches(word, choices, n=3, cutoff=0.6) if c not in near]
     if (alt := PARAM_SYNONYMS.get(word)) in choices and alt not in near:
         near.insert(0, alt)
-    near = near[:3]
-    return "; did you mean " + " or ".join(f'"{c}"' for c in near) + "?" if near else ""
+    if near:
+        return "; did you mean " + " or ".join(f'"{c}"' for c in near[:3]) + "?"
+    return did_you_mean(word, choices)
 
 
-def value(v: str):
-    """key=value values: JSON when it parses (3.5, true, "a b", [1]), else the text itself."""
-    try:
-        return json.loads(v)
-    except json.JSONDecodeError:
-        return v
-
-
-def settings(s: str) -> tuple[dict, str]:
-    """Peel key=value settings off the end of a line; return them and what is left."""
-    opts: dict = {}
-    while m := KV.search(s):
-        opts.setdefault(m.group(1), value(m.group(2)))
-        s = s[:m.start()]
-    return opts, s
-
-
-def parse_lines(text: str, chk: Problems) -> list:
-    """One step per line: `ID`, `ID key=value ...` or `ID {json}`; an optional leading `step`,
-    list bullets, blank lines and # comments are ignored. Returns (line, id, params) triples."""
+def parse(text: str, chk: Problems) -> list[dict]:
+    """One step per line (`ID`, `ID key=value ...`, `ID {json}`, an optional leading `step`), or a
+    JSON list of [command, params]. A word's text before its settings (fit 1080x1080, caption
+    HELLO, place FILE) is its `_args`."""
+    if text.lstrip().startswith("["):
+        steps = []
+        for s in parse_steps(text, chk):
+            if isinstance(s["params"], dict):
+                steps.append(s)
+            else:
+                chk.add(s["_where"], "params must be one {...} object or key=value pairs")
+        return steps
     steps = []
-    for n, raw in enumerate(text.splitlines(), 1):
-        line = re.sub(r"^\s*(?:[-*]|\d+[.)])\s+", "", raw).strip()
-        if not line or line.startswith("#"):
-            continue
+    for where, line in plan_lines(text):
+        if line.split(" ")[0].lower() in ("step", "steps"):
+            line = line.partition(" ")[2].strip()
         ident, _, rest = line.partition(" ")
-        if ident.lower() == "step":
-            ident, _, rest = rest.strip().partition(" ")
-        rest = rest.strip()
         if not ident:
-            chk.add(n, "a step needs a command id")
-            continue
-        if rest.startswith("{"):
-            try:
-                params = json.loads(rest)
-            except json.JSONDecodeError as e:
-                chk.add(n, f"the {{...}} is not valid JSON ({e.msg} at column {e.colno}): rewrite it, "
-                           "or write the params as key=value")
-                continue
-            if not isinstance(params, dict):
-                chk.add(n, "params must be one {...} object or key=value pairs")
-                continue
-        else:
+            chk.add(where, "a step needs a command id")
+        elif ident in WORD_PARAMS and not rest.strip().startswith("{"):
             params, left = settings(" " + rest)
-            if ident in WORD_PARAMS and left.strip():
-                params["_args"] = left.strip()  # fit 1080x1080, caption HELLO, place FILE
-            elif left.strip():
-                chk.add(n, f'"{left.strip()}" is not key=value: write params as key=value '
-                           '(quote a value with spaces: mode="Soft Light") or as one {...}')
-                continue
-        steps.append((n, ident, params))
+            if left.strip():
+                params["_args"] = left.strip()
+            steps.append({"_where": where, "id": ident, "params": params})
+        elif s := parse_step(where, line, chk):
+            steps.append(s)
     return steps
 
 
-def read_steps(arg: str, chk: Problems) -> list:
-    """STEPS: a file, '-' for stdin, or the steps themselves (lines, or a JSON list starting '[').
-    A JSON list of [command, params] pairs is still read, for programs."""
-    path = Path(arg).expanduser()
+def read_steps(arg: str) -> str:
+    """STEPS: a file, '-' for stdin, or the steps themselves (lines, or a JSON list)."""
     if arg == "-":
-        text = sys.stdin.read()
-    elif "\n" not in arg and path.is_file():
-        try:
-            text = path.read_text()
-        except (OSError, UnicodeDecodeError) as e:
-            fail(f"can't read steps: {e}")
-    elif "\n" not in arg and ("/" in arg or path.suffix.lower() in (".txt", ".json", ".steps", ".md")):
-        fail(f"can't read steps: no such file: {path.resolve()}")
-    else:
-        text = arg
-    if not text.lstrip().startswith("["):
-        return parse_lines(text, chk)
-    try:
-        steps = json.loads(text)
-    except json.JSONDecodeError as e:
-        fail(f"the steps are not valid JSON (line {e.lineno}, column {e.colno}: {e.msg}). Rewrite them "
-             "one per line (see help): that format has no brackets to get wrong. "
-             "Never write code to repair a steps file.")
-    if not isinstance(steps, list):
-        fail("JSON steps must be a list of [command, params] pairs")
-    out = []
-    for i, s in enumerate(steps, 1):
-        if isinstance(s, str):
-            s = [s, {}]
-        if not (isinstance(s, list) and 1 <= len(s) <= 2 and isinstance(s[0], str)
-                and isinstance(s[1] if len(s) == 2 else {}, dict)):
-            chk.add(i, f"is not [command, params]: {json.dumps(s)[:80]}")
-            continue
-        out.append((i, s[0], s[1] if len(s) == 2 else {}))
-    return out
+        return sys.stdin.read()
+    path = Path(arg).expanduser()
+    if "\n" not in arg and not path.is_file() and ("/" in arg or path.suffix.lower() in (".txt", ".json", ".steps", ".md")):
+        fail(f"can't read the steps: no such file: {path.resolve()}")
+    return read_plan_text(arg, words=set(WORD_PARAMS) | {"step", "steps"})[0]
 
 
-def check_steps(steps: list, chk: Problems) -> None:
-    """Every command id and param name against PhotoCraft's own list, all at once."""
-    cmds = {c["id"]: c for c in commands()}
-    for n, ident, params in steps:
+def check(steps: list[dict], chk: Problems) -> None:
+    """Every command id and param name against PhotoCraft's own list, all at once (lite's
+    check_steps). A schema that names no "keys", or allows more, is not checked (as before lite)."""
+    cmds = {c["id"]: c.get("params") or "" for c in commands()}
+    known = []
+    for s in steps:
+        ident, where = s["id"], s["_where"]
         if ident.startswith(("ui.", "app.")):
             continue  # live only: run skips them with a note
-        if ident not in cmds:
-            if any(w in ident.lower() for w in SAVE_WORDS):
-                chk.add(n, f'no step "{ident}": {SAVE_HINT}')
-            else:
-                hint = did_you_mean(ident, cmds) or "; look it up with: photocraft-lite find WORD"
-                chk.add(n, f'no command "{ident}"{hint}')
-            continue
-        schema = cmds[ident].get("params") or ""
-        if OPEN_PARAMS.search(schema):
-            continue
-        allowed = set(re.findall(r'"([A-Za-z_]\w*)"\s*:', schema))
-        if not allowed and schema.strip() not in ("{}", ""):
-            continue  # a schema not written as {"key": ...}: nothing to check against
-        for k in sorted(set(params) - allowed):
-            where = (f'{ident} takes no params' if not allowed else
-                     f'{ident} has no param "{k}"{did_you_mean(k, allowed)}')
-            chk.add(n, f"{where} (see: photocraft-lite params {ident})")
+        if ident not in cmds and any(w in ident.lower() for w in SAVE_WORDS):
+            chk.add(where, f'no step "{ident}": {SAVE_HINT}')
+        elif ident in cmds and cmds[ident].strip() in ("", "{}") and s["params"]:
+            chk.add(where, f"{ident} takes no params (see: photocraft-lite params {ident})")
+        else:
+            known.append(s)
+    schemas = {i: p if QUOTED.search(p) and not OPEN_PARAMS.search(p) else None for i, p in cmds.items()}
+    check_steps(known, schemas, chk, lookup="photocraft-lite find WORD", hint=suggest)
 
 
 # ---------- words: one line for a whole job, sized from the picture ----------
@@ -505,9 +421,9 @@ WORD_HELP = {
 
 def picture_size(path: Path) -> tuple[int, int] | None:
     try:
-        d = json.loads(cli("info", str(path), "--compact", check=False).stdout)
+        d = APP.json("info", str(path), "--compact")
         return int(d["width"]), int(d["height"])
-    except (ValueError, KeyError, TypeError):
+    except (Failed, KeyError, TypeError, ValueError):
         return None
 
 
@@ -556,45 +472,43 @@ class Words:
         self.size, self.measure, self.chk = size, measure, chk
         self.w, self.h = size or (1000, 1000)
 
-    def expand(self, steps: list) -> list:
+    def expand(self, steps: list[dict]) -> list[dict]:
         out = []
-        for n, ident, params in steps:
+        for s in steps:
+            where, ident, params = s["_where"], s["id"], s["params"]
             if ident in WORD_PARAMS:
                 if self.w is None:
-                    self.chk.add(n, f"{ident} needs the picture's size, which a step before it changes in a way "
-                                    "that can't be told in advance (trim, crop to content, free rotate): move it earlier")
+                    self.chk.add(where, f"{ident} needs the picture's size, which a step before it changes in a way "
+                                        "that can't be told in advance (trim, crop to content, free rotate): move it earlier")
                     continue
                 params = dict(params)
                 args = params.pop("_args", "")
-                bad = sorted(set(params) - WORD_PARAMS[ident])
-                for k in bad:
-                    self.chk.add(n, f'{ident} has no setting "{k}"{did_you_mean(k, WORD_PARAMS[ident])}; '
-                                    f"it is: {WORD_HELP[ident]}")
-                if bad:
+                if set(params) - WORD_PARAMS[ident]:
+                    self.chk.keys(params, WORD_PARAMS[ident], where, WORD_HELP[ident])
                     continue
-                made = getattr(self, "w_" + ident)(n, str(value(args)) if args else "", params)
-                out += [(n, i, p) for i, p in made or []]
+                made = getattr(self, "w_" + ident)(where, str(value(args)) if args else "", params)
+                out += [{"_where": where, "id": i, "params": p} for i, p in made or []]
             else:
-                out.append((n, ident, params))
+                out.append(s)
                 if self.w is not None:
-                    s = size_after(ident, params, self.w, self.h)
-                    self.w, self.h = s if s else (None, None)
+                    size = size_after(ident, params, self.w, self.h)
+                    self.w, self.h = size if size else (None, None)
         return out
 
-    def bad(self, n: int, ident: str, msg: str) -> None:
-        self.chk.add(n, f"{msg}; it is: {WORD_HELP[ident]}")
+    def bad(self, where: str, ident: str, msg: str) -> None:
+        self.chk.add(where, f"{msg}; usage: {WORD_HELP[ident]}")
 
-    def w_fit(self, n, args, p):
+    def w_fit(self, where, args, p):
         w, h = self.w, self.h
         nums = numbers(args) if args else []
         if args and (not nums or len(nums) != 2):
-            return self.bad(n, "fit", f'"{args}" is not WxH, e.g. 1080x1080')
+            return self.bad(where, "fit", f'"{args}" is not WxH, e.g. 1080x1080')
         W, H = (nums or [p.get("width"), p.get("height")])[:2]
         mode = p.get("mode", "cover")
         if mode not in ("cover", "contain"):
-            return self.bad(n, "fit", "mode must be cover (fill, crop the rest) or contain (all of it, pad the rest)")
+            return self.bad(where, "fit", "mode must be cover (fill, crop the rest) or contain (all of it, pad the rest)")
         if not W and not H:
-            return self.bad(n, "fit", "give the size: fit 1080x1080, or fit width=1080")
+            return self.bad(where, "fit", "give the size: fit 1080x1080, or fit width=1080")
         if not (W and H):  # one side: keep the shape
             W, H = (W, round(h * W / w)) if W else (round(w * H / h), H)
             mode = "contain"
@@ -614,13 +528,13 @@ class Words:
         self.w, self.h = W, H
         return steps
 
-    def w_look(self, n, args, p):
+    def w_look(self, where, args, p):
         name = args.strip().lower()
         if name not in LOOKS:
-            return self.chk.add(n, f'no look "{args}"{did_you_mean(name, LOOKS)}; the looks: {", ".join(LOOKS)}')
+            return self.chk.add(where, f'no look "{args}"{did_you_mean(name, LOOKS)}; the looks: {", ".join(LOOKS)}')
         strength = p.get("strength", 1)
         if not isinstance(strength, (int, float)) or not 0 < strength <= 1:
-            return self.bad(n, "look", "strength must be a number above 0, at most 1")
+            return self.bad(where, "look", "strength must be a number above 0, at most 1")
         steps = [("layer.selectTop", {})]
         for i, (ident, params) in enumerate(LOOKS[name], 1):
             steps.append((ident, {**params, "name": f"Look {name}" + (f" {i}" if len(LOOKS[name]) > 1 else "")}))
@@ -628,16 +542,16 @@ class Words:
                 steps.append(("layer.setProps", {"opacity": strength}))
         return steps
 
-    def w_caption(self, n, text, p):
+    def w_caption(self, where, text, p):
         if not text:
-            return self.bad(n, "caption", "the caption has no text")
-        where = p.get("where", "bottom")
-        if where not in ("top", "middle", "bottom"):
-            return self.bad(n, "caption", "where must be top, middle or bottom")
+            return self.bad(where, "caption", "the caption has no text")
+        at = p.get("where", "bottom")
+        if at not in ("top", "middle", "bottom"):
+            return self.bad(where, "caption", "where must be top, middle or bottom")
         font = p.get("font", "Inter")
         m = self.measure(text, font) if self.measure else (len(text) * 60, -72, 18)
         if m is None:
-            return self.bad(n, "caption", f'could not measure the text in font "{font}" (type.fonts lists the fonts)')
+            return self.bad(where, "caption", f'could not measure the text in font "{font}" (type.fonts lists the fonts)')
         width, top, bottom = m
         size = min(100 * 0.9 * self.w / max(width, 1), 100 * 0.2 * self.h / max(bottom - top, 1))
         if isinstance(p.get("size"), (int, float)):
@@ -645,7 +559,7 @@ class Words:
         size = max(6, int(size))
         k, margin = size / 100, round(0.05 * self.h)
         y = {"bottom": self.h - margin - bottom * k, "top": margin - top * k,
-             "middle": self.h / 2 - (top + bottom) * k / 2}[where]
+             "middle": self.h / 2 - (top + bottom) * k / 2}[at]
         steps = [("layer.selectTop", {}),
                  ("type.create", {"x": round(self.w / 2), "y": round(y), "text": text, "align": "center",
                                   "font": font, "size": size, "color": p.get("color", "#ffffff"),
@@ -655,17 +569,17 @@ class Words:
                                                       "color": p.get("outline", "#000000"), "opacity": 100}))
         return steps
 
-    def w_place(self, n, args, p):
+    def w_place(self, where, args, p):
         if not args:
-            return self.bad(n, "place", "name the picture to place")
+            return self.bad(where, "place", "name the picture to place")
         f = Path(args).expanduser().resolve()
         if not f.is_file():
-            return self.chk.add(n, f"place: no such file: {f}")
+            return self.chk.add(where, f"place: no such file: {f}")
         if not (f.is_relative_to(HOME) or f.is_relative_to("/tmp")):
-            return self.chk.add(n, f"place: PhotoCraft can read only your home folder and /tmp: copy {f} there")
+            return self.chk.add(where, f"place: PhotoCraft can read only your home folder and /tmp: copy {f} there")
         fs = picture_size(f) if self.size else (500, 500)
         if not fs:
-            return self.chk.add(n, f"place: PhotoCraft can't open {f}")
+            return self.chk.add(where, f"place: PhotoCraft can't open {f}")
         fw, fh = fs
         if isinstance(p.get("width"), (int, float)):
             s = p["width"] / fw
@@ -678,11 +592,11 @@ class Words:
         if "x" in p or "y" in p:
             cx, cy = p.get("x", 0) + pw / 2, p.get("y", 0) + ph / 2
         else:
-            where = p.get("where", "center")
-            if where not in WHERE:
-                return self.bad(n, "place", f"where must be one of {', '.join(WHERE)}")
-            col = 0 if "Left" in where or where == "left" else 2 if "Right" in where or where == "right" else 1
-            row = 0 if where.startswith("top") else 2 if where.startswith("bottom") else 1
+            at = p.get("where", "center")
+            if at not in WHERE:
+                return self.bad(where, "place", f"where must be one of {', '.join(WHERE)}")
+            col = 0 if "Left" in at or at == "left" else 2 if "Right" in at or at == "right" else 1
+            row = 0 if at.startswith("top") else 2 if at.startswith("bottom") else 1
             cx = [margin + pw / 2, self.w / 2, self.w - margin - pw / 2][col]
             cy = [margin + ph / 2, self.h / 2, self.h - margin - ph / 2][row]
         steps = [("layer.selectTop", {}),
@@ -693,10 +607,10 @@ class Words:
             steps.append(("layer.setProps", {"opacity": p["opacity"]}))
         return steps
 
-    def w_vignette(self, n, args, p):
+    def w_vignette(self, where, args, p):
         strength = p.get("strength", 0.5)
         if not isinstance(strength, (int, float)) or not 0 < strength <= 1:
-            return self.bad(n, "vignette", "strength must be a number above 0, at most 1")
+            return self.bad(where, "vignette", "strength must be a number above 0, at most 1")
         w, h = self.w, self.h
         return [("layer.selectTop", {}),
                 ("select.rect", {"x": round(0.04 * w), "y": round(0.04 * h), "width": round(0.92 * w),
@@ -707,32 +621,32 @@ class Words:
                 ("layer.setProps", {"opacity": strength}),
                 ("select.deselect", {})]
 
-    def w_redact(self, n, args, p):
+    def w_redact(self, where, args, p):
         nums = numbers(args) if args else [p.get(k) for k in ("x", "y", "width", "height")]
         if not nums or len(nums) != 4 or any(not isinstance(v, (int, float)) for v in nums):
-            return self.bad(n, "redact", "give the area as X Y W H (pixels)")
+            return self.bad(where, "redact", "give the area as X Y W H (pixels)")
         x, y, w, h = (round(v) for v in nums)
         if w <= 0 or h <= 0 or (self.size and (x < 0 or y < 0 or x + w > self.w or y + h > self.h)):
-            return self.chk.add(n, f"redact: the area {x},{y} {w}x{h} is not inside the {self.w}x{self.h} picture")
+            return self.chk.add(where, f"redact: the area {x},{y} {w}x{h} is not inside the {self.w}x{self.h} picture")
         style = p.get("style", "pixelate")
         if style not in ("pixelate", "blur"):
-            return self.bad(n, "redact", "style must be pixelate or blur")
+            return self.bad(where, "redact", "style must be pixelate or blur")
         hide = (("filter.pixelate.mosaic", {"cellSize": max(6, min(w, h) // 5)}) if style == "pixelate"
                 else ("filter.blur.gaussianBlur", {"radius": max(6, round(min(w, h) / 5))}))
         return [("layer.selectTop", {}), ("layer.stampVisible", {}), ("layer.renameLayer", {"name": "Redact"}),
                 ("select.rect", {"x": x, "y": y, "width": w, "height": h}), hide, ("select.deselect", {})]
 
-    def w_border(self, n, args, p):
+    def w_border(self, where, args, p):
         size = p.get("size", max(1, round(0.03 * min(self.w, self.h))))
         if not isinstance(size, int) or size <= 0:
-            return self.bad(n, "border", "size must be a whole number of pixels")
+            return self.bad(where, "border", "size must be a whole number of pixels")
         self.w, self.h = self.w + 2 * size, self.h + 2 * size
         return [("layer.flattenImage", {}),
                 ("image.canvasSize", {"width": size * 2, "height": size * 2, "relative": True,
                                       "extensionColor": p.get("color", "#ffffff")}),
                 ("layer.selectTop", {})]
 
-    def w_enhance(self, n, args, p):
+    def w_enhance(self, where, args, p):
         steps = [("layer.selectTop", {}), ("layer.stampVisible", {}), ("layer.renameLayer", {"name": "Enhance"}),
                  ("image.autoTone", {})]
         if p.get("denoise") is True:
@@ -740,13 +654,13 @@ class Words:
         return steps + [("filter.sharpen.unsharpMask", {"amount": 60, "radius": 1, "threshold": 2})]
 
 
-def load_steps(arg: str, then: str, size=None, measure=None) -> list:
+def load_steps(arg: str, then: str, size=None, measure=None) -> list[dict]:
     chk = Problems()
-    steps = Words(size, measure, chk).expand(read_steps(arg, chk))
-    check_steps(steps, chk)  # the lines that did parse: every problem in one report
+    steps = Words(size, measure, chk).expand(parse(read_steps(arg), chk))
+    check(steps, chk)  # the lines that did parse: every problem in one report
     if not steps and not chk.items:
         fail("there are no steps: write one command per line (see help)")
-    chk.report(then)
+    report(chk, then)
     return steps
 
 
@@ -754,7 +668,7 @@ def cmd_check(args: list[str]) -> None:
     """check STEPS [IN]: with IN the words are sized from that picture, as run would."""
     size = None
     if len(args) == 2:
-        src = Path(args[1]).expanduser().resolve()
+        src = resolve(args[1], Path.cwd(), "IN")
         size = picture_size(src) or fail(f"PhotoCraft can't open {src}")
     steps = load_steps(args[0], "run", size, headless_measure(src) if size else None)
     print(f"ok: {len(steps)} step(s), every command and param known")
@@ -771,9 +685,9 @@ def headless_measure(src: Path):
     bounds on the picture itself: the size in points depends on its resolution."""
     def measure(text: str, font: str):
         with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as tmp:
-            proc = cli("run", str(src), "--cmd", "type.create", "--params",
-                       json.dumps({"x": 0, "y": 500, "text": text, "font": font, "size": 100}),
-                       "--out", str(Path(tmp) / "m.png"), check=False)
+            proc = run_cli("run", str(src), "--cmd", "type.create", "--params",
+                           json.dumps({"x": 0, "y": 500, "text": text, "font": font, "size": 100}),
+                           "--out", str(Path(tmp) / "m.png"))
         for ln in proc.stdout.splitlines():
             try:
                 return bounds_at_100((json.loads(ln).get("result") or {}).get("bounds"), 500)
@@ -783,17 +697,17 @@ def headless_measure(src: Path):
     return measure
 
 
-def text_off_picture(src: Path, ran: list, lines: list[str]) -> list[str]:
+def text_off_picture(src: Path, ran: list[dict], lines: list[str]) -> list[str]:
     """A warning for each text that runs off the picture. `ok` and a 3x3 colour grid can't
     show a caption cut off at both sides (2026-12-02: filmcraft-lite's trials met it), so read
     the bounds type.create reports against the picture's size at that step."""
-    try:
-        size = json.loads(cli("info", str(src), "--compact").stdout)
-        w, h = int(size["width"]), int(size["height"])
-    except (ValueError, KeyError, TypeError):
+    size = picture_size(src)
+    if not size:
         return []
+    w, h = size
     out = []
-    for (n, ident, params), ln in zip(ran, lines):
+    for s, ln in zip(ran, lines):
+        ident, params = s["id"], s["params"]
         try:
             res = json.loads(ln).get("result") or {}
         except (ValueError, AttributeError):
@@ -804,7 +718,7 @@ def text_off_picture(src: Path, ran: list, lines: list[str]) -> list[str]:
         b = res.get("bounds") if isinstance(res, dict) and ident.startswith("type.") else None
         if isinstance(b, list) and len(b) == 4 and (b[0] < 0 or b[1] < 0 or b[2] > w or b[3] > h):
             fit = int(params.get("size", 12) * min(1, w * 0.9 / max(1, b[2] - b[0])))
-            out.append(f"warning: line {n}: the text runs off the {w}x{h} picture (bounds {b}): "
+            out.append(f"warning: {s['_where']}: the text runs off the {w}x{h} picture (bounds {b}): "
                        f"make it smaller (size={max(fit, 1)} fits the width) or move x,y, and run again")
     return out
 
@@ -813,38 +727,29 @@ OUT_SUFFIXES = (".pcraft", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".
 
 
 def cmd_run(src: str, dst: str, steps_path: str) -> None:
-    src_p, dst_p = Path(src).expanduser().resolve(), Path(dst).expanduser().resolve()
-    if not src_p.exists():
-        fail(f"no such file: {src_p}")
-    if src_p == dst_p:
-        fail("OUT is the same file as IN: pick a new name, the original is never overwritten")
-    if dst_p.suffix.lower() not in OUT_SUFFIXES:
-        fail(f"OUT must end in one of {' '.join(OUT_SUFFIXES)}: its extension decides how it is saved")
+    src_p = resolve(src, Path.cwd(), "IN")
+    dst_p = out_path(dst, [src_p], OUT_SUFFIXES)  # never IN; an existing OUT only with --replace
     size = picture_size(src_p) or fail(f"PhotoCraft can't open {src_p}")
     steps = load_steps(steps_path, "saved", size, headless_measure(src_p))
     args = ["run", str(src_p)]
-    skipped = 0
-    for _, name, params in steps:
-        if name.startswith(("ui.", "app.")):
-            skipped += 1
-            continue
-        args += ["--cmd", name, "--params", json.dumps(params)]
+    ran = [s for s in steps if not s["id"].startswith(("ui.", "app."))]
+    for s in ran:
+        args += ["--cmd", s["id"], "--params", json.dumps(s["params"])]
     args += ["--out", str(dst_p)]
-    proc = cli(*args, check=False)
+    proc = run_cli(*args)
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
     for ln in lines:
         print("ok  " + ln[:200])
-    ran = [s for s in steps if not s[1].startswith(("ui.", "app."))]
     for warn in text_off_picture(src_p, ran, lines):
         print(warn)
     for ln in proc.stderr.splitlines():
         if ln.strip():
             print(ln[:300])
-    if skipped:
-        print(f"note: skipped {skipped} ui./app. step(s): they only work in the open app")
+    if len(ran) < len(steps):
+        print(f"note: skipped {len(steps) - len(ran)} ui./app. step(s): they only work in the open app")
     if proc.returncode != 0:
-        n = ran[len(lines)][0] if len(lines) < len(ran) else ran[-1][0]
-        print(f"FAILED at line {n}: fix that line and run again (nothing was saved)")
+        where = ran[len(lines)]["_where"] if len(lines) < len(ran) else ran[-1]["_where"]
+        print(f"FAILED at {where}: fix that line and run again (nothing was saved)")
         sys.exit(1)
     if not dst_p.exists():
         fail(f"PhotoCraft reported success but {dst_p} was not written")
@@ -890,12 +795,12 @@ def cmd_batch(args: list[str]) -> None:
 
 
 def cmd_export(src: str, dst: str) -> None:
-    src_p, dst_p = Path(src).expanduser().resolve(), Path(dst).expanduser().resolve()
-    if not src_p.exists():
-        fail(f"no such file: {src_p}")
-    if src_p == dst_p:
-        fail("OUT is the same file as IN: pick a new name")
-    proc = cli("convert", str(src_p), str(dst_p))
+    src_p = resolve(src, Path.cwd(), "IN")
+    dst_p = out_path(dst, [src_p])  # any ending convert knows; never IN; an existing OUT only with --replace
+    proc = run_cli("convert", str(src_p), str(dst_p))
+    if proc.returncode:
+        err = [ln for ln in (proc.stderr or proc.stdout).strip().splitlines() if ln.strip()]
+        fail((err[-1] if err else f"photocraft-cli exited {proc.returncode}").removeprefix("error: "))
     for ln in proc.stderr.splitlines():
         if ln.strip():
             print(ln[:300])
@@ -903,119 +808,82 @@ def cmd_export(src: str, dst: str) -> None:
 
 
 # ---------- the live app ----------
-
-def state() -> dict:
-    try:
-        return json.loads(STATE.read_text())
-    except (OSError, json.JSONDecodeError):
-        fail("PhotoCraft is not started: run pc.py start")
-
-
-def port_open(port: int) -> bool:
-    try:
-        socket.create_connection(("127.0.0.1", port), timeout=1).close()
-        return True
-    except OSError:
-        return False
-
+# lite's Control keeps the state folder (port, token file); PhotoCraft takes the token from a file
+# and wants an `auth` frame first, so requests after it carry no token.
 
 def cmd_start(port: int) -> None:
-    if STATE.exists() and port_open(json.loads(STATE.read_text()).get("port", 0)):
-        print(f"already running on port {json.loads(STATE.read_text())['port']}")
-        return
-    if port_open(port):
-        fail(f"port {port} is busy: pick another with --port N")
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    old = os.umask(0o077)
-    TOKEN.write_text(secrets.token_hex(32))
-    os.umask(old)
-    log = open(STATE_DIR / "app.log", "w")
-    subprocess.Popen(
-        ["flatpak", "run", *SANDBOX, APP, "--control", str(port), "--control-token-file", str(TOKEN),
-         "--automation-read-root", str(HOME), "--automation-read-root", "/tmp",
-         "--automation-write-root", str(HOME)],
-        stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-    for _ in range(60):
-        if port_open(port):
-            STATE.write_text(json.dumps({"port": port}))
-            print(f"PhotoCraft is running, remote control on port {port}")
-            return
-        time.sleep(0.5)
-    fail(f"PhotoCraft did not start in 30 s; see {STATE_DIR / 'app.log'}")
+    CTL.start(APP, lambda port: ["--control", str(port), "--automation-read-root", str(HOME),
+                                 "--automation-read-root", "/tmp", "--automation-write-root", str(HOME)],
+              None, port, token_arg=lambda path: ["--control-token-file", path])
 
 
 class Live:
     def __init__(self) -> None:
-        port = state()["port"]
+        CTL.connect()
         try:
-            self.sock = socket.create_connection(("127.0.0.1", port), timeout=120)
-        except OSError:
-            fail("PhotoCraft is not running: run pc.py start")
-        self.file = self.sock.makefile("r", encoding="utf-8")
-        self.n = 0
-        if not self.call("auth", {"token": TOKEN.read_text().strip()}).get("ok"):
-            fail("PhotoCraft refused the token: run pc.py quit, then pc.py start")
+            CTL.call("auth", {"token": CTL.token}, token_key=None)
+        except Failed:
+            fail("PhotoCraft refused the token: run photocraft-lite quit, then photocraft-lite start")
 
-    def call(self, method: str, params: dict) -> dict:
-        self.n += 1
-        self.sock.sendall((json.dumps({"id": self.n, "method": method, "params": params}) + "\n").encode())
-        line = self.file.readline()
-        if not line:
-            fail("PhotoCraft closed the connection")
-        return json.loads(line)
+    def call(self, method: str, params: dict):
+        return CTL.call(method, params, token_key=None)
 
-    def step(self, name: str, params: dict) -> dict:
+    def step(self, name: str, params: dict):
         if name.startswith(("ui.", "app.", "jobs.")):
             return self.call(name, params)
         return self.call("engine.execute", {"command": name, "params": params})
 
 
-def show(reply: dict, name: str) -> bool:
-    if reply.get("ok"):
-        res = json.dumps(reply.get("result"))
-        print(f"ok  {name}" + ("" if res == "null" else f" {res[:200]}"))
-        return True
-    print(f"ERR {name}: {json.dumps(reply.get('error'))[:300]}")
-    return False
+def show(name: str, request) -> bool:
+    """Run request() and print `ok  NAME result`, or `ERR NAME: why`."""
+    try:
+        res = json.dumps(request())
+    except Failed as e:
+        print(f"ERR {name}: {str(e)[:300]}")
+        return False
+    print(f"ok  {name}" + ("" if res == "null" else f" {res[:200]}"))
+    return True
 
 
 def cmd_do(args: list[str]) -> None:
     """do STEPS (a file, -, or the steps), or do ID [key=value ... | '{json}']: one command."""
     live = Live()
-    doc = live.step("document.inspect", {})
-    res = doc.get("result") or {}
-    size = (res["width"], res["height"]) if doc.get("ok") and {"width", "height"} <= set(res) else None
-    if size is None:
+    try:
+        res = live.step("document.inspect", {}) or {}
+    except Failed:
+        res = {}
+    if not (isinstance(res, dict) and {"width", "height"} <= set(res)):
         fail("no picture is open: run photocraft-lite open FILE first")
+    size = (res["width"], res["height"])
 
     def measure(text: str, font: str):  # made in the app and undone at once
-        r = live.step("type.create", {"x": 0, "y": 500, "text": text, "font": font, "size": 100})
-        if not r.get("ok"):
+        try:
+            r = live.step("type.create", {"x": 0, "y": 500, "text": text, "font": font, "size": 100})
+        except Failed:
             return None
         live.step("edit.undo", {})
-        return bounds_at_100((r.get("result") or {}).get("bounds"), 500)
+        return bounds_at_100((r or {}).get("bounds"), 500)
     steps = load_steps(" ".join(args), "run", size, measure)
-    for i, (n, name, params) in enumerate(steps, 1):
-        if not show(live.step(name, params), name):
-            print(f"FAILED at line {n} ({i} of {len(steps)}); steps before it stay applied "
+    for i, s in enumerate(steps, 1):
+        if not show(s["id"], lambda: live.step(s["id"], s["params"])):
+            print(f"FAILED at {s['_where']} ({i} of {len(steps)}); steps before it stay applied "
                   "(undo: photocraft-lite do edit.undo)")
             sys.exit(1)
 
 
 def cmd_open(path: str) -> None:
-    p = Path(path).expanduser().resolve()
-    if not p.exists():
-        fail(f"no such file: {p}")
-    if not show(Live().call("app.open", {"path": str(p)}), "open"):
+    p = resolve(path, Path.cwd(), "FILE")
+    if not show("open", lambda: Live().call("app.open", {"path": str(p)})):
         sys.exit(1)
 
 
 def cmd_layers() -> None:
-    r = Live().step("layer.list", {"flat": True})
-    if not r.get("ok"):
-        show(r, "layer.list")
+    try:
+        res = Live().step("layer.list", {"flat": True})
+    except Failed as e:
+        print(f"ERR layer.list: {str(e)[:300]}")
         sys.exit(1)
-    for layer in r["result"]["layers"]:
+    for layer in res["layers"]:
         flags = ("" if layer.get("visible", True) else " hidden") + (" ACTIVE" if layer.get("active") else "")
         b = layer.get("bounds")
         print(f"{'  ' * layer.get('depth', 0)}{layer['name']}  [{layer.get('kind')}]"
@@ -1030,11 +898,12 @@ def write_via_home(out: str, method: str, params: dict, label: str) -> None:
         fail(f"{dest} is a folder: give a file name")
     if not dest.parent.is_dir():
         fail(f"no such folder: {dest.parent}")
+    refuse_existing(dest)
     inside = HOME in dest.parents
-    stage = STATE_DIR if HOME in STATE_DIR.parents else HOME / ".cache" / "photocraft-lite"  # the app writes only here
+    stage = CTL.dir if HOME in CTL.dir.parents else HOME / ".cache" / "photocraft-lite"  # the app writes only here
     target = dest if inside else stage / "out" / dest.name
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not show(Live().call(method, {**params, "path": str(target)}), label):
+    if not show(label, lambda: Live().call(method, {**params, "path": str(target)})):
         sys.exit(1)
     if not inside:
         shutil.move(str(target), str(dest))
@@ -1052,9 +921,9 @@ def cmd_save(out: str) -> None:
 def cmd_quit() -> None:
     try:
         Live().call("app.quit", {})
-    except SystemExit:
+    except (SystemExit, Failed):
         pass
-    STATE.unlink(missing_ok=True)
+    CTL.forget()
     print("PhotoCraft closed")
 
 
@@ -1115,4 +984,7 @@ def main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        main(sys.argv[1:])
+    except Failed as e:
+        fail(str(e))

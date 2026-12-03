@@ -52,8 +52,9 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
 14. **There is no export step.** OUT's extension decides how `run` saves: `.pcraft` keeps the
     layers, `.png`/`.jpg`/`.webp` are flat. An `export`, `save` or `render` step is refused.
 
-15. **Values with spaces need quotes**: `mode="Soft Light"`, `text="HELLO WORLD"`. Lists and
-    numbers are written as JSON: `points=[[316,200]]`, `opacity=0.7`.
+15. **Values with spaces**: the last `key=` on a line takes the rest of it (`mode=Soft Light`);
+    quote the others: `name="Sky Fill" opacity=0.7`. Lists and numbers are written as JSON:
+    `points=[[316,200]]`, `opacity=0.7`.
 
 16. **`border` flattens the picture** (so a look can't tint it): put it last, and save to
     `.png`/`.jpg`. A `.pcraft` after `border` has one layer.
@@ -63,3 +64,6 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
 
 18. **`place` reads only your home folder and `/tmp`** (the Flatpak sandbox). Copy a logo from
     elsewhere first.
+
+19. **An existing OUT is refused** unless you add `--replace` (an input never is, even with
+    it): remaking your own preview after a fix needs it. `batch` skips outputs that exist.

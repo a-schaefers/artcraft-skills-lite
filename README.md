@@ -153,7 +153,7 @@ install.sh                       installer
                                  also plan.md (every plan word) and live.md (the open app)
 <skill>/scripts/                 the tool (pc.py, fc.py, lc.py, ec.py, ac.py, sc.py, tc.py, mc.py;
                                  Python 3.11+, standard library only) and lite.py
-shared/lite.py                   the core the newer tools share (plan lines, collected problems,
+shared/lite.py                   the core every tool but fc.py shares (plan lines, collected problems,
                                  did-you-mean, MCP/control channels, PNG/WAV checks); copied
                                  into each skill by shared/sync.py
 tests/test_<x>.py                tests against the real Flatpaks; test_shared.py checks the copies

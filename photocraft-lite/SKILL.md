@@ -11,7 +11,9 @@ run `python3 <this skill's folder>/scripts/pc.py` instead: same commands.
 
 ## Rules
 
-1. Never overwrite the user's picture. Always save to a new file name.
+1. Never overwrite the user's picture. Always save to a new file name. The tool refuses an OUT that
+   already exists; when you remake your own output after a fix (a preview, a draft), add
+   `--replace`.
 2. Use only `photocraft-lite`. Do not write your own Python, ImageMagick or Pillow code for
    the picture.
 3. Measure before you edit: `stats`, `probe`, `seeds`.
@@ -55,7 +57,7 @@ vignette                         redact X Y W H (pixelate; style=blur)
 enhance                          border size=20 color=#ffffff   (flattens: last)
 ```
 
-Quote a value with spaces. Lists are JSON: `points=[[316,200]]`. OUT's extension decides
+The last value on a line may have spaces (`mode=Soft Light`); quote others. Lists are JSON: `points=[[316,200]]`. OUT's extension decides
 how it is saved: `.pcraft` keeps the layers, `.png`/`.jpg` is flat. There is no export step.
 
 ## How to do a job

@@ -75,16 +75,22 @@ the user's `~/Videos` files are fine for manual trials only.
   --params JSON ... --out OUT` executes steps (OUT's extension decides: `.pcraft` layered,
   `.png`/`.jpg`… flat; no export step); `convert` flattens/exports; pixel checks convert to
   PAM and parse it in Python. `run` drops `ui.`/`app.` steps.
-- **Steps** are lines, as filmcraft-lite's plans: `ID`, `ID key=value …` or `ID {json}` (an
-  optional `step` word, bullets and `#` comments ignored), parsed by `parse_lines()` with the
-  same `KV` regex; a JSON list of `[command, params]` is still read. `load_steps()` collects
-  **every** problem in `Problems` (`check_steps()`: ids and param names from `commands
-  --json`, did-you-mean by prefix then spelling, `PARAM_SYNONYMS`, export/save ids refused;
-  schemas that allow extra keys, `OPEN_PARAMS`, skip the param check) and reports them by line
-  before anything runs (`run`, `do`, `check`). A runtime failure says `FAILED at line N`.
+- **Built on `lite.py`** like the newer tools: `App` for the CLI (`run_cli()` only where
+  `run` needs stdout, stderr and the exit code at once), `out_path()` (never IN; an existing OUT
+  only with `--replace`), `Control` for the live state folder.
+- **Steps** are plan lines: `ID`, `ID key=value …` or `ID {json}` (an optional `step` word,
+  bullets and `#` comments ignored), read by `parse()` with lite's `plan_lines`/`parse_step`/
+  `settings` (the last key= takes the rest of the line); a JSON list of `[command, params]`
+  goes through lite's `parse_steps`. `load_steps()` collects **every** problem in lite's
+  `Problems` (`check()`: lite's `check_steps` against `commands --json` with `suggest()`,
+  names that extend the word first, then `PARAM_SYNONYMS`, then lite's did-you-mean; unknown
+  ids with export/save words get `SAVE_HINT`; a schema that names no `"keys"` or allows more,
+  `OPEN_PARAMS`, skips the param check) and `report()` prints them by line before anything
+  runs (`run`, `do`, `check`). A runtime failure says `FAILED at line N`.
   **Words** (`WORD_PARAMS`: fit, look, caption, place, vignette, redact, border, enhance)
-  are expanded by `Words.expand()` inside `load_steps()` before `check_steps()`, so what they
-  make is checked like any line and keeps the word's line number. The picture's size is
+  are expanded by `Words.expand()` inside `load_steps()` before `check()`, so what they
+  make is checked like any line and keeps the word's line number; a word's unknown settings go
+  through `Problems.keys()` with its `WORD_HELP` usage. The picture's size is
   tracked through raw steps (`size_after()`); one it can't foresee (trim…) refuses later
   words. `caption` measures its text at size 100 (`headless_measure()`, or in the app then
   undone) and scales it to 90% of the width. `LOOKS` names match filmcraft-lite's `grade`.
@@ -92,9 +98,10 @@ the user's `~/Videos` files are fine for manual trials only.
   After a run, `text_off_picture()` warns of each `type.*` step whose reported `bounds` leave
   the picture (its size tracked through `image.imageSize`/`canvasSize`/`crop`), with a `size`
   that fits: an `ok` and a 3x3 grid can't show a cut-off caption.
-- **Live**: `start` launches the app with `--control-token-file`; state in
+- **Live**: `start` launches the app through lite's `Control` with `--control-token-file`; state in
   `~/.cache/photocraft-lite/` (`PHOTOCRAFT_LITE_STATE` moves it: the live test runs its own app there;
-  saves outside home still stage under `~/.cache/photocraft-lite/out`, the app's write root); newline-delimited JSON-RPC over TCP, `auth` first.
+  saves outside home still stage under `~/.cache/photocraft-lite/out`, the app's write root);
+  newline-delimited JSON-RPC over TCP, `auth` first, then no token on each line (`token_key=None`).
 
 ## `filmcraft-lite/scripts/fc.py`
 
