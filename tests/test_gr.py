@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 import zlib
@@ -23,6 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 GR = ROOT / "gridcraft-lite" / "scripts" / "gr.py"
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from installs import found, have_app, needs_app  # noqa: E402  (any install of the app, the tools' own finder)
 
 BUDGET = """sheet Budget
 row Item, Category, Amount, Share
@@ -44,9 +47,6 @@ expect D2 64.8%
 """
 
 
-def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.gridcraft"], capture_output=True).returncode == 0
 
 
 def gr(*args, env=None) -> subprocess.CompletedProcess:
@@ -54,7 +54,7 @@ def gr(*args, env=None) -> subprocess.CompletedProcess:
                           timeout=600, env={**os.environ, **(env or {})})
 
 
-@unittest.skipUnless(have_app(), "GridCraft Flatpak not installed")
+@needs_app("gridcraft")
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="gr-test-"))
@@ -277,9 +277,8 @@ class Headless(unittest.TestCase):
         # fromfile.csv / frombutton.csv in GridCraft 0.20.0, though only OUT may be written
         def book(path, *steps):
             script = "".join(json.dumps({"command": c, "params": p}) + "\n" for c, p in steps)
-            subprocess.run(["flatpak", "run", "--filesystem=/tmp", "--filesystem=home",
-                            "--command=gridcraft-cli", "ai.storyteller.gridcraft", "run", "--script", "/dev/stdin"],
-                           input=script, text=True, capture_output=True, check=True)
+            run = found("gridcraft").command("run", "--script", "/dev/stdin")  # whichever install is here
+            subprocess.run(run.argv, env=run.env, input=script, text=True, capture_output=True, check=True)
         dest, bdest = self.tmp / "fromfile.csv", self.tmp / "frombutton.csv"
         safe = ("macro.save", {"macro": {"name": "Safe", "steps": [
             {"type": "command", "id": "home.bold", "params": {"range": "A1", "on": True}}]}})
@@ -342,7 +341,78 @@ class Headless(unittest.TestCase):
         self.assertIn("ok: ", gr("check", BUDGET).stdout)
 
 
-@unittest.skipUnless(have_app() and os.environ.get("GR_LIVE"), "set GR_LIVE=1 to open GridCraft")
+def free_port() -> int:
+    import socket
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0))
+        return sk.getsockname()[1]
+
+
+PICTURE = """import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import gr
+tmp = Path(sys.argv[2])
+(tmp / "charts.html").write_text('<div><svg width="40" height="30"><rect width="40" height="30"/></svg></div>')
+try:
+    print(gr.write_picture(tmp / "charts.html", tmp / "chart.png", tmp / "part.png", None, "Sheet1"))
+except gr.Failed as e:
+    print(f"Failed: {e}")
+"""
+
+
+class NativeInstall(unittest.TestCase):
+    """GridCraft installed natively (2026-12-03: the tools run any install, not only the Flatpak), with a
+    fake app (tests/fake_native_app.py): no app needed, no window."""
+
+    def setUp(self):
+        import fake_native_app
+        self.tmp = Path(tempfile.mkdtemp(prefix="gr-native-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.env = {**fake_native_app.install(self.tmp, "gridcraft"), "GRIDCRAFT_LITE_STATE": str(self.tmp / "state")}
+
+    def picture(self, path: str) -> str:
+        r = subprocess.run([sys.executable, "-c", PICTURE, str(GR.parent), str(self.tmp)], capture_output=True,
+                           text=True, timeout=60, env={**self.env, "PATH": path})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_a_chart_picture_uses_your_rsvg_convert_and_says_plainly_when_there_is_none(self):
+        out = self.picture(str(self.tmp / "nothing-here"))
+        self.assertIn("Failed: could not draw the chart as a picture: rsvg-convert is not installed", out)
+        self.assertIn("install rsvg-convert (librsvg), or save it as chart.svg instead", out)
+        tools = self.tmp / "tools"
+        tools.mkdir()
+        (tools / "rsvg-convert").write_text(f"#!{sys.executable}\nimport sys\n"
+                                            "open(sys.argv[sys.argv.index('-o') + 1], 'w').write(' '.join(sys.argv))\n")
+        (tools / "rsvg-convert").chmod(0o755)
+        self.assertIn("chart 1 of 1 on Sheet1, 80x60", self.picture(str(tools)))
+        self.assertIn("-z 2 -o", (self.tmp / "part.png").read_text())  # the host's, run directly
+
+    def test_start_runs_the_app_itself_and_quit_closes_it(self):
+        import fake_native_app
+        port = free_port()
+        r = gr("start", "--port", port, env=self.env)
+        self.addCleanup(gr, "quit", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn(f"GridCraft is open, remote control on port {port}", r.stdout)
+        rec = json.loads((self.tmp / "record.json").read_text())
+        state = json.loads((self.tmp / "state" / "state.json").read_text())
+        self.assertEqual(state["pid"], rec["pid"])  # natively the launched process is the app
+        token = (self.tmp / "state" / "control.token").read_text()
+        self.assertEqual(rec["env"]["GRIDCRAFT_CONTROL_TOKEN"], token)
+        self.assertEqual(rec["env"]["GRIDCRAFT_NO_PREFS"], "1")
+        self.assertNotIn(token, " ".join(rec["argv"]))
+        self.assertNotIn("flatpak", " ".join(rec["argv"]))
+        self.assertEqual(gr("quit", env=self.env).stdout.strip(), "closed")
+        for _ in range(50):
+            if not fake_native_app.running(rec["pid"]):
+                break
+            time.sleep(0.1)
+        self.assertFalse(fake_native_app.running(rec["pid"]))
+
+
+@unittest.skipUnless(have_app("gridcraft") and os.environ.get("GR_LIVE"), "set GR_LIVE=1 to open GridCraft")
 class Live(unittest.TestCase):
     def test_start_show_save_quit(self):
         tmp = Path(tempfile.mkdtemp(prefix="gr-live-"))

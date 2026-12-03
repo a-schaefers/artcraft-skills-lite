@@ -15,8 +15,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installs import have_app, needs_app  # noqa: E402  (any install of the app, the tools' own finder)
 
 ROOT = Path(__file__).resolve().parent.parent
 FC = ROOT / "filmcraft-lite" / "scripts" / "fc.py"
@@ -28,9 +32,6 @@ LIVE_PORT = 7898
 RED, GREEN, BLUE, YELLOW = "#d02121", "#209f40", "#2150cf", "#dfc020"
 
 
-def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.filmcraft"], capture_output=True).returncode == 0
 
 
 def fc(*args, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -64,7 +65,7 @@ def pixels(path, t, tmp: Path):
     return mod.decode_png((tmp / "frame.png").read_bytes())
 
 
-@unittest.skipUnless(have_app(), "FilmCraft Flatpak not installed")
+@needs_app("filmcraft")
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="fc-test-", dir="/tmp"))
@@ -458,8 +459,7 @@ import importlib.util, sys
 spec = importlib.util.spec_from_file_location("fc", sys.argv[1])
 fc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fc)
-fc.flatpak = lambda *a: [sys.executable, sys.argv[2]]
-eng = fc.Headless()
+eng = fc.Headless([sys.executable, sys.argv[2]])  # the stand-in server, not FilmCraft
 print("ping", eng.run("ping"))
 eng.timeout = 2
 eng.run(sys.argv[3])
@@ -501,7 +501,54 @@ class HeadlessClient(unittest.TestCase):
                       "FilmCraft headless starting", r.stdout)
 
 
-@unittest.skipUnless(have_app() and os.environ.get("FC_LIVE") == "1", "set FC_LIVE=1 (opens a window)")
+def free_port() -> int:
+    import socket
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0))
+        return sk.getsockname()[1]
+
+
+class NativeInstall(unittest.TestCase):
+    """FilmCraft installed natively (2026-12-03: the tools run any install, not only the Flatpak), with a
+    fake app (tests/fake_native_app.py): no app needed, no window."""
+
+    def setUp(self):
+        import fake_native_app
+        self.tmp = Path(tempfile.mkdtemp(prefix="fc-native-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.env = {**fake_native_app.install(self.tmp, "filmcraft"), "FILMCRAFT_LITE_STATE": str(self.tmp / "state")}
+
+    def test_start_runs_the_app_itself_with_its_token_in_the_environment_and_quit_closes_it(self):
+        import fake_native_app
+        port = free_port()
+        r = fc("start", "--port", port, env=self.env)
+        self.addCleanup(fc, "quit", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn(f"FilmCraft is running, remote control on port {port}", r.stdout)
+        rec = json.loads((self.tmp / "record.json").read_text())
+        self.assertEqual(rec["argv"][1:], ["--control", str(port), "--empty", "--no-recover"])  # no flatpak
+        token = (self.tmp / "state" / "control.token").read_text()
+        self.assertEqual(rec["env"]["FILMCRAFT_CONTROL_TOKEN"], token)
+        self.assertEqual(fc("quit", env=self.env).stdout.strip(), "FilmCraft closed")
+        for _ in range(50):
+            if not fake_native_app.running(rec["pid"]):
+                break
+            time.sleep(0.1)
+        self.assertFalse(fake_native_app.running(rec["pid"]))
+
+    def test_only_the_flatpak_keeps_files_in_home_and_tmp(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1])\nimport fc\n"
+                "print(fc.out_path('/usr/x.mp4'))\nprint(fc.resolve('/etc/passwd', fc.Path.cwd(), 'clip'))\n")
+        run = lambda env: subprocess.run([sys.executable, "-c", code, str(FC.parent)], capture_output=True,  # noqa: E731
+                                         text=True, timeout=60, env=env)
+        r = run(self.env)  # native: wherever you can
+        self.assertEqual(r.stdout.split(), ["/usr/x.mp4", "/etc/passwd"], r.stdout + r.stderr)
+        r = run({**self.env, "FILMCRAFT_LITE_INSTALL": "flatpak"})  # the Flatpak (or none found): home and /tmp
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("error: /usr is outside your home folder and /tmp, where FilmCraft can't write", r.stdout)
+
+
+@unittest.skipUnless(have_app("filmcraft") and os.environ.get("FC_LIVE") == "1", "set FC_LIVE=1 (opens a window)")
 class Live(unittest.TestCase):
     """One app, one walk through every live command."""
 

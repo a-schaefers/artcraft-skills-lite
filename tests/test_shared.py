@@ -780,7 +780,7 @@ class Core(unittest.TestCase):
             self.assertIsNone(lite.step_writes("pref.autosave", {"on": True}, "{on?}"))
 
     def test_every_tool_compares_paths_with_a_symlinked_home(self):
-        """lite.in_sandbox (and fc.py's own ROOTS) know home in its real place; no tool compares a resolved path
+        """lite.in_sandbox (which fc.py uses too) knows home in its real place; no tool compares a resolved path
         with the unresolved Path.home() any more."""
         import os
         import tempfile
@@ -804,10 +804,10 @@ class Core(unittest.TestCase):
             r = self.run_py(code, link / "pic.png", env={**os.environ, "HOME": str(link)})
             self.assertEqual(r.stdout.split(), ["True", "True", "False", "False"], r.stdout + r.stderr)
             fc = ("import sys; sys.path.insert(0, sys.argv[2])\nimport fc\n" + not_tmp +
-                  "fc.ROOTS = tuple(r for r in fc.ROOTS if r not in tmp)\n"
+                  "fc.lite.ROOTS = tuple(r for r in fc.lite.ROOTS if r not in tmp)\n"
                   "print(fc.resolve(sys.argv[1], Path.cwd(), 'clip'))\n")
-            r = self.run_py(fc, link / "pic.png", ROOT / "filmcraft-lite" / "scripts",
-                            env={**os.environ, "HOME": str(link)})
+            r = self.run_py(fc, link / "pic.png", ROOT / "filmcraft-lite" / "scripts",  # the Flatpak's limit
+                            env={**os.environ, "HOME": str(link), "FILMCRAFT_LITE_INSTALL": "flatpak"})
             self.assertEqual(r.stdout.split(), [str(real / "pic.png")], r.stdout + r.stderr)
 
     def test_install_never_links_inside_a_folder_and_leaves_the_clone_clean(self):

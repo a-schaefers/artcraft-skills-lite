@@ -40,8 +40,9 @@ only means the command ran, not that the video looks right. Check every result.
    and still gets big fast: 2.3 s of a phone video is about 2 MB. Keep GIFs under 5 s.
    `info` shows no frame rate for a GIF: FilmCraft misreads it.
 
-10. **The app is sandboxed (Flatpak).** It can read and write your home folder and `/tmp`
-    only. Copy files from elsewhere (a USB stick under `/media`) into home first.
+10. **The Flatpak is sandboxed.** It can read and write your home folder and `/tmp` only: copy
+    files from elsewhere (a USB stick under `/media`) into home first. FilmCraft installed any
+    other way (AppImage, package, .tar.gz) reaches every file you can, and uses your system's fonts.
 
 11. **Live mode keeps going on errors.** `show` checks the plan first like `make`, but if
     FilmCraft itself fails halfway, the clips before it stay in the app. Fix the plan and

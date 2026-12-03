@@ -1575,13 +1575,13 @@ def headless(steps: list[dict], infile: Path | None) -> list[dict]:
     """Run every step in one headless GridCraft; fail naming the plan line whose step failed."""
     script = "".join(json.dumps({"command": s["id"], "params": s["params"]}) + "\n" for s in steps)
     args = ["run"] + (["--in", str(infile)] if infile else []) + ["--script", "/dev/stdin"]
+    run = APP.launch(*args)
     try:
-        proc = subprocess.run(APP.flatpak(*args, command=APP.cli_name), input=script, capture_output=True,
-                              text=True, timeout=1800)
+        proc = subprocess.run(run.argv, env=run.env, input=script, capture_output=True, text=True, timeout=1800)
     except subprocess.TimeoutExpired:
         fail("GridCraft took longer than 30 minutes")
     except FileNotFoundError:
-        fail("flatpak is not installed")
+        fail(f"can't run {run.argv[0]}: {APP.missing()}")
     if proc.returncode != 0:
         APP.check_installed(proc.stderr)
         err = (proc.stderr.strip().splitlines() or ["GridCraft stopped"])[-1]
@@ -1764,8 +1764,14 @@ def write_picture(html_path: Path, dst: Path, part: Path, n: int | None, sheet: 
         src = html_path.with_suffix(".svg")
         src.write_text(svg)
         try:
-            subprocess.run(APP.flatpak("-z", "2", "-o", str(part), str(src), command="rsvg-convert"),
-                           capture_output=True, text=True, check=True, timeout=120)
+            # The Flatpak runtime's rsvg-convert; with GridCraft installed any other way, your system's
+            # (2026-12-03: the tools run any install). Without one, an .svg OUT still works.
+            run = APP.launch("-z", "2", "-o", str(part), str(src), tool="rsvg-convert")
+        except Failed as e:
+            raise Failed(f"could not draw the chart as a picture: {e}; install rsvg-convert (librsvg), "
+                         f"or save it as {dst.with_suffix('.svg').name} instead")
+        try:
+            subprocess.run(run.argv, env=run.env, capture_output=True, text=True, check=True, timeout=120)
         except subprocess.CalledProcessError as e:
             raise Failed(f"could not draw the chart: {(e.stderr or '').strip()[:200]}")
     w = re.search(r'width="(\d+)"', svg)
@@ -2186,6 +2192,7 @@ def port_open(port: int) -> bool:
 
 
 def instances() -> dict[str, int]:
+    """The GridCraft Flatpak's running instances (instance id -> its sandboxed pid)."""
     try:
         out = subprocess.run(["flatpak", "ps", "--columns=instance,pid,application"], capture_output=True,
                              text=True, timeout=20).stdout
@@ -2211,15 +2218,26 @@ def cmd_start(file: str | None, port: int) -> None:
     old = os.umask(0o077)
     (STATE / "control.token").write_text(secrets.token_hex(32))
     os.umask(old)
-    env = {**os.environ, "GRIDCRAFT_CONTROL_TOKEN": (STATE / "control.token").read_text(), "GRIDCRAFT_NO_PREFS": "1"}
-    before = instances()
+    run = APP.launch("--control", str(port), *extra, gui=True, env={"GRIDCRAFT_NO_PREFS": "1"},
+                     secret_env={"GRIDCRAFT_CONTROL_TOKEN": (STATE / "control.token").read_text()})
+    # Under Flatpak `flatpak run` is not the app: its pid comes from the instance that appears. Any other
+    # install (2026-12-03): the process launched is GridCraft itself.
+    sandboxed = APP.sandboxed()
+    before = instances() if sandboxed else {}
+
+    def ours() -> dict[str, int]:
+        if not sandboxed:
+            return {"app": proc.pid} if proc.poll() is None else {}
+        return {k: v for k, v in instances().items() if k not in before and f"--control {port}" in cmdline(v)}
+
     log = open(STATE / "app.log", "w")
-    subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp", APP.id, "--control", str(port),
-                      *extra], env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                     start_new_session=True)
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(90):
         time.sleep(0.5)
-        new = {k: v for k, v in instances().items() if k not in before and f"--control {port}" in cmdline(v)}
+        if not sandboxed and proc.poll() is not None:
+            break  # it stopped: app.log says why
+        new = ours()
         if new and port_open(port):
             time.sleep(0.5)
             if "Address already in use" in (STATE / "app.log").read_text(errors="replace"):
@@ -2227,9 +2245,8 @@ def cmd_start(file: str | None, port: int) -> None:
             (STATE / "state.json").write_text(json.dumps({"port": port, "pid": next(iter(new.values()))}))
             print(f"GridCraft is open, remote control on port {port}" + (f" ({Path(extra[0]).name})" if extra else ""))
             return
-    for k, pid in instances().items():
-        if k not in before and f"--control {port}" in cmdline(pid):
-            kill_app(pid)
+    for pid in ours().values():
+        kill_app(pid)
     fail(f"GridCraft did not start with remote control on port {port}; see {STATE / 'app.log'} "
          "(another port: start --port N)")
 
@@ -2238,12 +2255,19 @@ def cmdline(pid: int) -> str:
     try:
         return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
     except OSError:
+        pass
+    if Path("/proc/self").exists():
+        return ""  # Linux: that process is gone
+    try:  # macOS has no /proc (a native install there, 2026-12-03)
+        return subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                              timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
         return ""
 
 
 def kill_app(pid: int) -> None:
     """Close the app start opened: its own process group, and only if it is still GridCraft."""
-    if "gridcraft" not in cmdline(pid):
+    if "gridcraft" not in cmdline(pid).lower():  # macOS: GridCraft.app/Contents/MacOS/GridCraft
         return
     try:
         os.killpg(os.getpgid(pid), signal.SIGTERM)

@@ -8,6 +8,7 @@ the tests themselves in a temporary folder (nothing in tests/fixtures is read or
 by reading the saved file back: coordinates, sizes, areas, PDF page geometry and PNG pixels.
 """
 import importlib.util
+import json
 import math
 import os
 import re
@@ -15,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -23,6 +25,8 @@ ROOT = Path(__file__).resolve().parent.parent
 CD = ROOT / "cadcraft-lite" / "scripts" / "cd.py"
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from installs import have_app, needs_app  # noqa: E402  (any install of the app, the tools' own finder)
 
 PLATE = """units mm
 layer Cut color=red
@@ -39,9 +43,6 @@ expect bolts count=6
 """
 
 
-def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.cadcraft"], capture_output=True).returncode == 0
 
 
 def cd(*args, env=None, cwd=None) -> subprocess.CompletedProcess:
@@ -63,7 +64,7 @@ def pdf_paths_mm(path: Path) -> list[float]:
     return out
 
 
-@unittest.skipUnless(have_app(), "CADCraft Flatpak not installed")
+@needs_app("cadcraft")
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="cd-test-"))
@@ -443,7 +444,69 @@ class Headless(unittest.TestCase):
         self.assertIn("ok: ", cd("check", PLATE).stdout)
 
 
-@unittest.skipUnless(have_app() and os.environ.get("CD_LIVE"), "set CD_LIVE=1 to open CADCraft")
+def free_port() -> int:
+    import socket
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0))
+        return sk.getsockname()[1]
+
+
+class NativeStart(unittest.TestCase):
+    """start and quit with a native install (2026-12-03: the tools run any install, not only the
+    Flatpak), against a fake CADCraft window (tests/fake_native_app.py): no app needed, no window."""
+
+    def start(self, token_dir: str, **more):
+        import fake_native_app
+        tmp = Path(tempfile.mkdtemp(prefix="cd-native-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        env = {**fake_native_app.install(tmp, "cadcraft"), "CADCRAFT_LITE_STATE": str(tmp / "state"),
+               "XDG_RUNTIME_DIR": str(tmp / "run"), "FAKE_TOKEN_DIR": str(tmp / token_dir), **more}
+        for d in ("run", token_dir):
+            (tmp / d).mkdir(exist_ok=True)
+        port = free_port()
+        r = cd("start", "--port", port, env=env)
+        self.addCleanup(cd, "quit", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn(f"CADCraft is open, remote control on port {port}", r.stdout)
+        rec = json.loads((tmp / "record.json").read_text())
+        state = json.loads((tmp / "state" / "state.json").read_text())
+        token = (tmp / token_dir / f"cadcraft-control-{port}.token").read_text()
+        self.assertEqual((tmp / "state" / "control.token").read_text(), token)
+        return env, tmp, rec, state
+
+    def test_the_app_itself_is_started_with_its_settings_folder_and_its_token_is_found(self):
+        env, tmp, rec, state = self.start("run")  # $XDG_RUNTIME_DIR, where CADCraft writes it
+        self.assertEqual(rec["argv"][1:3], ["--control", str(state["port"])])
+        self.assertNotIn("flatpak", " ".join(rec["argv"]))
+        self.assertEqual(rec["env"]["CADCRAFT_CONFIG_DIR"], str(tmp / "state" / "config"))
+        self.assertEqual(state["pid"], rec["pid"])  # natively the launched process is the app
+        r = cd("quit", env=env)
+        self.assertEqual(r.stdout.strip(), "closed")
+        for _ in range(50):
+            if not fake_running(rec["pid"]):
+                break
+            time.sleep(0.1)
+        self.assertFalse(fake_running(rec["pid"]))
+
+    def test_a_token_elsewhere_is_found_by_the_path_the_app_logs(self):
+        self.start("elsewhere")
+
+    def test_quit_stops_an_app_that_ignores_app_quit_by_its_pid(self):
+        env, tmp, rec, state = self.start("run", FAKE_IGNORE_QUIT="1")
+        self.assertEqual(cd("quit", env=env).stdout.strip(), "closed")
+        for _ in range(50):
+            if not fake_running(rec["pid"]):
+                break
+            time.sleep(0.1)
+        self.assertFalse(fake_running(rec["pid"]))
+
+
+def fake_running(pid: int) -> bool:
+    import fake_native_app
+    return fake_native_app.running(pid)
+
+
+@unittest.skipUnless(have_app("cadcraft") and os.environ.get("CD_LIVE"), "set CD_LIVE=1 to open CADCraft")
 class Live(unittest.TestCase):
     def test_start_show_save_quit(self):
         tmp = Path(tempfile.mkdtemp(prefix="cd-live-"))

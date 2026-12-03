@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a filmcraft/
 # app: FilmCraft 0.21.0 (47fe40129)
-"""fc.py: make videos with FilmCraft (the ArtCraft Flatpak) from a short plan.
+"""fc.py: make videos with FilmCraft (ArtCraft's video editor) from a short plan.
 
 Built for small models: the model writes a plan (which clips, which part of each,
 music, text), this tool builds it in FilmCraft and saves the result. Every
 subcommand prints a few plain lines and exits 0 on success, 1 on failure. Needs only
-Python 3.11+ and the Flatpak `ai.storyteller.filmcraft`. Run `fc.py help`.
+Python 3.11+ and FilmCraft, installed any way (the Flatpak `ai.storyteller.filmcraft`, the
+AppImage, a package or the .tar.gz; lite.py, next to this file, finds it). Run `fc.py help`.
 """
 from __future__ import annotations
 
@@ -27,7 +28,12 @@ from collections import deque
 from pathlib import Path
 from typing import NamedTuple
 
-APP = "ai.storyteller.filmcraft"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lite  # noqa: E402  (only its App and in_sandbox: fc.py keeps its own messages and MCP client)
+
+# Whichever install is here (2026-12-03, the owner: "i dont know why it wouldn't be supportive of more
+# than one install method"): lite.App finds the Flatpak, an AppImage, a package or a .tar.gz.
+APP = lite.App("ai.storyteller.filmcraft", "filmcraft-cli")
 HOME = Path.home()
 TICKS = 254016000000  # FilmCraft time units per second
 # Where the open app's port and token live (tests point it elsewhere, so they never touch the user's app).
@@ -35,10 +41,6 @@ STATE_DIR = Path(os.environ.get("FILMCRAFT_LITE_STATE") or HOME / ".cache" / "fi
 STATE = STATE_DIR / "state.json"
 TOKEN = STATE_DIR / "control.token"
 DEFAULT_PORT = 7879
-# The sandbox sees only these, so files outside them can't be opened or saved.
-SANDBOX = ["--filesystem=home", "--filesystem=/tmp"]
-# home and /tmp as spelt and as resolved: paths are resolved before they are compared (a symlinked $HOME)
-ROOTS = tuple(dict.fromkeys(p for r in (HOME, Path("/tmp")) for p in (r, r.resolve())))
 # `--replace` anywhere on the command line (main() takes it off) lets OUT replace an existing file.
 # Without it an existing OUT is refused; an input is refused even with it.
 REPLACE = False
@@ -56,7 +58,7 @@ PRESETS = {
     ".flac": "FLAC 48 kHz 24-bit",
 }
 
-HELP = """fc.py: FilmCraft video editing from the command line (Flatpak).
+HELP = """fc.py: FilmCraft video editing from the command line.
 
 Look at media (video, sound, picture, or a .fcproj project)
   info FILE                    length, picture size, frame rate, sound (a project: its clips)
@@ -124,17 +126,13 @@ def fmt(s: float) -> str:
     return f"{s:.2f}".rstrip("0").rstrip(".") if s != int(s) else f"{int(s)}"
 
 
-def flatpak(*args: str) -> list[str]:
-    return ["flatpak", "run", "--die-with-parent", *SANDBOX, *args]
-
-
 def cli(*args: str) -> str:
     """One headless filmcraft-cli call; its stdout, or fail with its last error line."""
+    run = APP.launch(*args)
     try:
-        proc = subprocess.run(flatpak("--command=filmcraft-cli", APP, *args),
-                              capture_output=True, text=True, timeout=900)
+        proc = subprocess.run(run.argv, env=run.env, capture_output=True, text=True, timeout=900)
     except FileNotFoundError:
-        fail("flatpak is not installed")
+        fail(f"can't run {run.argv[0]}: {APP.missing()}")
     if proc.returncode != 0:
         check_installed(proc.stderr)
         err = (proc.stderr or proc.stdout).strip().splitlines()
@@ -143,8 +141,7 @@ def cli(*args: str) -> str:
 
 
 def check_installed(stderr: str) -> None:
-    if APP in stderr and "not installed" in stderr:
-        fail(f"FilmCraft is not installed: run install.sh, or flatpak install --user artcraft-oci {APP}")
+    APP.check_installed(stderr)  # the Flatpak removed since it was found: says what to install
 
 
 # ---------- engines: the same commands, headless or in the open app ----------
@@ -159,12 +156,12 @@ class Headless:
 
     def __init__(self, cmd: list[str] | None = None, timeout: float = 900) -> None:
         self.timeout = timeout
+        run = lite.Launch(cmd, None) if cmd else APP.launch("mcp")  # cmd: a stand-in server (the tests)
         try:
-            self.proc = subprocess.Popen(cmd or flatpak("--command=filmcraft-cli", APP, "mcp"), stdin=subprocess.PIPE,
-                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
-                                         errors="replace")
+            self.proc = subprocess.Popen(run.argv, env=run.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True, bufsize=1, errors="replace")
         except FileNotFoundError:
-            fail("flatpak is not installed")
+            fail(f"can't run {run.argv[0]}: {APP.missing()}")
         self.n, self.eof = 0, False
         self.err: deque[str] = deque(maxlen=200)
         self.noise: deque[str] = deque(maxlen=50)
@@ -305,7 +302,7 @@ def resolve(name: str, base: Path, what: str) -> Path:
     p = p.resolve()
     if not p.exists():
         raise Failed(f"{what}: no such file: {p}")
-    if not any(r == p or r in p.parents for r in ROOTS):
+    if not lite.in_sandbox(p):  # only the Flatpak is limited to home and /tmp
         raise Failed(f"{what}: {p} is outside your home folder and /tmp, which FilmCraft can't read: "
                      "copy it into your home folder")
     return p
@@ -2053,12 +2050,13 @@ def save_out(eng, dst: Path, extra: dict, spec: dict | None = None) -> None:
 
 
 def out_path(out: str, app_writes: bool = True) -> Path:
-    """Where OUT goes (its folder must exist; FilmCraft writes only in home and /tmp). It is checked
-    against the inputs and for an existing file by guard_outputs(), once the inputs are known."""
+    """Where OUT goes (its folder must exist; the FilmCraft Flatpak writes only in home and /tmp, any
+    other install wherever you can). It is checked against the inputs and for an existing file by
+    guard_outputs(), once the inputs are known."""
     dst = Path(out).expanduser().resolve()
     if not dst.parent.is_dir():
         fail(f"no such folder: {dst.parent}")
-    if app_writes and not any(r in dst.parents for r in ROOTS):
+    if app_writes and not lite.in_sandbox(dst.parent):
         fail(f"{dst.parent} is outside your home folder and /tmp, where FilmCraft can't write")
     return dst
 
@@ -2388,10 +2386,11 @@ def cmd_start(port: int) -> None:
     TOKEN.write_text(secrets.token_hex(32))
     os.umask(old)
     # The token goes through the environment, never the command line.
-    env = dict(os.environ, FILMCRAFT_CONTROL_TOKEN=TOKEN.read_text())
+    run = APP.launch("--control", str(port), "--empty", "--no-recover", gui=True,
+                     secret_env={"FILMCRAFT_CONTROL_TOKEN": TOKEN.read_text()})
     log = open(STATE_DIR / "app.log", "w")
-    subprocess.Popen(["flatpak", "run", *SANDBOX, APP, "--control", str(port), "--empty", "--no-recover"],
-                     env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                     start_new_session=True)
     for _ in range(60):
         if port_open(port):
             STATE.write_text(json.dumps({"port": port}))
@@ -2467,7 +2466,7 @@ def cmd_quit() -> None:
 
 def main(argv: list[str]) -> None:
     global REPLACE
-    REPLACE = "--replace" in argv
+    REPLACE = "--replace" in argv or lite.REPLACE  # importing lite already took it off sys.argv
     argv = [a for a in argv if a != "--replace"]
     if not argv or argv[0] in ("help", "-h", "--help"):
         print(HELP)

@@ -45,10 +45,13 @@
 13. **Read-back quirks**: arc angles come back in radians (the tool's `info` prints degrees); a
     centred text's insertion point is moved to its left baseline when the DXF is re-read (its
     alignment point keeps the position you gave, and `info` prints that).
-14. **The live app**: `flatpak run` returns at once and the app runs in its own session, so
-    killing the launcher's process group does nothing; the token is written in the app's own
-    runtime folder (`/run/user/UID/.flatpak/ai.storyteller.cadcraft/xdg-run/cadcraft-control-PORT.token`).
-    The tool quits with the control channel's `app.quit`, then by the PID listening on its port.
+14. **The live app**: CADCraft makes its own control token, `cadcraft-control-PORT.token`. The
+    Flatpak writes it in the app's own runtime folder
+    (`/run/user/UID/.flatpak/ai.storyteller.cadcraft/xdg-run/`), and there `flatpak run` returns at
+    once with the app in its own session, so killing the launcher's process group does nothing.
+    Installed any other way it is in `$XDG_RUNTIME_DIR` (else `~/.cache`; the app logs the path
+    in the state folder's `app.log`), and the process start launches is the app itself. The tool
+    quits with the control channel's `app.quit`, then by the app's PID.
 15. **`cadcraft-cli convert` replaces an existing OUT without asking** (only inputs are guarded by
     `--in-place`). The tool refuses an existing OUT unless `--replace`.
 16. **`insert FILE.dxf` reads the file at run time, and the save can then write over it**:

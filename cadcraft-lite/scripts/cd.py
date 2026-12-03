@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (HOME, SANDBOX, App, Control, Failed, Mcp, Problems, check_steps, command_doc,  # noqa: E402
+from lite import (HOME, App, Control, Failed, Mcp, Problems, check_steps, command_doc,  # noqa: E402
                   decode_png, did_you_mean, fail, fmt, guard_outputs, out_path, parse_step, plan_lines, raw_value,
                   read_plan_text, report, resolve, settings)
 from lite import step_files as shared_step_files  # noqa: E402
@@ -1214,7 +1214,7 @@ def drawing_refs(path, seen=None, depth=0) -> list[Path]:
 
 class Headless:
     def __init__(self) -> None:
-        self.mcp = Mcp(APP.flatpak("mcp", command=APP.cli_name), APP)
+        self.mcp = Mcp(APP.launch("mcp"), APP)
 
     def run(self, cmd: str, params: dict):
         return self.mcp.tool_json("execute", {"command": cmd, "params": params})
@@ -2358,12 +2358,35 @@ def cmd_params(ident: str) -> None:
 
 # ---------- the open app ----------
 
-def token_path(port: int) -> Path:
-    return Path(f"/run/user/{os.getuid()}/.flatpak/{APP.id}/xdg-run/cadcraft-control-{port}.token")
+def token_paths(port: int) -> list[Path]:
+    """Where CADCraft writes its control token for PORT (it makes its own: there is no option to give
+    one). The Flatpak's xdg-run folder; any other install its $XDG_RUNTIME_DIR, else ~/.cache, or the
+    path it logs at startup (upstream cadcraft/SKILL.md: the token file is `cadcraft-control-<port>.token`
+    in `$XDG_RUNTIME_DIR`, else `~/.cache`, and the app logs its path). Native runs since 2026-12-03."""
+    name = f"cadcraft-control-{port}.token"
+    if APP.sandboxed():
+        return [Path(f"/run/user/{os.getuid()}/.flatpak/{APP.id}/xdg-run/{name}")]
+    found = []
+    try:  # the path the app logged (start's log is fresh for this launch)
+        log = (STATE / "app.log").read_text(errors="replace")
+        found = [Path(m) for m in re.findall(r"(/[^\s'\"]*" + re.escape(name) + ")", log)]
+    except OSError:
+        pass
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    places = [Path(runtime) / name] if runtime else []
+    return list(dict.fromkeys(found + places + [HOME / ".cache" / name]))
 
 
-def app_pid(port: int) -> int | None:
-    """The sandbox process of the CADCraft that listens on our port (from flatpak ps)."""
+def token_file(port: int) -> Path | None:
+    return next((p for p in token_paths(port) if p.is_file()), None)
+
+
+def app_pid(port: int, launched: subprocess.Popen | None = None) -> int | None:
+    """The CADCraft that listens on our port. Natively the process start launched is the app itself
+    (while it runs); under Flatpak `flatpak run` returns at once, so the app's sandbox process comes
+    from flatpak ps."""
+    if not APP.sandboxed():
+        return launched.pid if launched and launched.poll() is None else None
     try:
         out = subprocess.run(["flatpak", "ps", "--columns=pid,child-pid,application"], capture_output=True,
                              text=True, timeout=10).stdout
@@ -2373,13 +2396,17 @@ def app_pid(port: int) -> int | None:
         parts = ln.split()
         if len(parts) == 3 and parts[2] == APP.id:
             for pid in parts[:2]:
-                try:
-                    args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-                except OSError:
-                    continue
+                args = _cmdline(int(pid)) if pid.isdigit() else []
                 if b"--control" in args and str(port).encode() in args:
                     return int(parts[0])
     return None
+
+
+def _cmdline(pid: int) -> list[bytes]:
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return []
 
 
 def cmd_start(file: str | None, port: int) -> None:
@@ -2397,17 +2424,19 @@ def cmd_start(file: str | None, port: int) -> None:
             fail(str(e))
     STATE.mkdir(parents=True, exist_ok=True)
     (STATE / "config").mkdir(exist_ok=True)
-    token_path(port).unlink(missing_ok=True)
+    for p in token_paths(port):
+        p.unlink(missing_ok=True)
     log = open(STATE / "app.log", "w")
-    subprocess.Popen(["flatpak", "run", *SANDBOX, f"--env=CADCRAFT_CONFIG_DIR={STATE / 'config'}", APP.id,
-                      "--control", str(port), *extra], stdout=log, stderr=subprocess.STDOUT,
-                     stdin=subprocess.DEVNULL, start_new_session=True)
+    run = APP.launch("--control", str(port), *extra, gui=True, env={"CADCRAFT_CONFIG_DIR": str(STATE / "config")})
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(90):
-        if CTL.port_open(port) and token_path(port).exists():
+        tok = token_file(port) if CTL.port_open(port) else None
+        if tok:
             old_mask = os.umask(0o077)
-            CTL.token_file.write_text(token_path(port).read_text().strip())
+            CTL.token_file.write_text(tok.read_text().strip())
             os.umask(old_mask)
-            CTL.state.write_text(json.dumps({"port": port, "pid": app_pid(port)}))
+            CTL.state.write_text(json.dumps({"port": port, "pid": app_pid(port, proc)}))
             remember(extra, fresh=True)  # the drawing's xrefs and images are asked for when saving
             print(f"CADCraft is open, remote control on port {port}")
             return

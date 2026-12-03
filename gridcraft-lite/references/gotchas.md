@@ -33,8 +33,9 @@
 10. **`data.filter` toggles** AutoFilter: a second call removes it. `filter` only turns it on
     when the sheet has none. Filtered-out rows still appear in `sheet.read` (and `read`).
 11. **No headless picture of a sheet or chart** (`screenshot`: "no UI in headless mode").
-    Charts come out of `file.exportHtml` as inline SVG; the runtime's `rsvg-convert` (inside the
-    Flatpak) turns them into PNG at 2x.
+    Charts come out of `file.exportHtml` as inline SVG; `rsvg-convert` turns them into PNG at 2x:
+    the Flatpak runtime's, or with GridCraft installed any other way your system's (librsvg).
+    Without it a `.png` chart is refused with that said; a `.svg` chart still works.
 12. **`gridcraft-cli run --script -` doesn't read stdin** ("-: No such file or directory");
     `/dev/stdin` works. Steps that return nothing print no line, so results can't be matched
     by order; failures say `step N` instead, which the tool maps to the plan line.
