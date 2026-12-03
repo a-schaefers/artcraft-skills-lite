@@ -25,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Mcp, Problems, check_steps, decode_png, describe, did_you_mean,  # noqa: E402
-                  encode_png, fail, fmt, out_path, parse_step, prose_params, read_plan_text, refuse_existing,
+                  encode_png, fail, fmt, guard_outputs, out_path, parse_step, prose_params, read_plan_text,
                   report, resolve, settings, sheet)
 
 APP = App("ai.storyteller.deckcraft", "deckcraft-cli")
@@ -68,6 +68,11 @@ TARGETS = ("title", "bullets", "body", "left", "right", "image", "chart", "table
 STARTS = {"click": "onClick", "with": "withPrevious", "after": "afterPrevious"}
 REFUSE = ("file.save", "file.saveAs", "file.saveTemplate", "file.saveBytes", "file.export", "file.close",
           "file.new", "file.open", "app.quit")
+# Raw steps that change a file the shared check (lite.step_files) can't tell from their names and docs.
+OWN_WRITES = {"review.addToDictionary": "it adds the word to your spelling dictionary file"}
+# Raw steps that read the file at path= (their docs don't say so): an existing one is an input, never OUT.
+STEP_READS = ("insert.picture", "insert.audio", "insert.video", "insert.photoAlbum", "picture.change",
+              "smartArt.picture", "transition.sound")
 
 SLIDE_WORDS = ("title", "section", "slide", "columns", "image", "meme", "quote", "big", "chart", "table",
                "diagram", "blank")
@@ -196,6 +201,51 @@ def step_params(doc: str) -> set[str] | None:
     return prose_params(re.sub(r"\|?\s*…", "", doc)) if isinstance(doc, str) else None
 
 
+def step_catalog(commands: dict) -> dict:
+    """{id: prose signature} -> what check_steps reads: the parameter names (none known: unchecked) and the
+    doc, which the shared check uses to refuse a step that writes a file."""
+    out = {}
+    for cid, doc in commands.items():
+        doc = doc if isinstance(doc, str) else ""
+        if cid in STEP_READS:
+            doc += " (reads the file at path)"
+        out[cid] = {"properties": dict.fromkeys(step_params(doc) or ()), "description": doc}
+    return out
+
+
+def check_step(s: dict, steps: dict, chk: Problems, refuse_msg: str, inputs=None) -> None:
+    """One raw step: refused when it saves the deck (refuse_msg) or writes any other file; else its id and
+    params are checked, and an existing file it reads is added to inputs (guarded like the plan's pictures)."""
+    if s["id"] in OWN_WRITES:
+        chk.add(s["_where"], f'leave out "{s["id"]}": {OWN_WRITES[s["id"]]}; only OUT is saved, and no other '
+                             "file is changed")
+        return
+    check_steps([s], steps, chk, refuse=REFUSE, refuse_msg=refuse_msg, lookup="deckcraft-lite commands WORD",
+                inputs=inputs)
+    if isinstance(inputs, list):
+        for f in nested_files(s["params"]):  # the shared check reads top-level params only
+            if f not in inputs:
+                inputs.append(f)
+
+
+def nested_files(params, top: bool = True) -> list[Path]:
+    """Existing files named by a path= key below the top level of a step's params (insert.photoAlbum's
+    pictures=[{path}]): DeckCraft reads them, so OUT must never replace one."""
+    found: list[Path] = []
+    items = params.items() if isinstance(params, dict) else enumerate(params) if isinstance(params, list) else ()
+    for key, v in items:
+        if isinstance(v, (dict, list)):
+            found += nested_files(v, False)
+        elif not top and isinstance(key, str) and key.lower() in ("path", "file", "src") and isinstance(v, str):
+            try:
+                f = Path(os.path.expanduser(v)).resolve()
+                if f.is_file():
+                    found.append(f)
+            except (OSError, RuntimeError, ValueError):
+                pass
+    return found
+
+
 def enum_after(doc: str, key: str) -> list[str]:
     """`kind: a|b|c` in a signature -> [a, b, c]."""
     m = re.search(rf"\b{key}\??:\s*([\w|…-]+)", doc or "")
@@ -220,9 +270,7 @@ class Catalog:
         self.diagram_styles = enum_after(self.commands.get("smartArt.style", ""), "style")
         self.diagram_colors = ["colorful"] + [f"range{x}" for x in ("23", "34", "45", "56")] + \
             [f"accent{i}" for i in range(1, 7)] + [f"accent{i}Grad" for i in range(1, 7)]
-        # {id: {param: None}}: check_steps reads a dict's keys as the parameter names (None = unchecked)
-        self.steps = {cid: dict.fromkeys(n) if (n := step_params(doc)) else None
-                      for cid, doc in self.commands.items()}
+        self.steps = step_catalog(self.commands)
 
 
 def pick(name: str, options, chk: Problems, where: str, what: str, lookup: str) -> str | None:
@@ -289,10 +337,11 @@ def new_slide(kind: str, where: str, text: str, opts: dict) -> dict:
             "adds": [], "labels": None, "series": [], "rows": [], "steps": [], "background": None, "hide": False}
 
 
-def compile_plan(text: str, chk: Problems, cat: Catalog, base: Path, existing: int | None = None):
-    """Plan lines -> (deck settings, slides). existing = slide count of the deck being edited (else None)."""
+def compile_plan(text: str, chk: Problems, cat: Catalog, base: Path, existing: int | None = None, inputs=()):
+    """Plan lines -> (deck settings, slides). existing = slide count of the deck being edited (else None).
+    deck["inputs"]: every file the job reads (inputs, the plan's pictures, existing files steps read)."""
     deck = {"transition": None, "background": None, "footer": None, "numbers": False, "pdf": {}, "gif": {},
-            "png": {}, "replace": [], "delete": [], "steps": [], "inputs": []}
+            "png": {}, "replace": [], "delete": [], "steps": [], "inputs": [Path(p) for p in inputs]}
     slides: list[dict] = []
     cur = None
 
@@ -345,8 +394,7 @@ def compile_plan(text: str, chk: Problems, cat: Catalog, base: Path, existing: i
         if word in ("step", "steps"):
             s = parse_step(where, raw, chk)
             if s:
-                check_steps([s], cat.steps, chk, refuse=REFUSE,
-                            refuse_msg="OUT's ending decides how the deck is saved", lookup="deckcraft-lite commands WORD")
+                check_step(s, cat.steps, chk, "OUT's ending decides how the deck is saved", deck["inputs"])
                 (cur["steps"] if cur else deck["steps"]).append(s)
             continue
         opts, rest = settings(" " + raw)
@@ -751,6 +799,8 @@ class Builder:
         self.first_free = fresh  # a new deck starts with one title slide the plan can reuse
         self.editing = not fresh
         self.own_transition: set[int] = set()  # slides whose plan lines set their own transition
+        self.own_background: set[int] = set()  # slides whose plan lines set their own background
+        self.aspects: dict[str, float] = {}  # background picture -> its width / height
         self.where = "plan"
         self.notes = 0
 
@@ -791,7 +841,8 @@ class Builder:
         if d["background"]:
             self.where = "background line"
             for i in range(n):
-                self.background(d["background"], i)
+                if i not in self.own_background:  # a slide's own background line wins
+                    self.background(d["background"], i)
         if self.editing and d["transition"]:  # editing: a transition line above the slides is for every slide
             self.where = "transition line"
             t = d["transition"]
@@ -878,12 +929,12 @@ class Builder:
             self.run("design.background", {"color": bg["color"], "index": index})
             return
         data = Path(bg["picture"]).read_bytes()
-        if not hasattr(self, "_bg_aspect"):
+        if bg["picture"] not in self.aspects:
             pid = self.run("insert.picture", {"path": bg["picture"]})["id"]
             box = self.run("shape.inspect", {"id": pid})["box"]
             self.run("edit.delete", {"ids": [pid]})
-            self._bg_aspect = box["w"] / box["h"]
-        a, s = self._bg_aspect, self.W / self.H
+            self.aspects[bg["picture"]] = box["w"] / box["h"]
+        a, s = self.aspects[bg["picture"]], self.W / self.H
         stretch = [0, 0, 0, 0]
         if a > s:  # crop the sides (negative stretch insets reach past the slide)
             over = (a / s - 1) / 2
@@ -1136,6 +1187,7 @@ class Builder:
                 self.run("transition.timing", {"after": t["after"], "index": idx})
         if s["background"]:
             self.background(s["background"], idx)
+            self.own_background.add(idx)
         if s["hide"]:
             self.run("slide.hide", {"index": idx, "hidden": True})
         count = len(self.run("animation.get", {"slide": idx}) or [])
@@ -1207,14 +1259,15 @@ def save(eng: Engine, dst: Path, deck: dict) -> str:
     try:
         if ext in (".png", ".jpg"):
             names = png_names(dst, n)
-            for p in names:
-                refuse_existing(p)
+            # counted again now: a raw step may have added slides (slide.duplicate, insert.photoAlbum)
+            guard_outputs(names, deck.get("inputs", ()))
             tmp = dst.parent / f".kc-{os.getpid()}"
             tmp.mkdir(exist_ok=True)
             try:
                 p = {"path": str(tmp / ("s" + ext)), "all": True, "scale": deck["png"].get("scale", 2)}
                 res = eng.tool("export", p)
-                files = sorted(res.get("files", []), key=lambda f: int(re.search(r"(\d+)\.\w+$", f).group(1)))
+                # s1.png, s2.png ... (one slide: s.png)
+                files = sorted(res.get("files", []), key=lambda f: int(re.search(r"(\d*)\.\w+$", f).group(1) or 0))
                 for f, target in zip(files, names):
                     os.replace(f, target)
             finally:
@@ -1225,7 +1278,8 @@ def save(eng: Engine, dst: Path, deck: dict) -> str:
             if ext == ".png":
                 w, h, _ = decode_png(names[0].read_bytes())
                 dims = f", {w}x{h}"
-            return f"saved {n} pictures, {names[0].name} to {names[-1].name} in {dst.parent} ({theme}{dims})"
+            which = names[0].name if n == 1 else f"{names[0].name} to {names[-1].name}"
+            return f"saved {n} picture{'s' if n != 1 else ''}, {which} in {dst.parent} ({theme}{dims})"
         part = dst.with_name(f".{dst.stem}.kc{os.getpid()}{ext}")
         p = {"path": str(part)}
         if ext == ".pdf":
@@ -1265,11 +1319,11 @@ def open_input(eng: Engine, path: Path) -> dict:
     return r
 
 
-def load(eng: Engine, plan: str, existing: int | None, then: str = "saved"):
+def load(eng: Engine, plan: str, existing: int | None, then: str = "saved", inputs=()):
     text, base = read_plan_text(plan, words=set(WORDS) | {"-"})
     cat = Catalog(eng)
     chk = Problems()
-    deck, slides = compile_plan(text, chk, cat, base, existing)
+    deck, slides = compile_plan(text, chk, cat, base, existing, inputs)
     report(chk, then=then)
     return cat, deck, slides
 
@@ -1299,18 +1353,15 @@ def cmd_make(out: str, plan: str) -> None:
     eng = Engine()
     eng.tool("new_presentation", {})
     cat, deck, slides = load(eng, plan, None)
-    if any(p == dst for p in deck["inputs"]):
-        fail("OUT is one of the input files: pick a new name, inputs are never overwritten")
-    precheck_pngs(dst, len(slides))
+    guard_outputs(targets(dst, len(slides)), deck["inputs"])
     build(eng, cat, deck, slides, fresh=True)
     print(save(eng, dst, deck))
     eng.close()
 
 
-def precheck_pngs(dst: Path, n: int) -> None:
-    if dst.suffix.lower() in (".png", ".jpg"):
-        for p in png_names(dst, n):
-            refuse_existing(p)
+def targets(dst: Path, n: int) -> list[Path]:
+    """Every file saving dst writes: one picture per slide for .png/.jpg."""
+    return png_names(dst, n) if dst.suffix.lower() in (".png", ".jpg") else [dst]
 
 
 def cmd_edit(src: str, out: str, plan: str) -> None:
@@ -1324,10 +1375,9 @@ def cmd_edit(src: str, out: str, plan: str) -> None:
     eng = Engine()
     open_input(eng, inp)
     n = len(eng.tool("inspect_document")["slides"])
-    cat, deck, slides = load(eng, plan, n)
-    if any(p == dst for p in deck["inputs"]):
-        fail("OUT is one of the input files: pick a new name, inputs are never overwritten")
-    precheck_pngs(dst, n + sum(1 for s in slides if s["kind"] != "on") - len(set(deck["delete"])))
+    cat, deck, slides = load(eng, plan, n, inputs=[inp])
+    guard_outputs(targets(dst, n + sum(1 for s in slides if s["kind"] != "on") - len(set(deck["delete"]))),
+                  deck["inputs"])
     build(eng, cat, deck, slides, fresh=False)
     print(save(eng, dst, deck))
     eng.close()
@@ -1692,10 +1742,8 @@ def cmd_do(ident: str, rest: list[str]) -> None:
     chk = Problems()
     s = parse_step("do", " ".join([ident, *rest]), chk)
     if s:
-        cmds = {c["id"]: dict.fromkeys(n) if (n := step_params(c.get("params") or "")) else None
-                for c in eng.run("commands.list")}
-        check_steps([s], cmds, chk, refuse=REFUSE, refuse_msg="use deckcraft-lite save OUT",
-                    lookup="deckcraft-lite commands WORD")
+        check_step(s, step_catalog({c["id"]: c.get("params") for c in eng.run("commands.list")}), chk,
+                   "use deckcraft-lite save OUT")
     report(chk, then="run")
     try:
         print(json.dumps(eng.run(s["id"], s["params"]))[:2000])

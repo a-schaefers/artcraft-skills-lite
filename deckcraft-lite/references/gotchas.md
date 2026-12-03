@@ -34,7 +34,8 @@
 11. **No video**: DeckCraft exports .gif (one still frame per slide, no transitions or
     animations), not .mp4/.mov. `.ppt` (old PowerPoint) is not written either.
 12. **`file.export all=true` names pictures `stem1.png`, `stem2.png`**; the tool renames them
-    `OUT-01.png`, `OUT-02.png` and refuses if any already exists (`--replace` to remake).
+    `OUT-01.png`, `OUT-02.png` and refuses if any already exists (`--replace` to remake). A
+    one-slide deck comes out as plain `stem.png` (no number).
 13. **The started app opens with no presentation**: `command \`document.inspect\` is not
     available right now: no presentation open`. `start` creates a new deck (or opens FILE).
 14. **Killing the `flatpak run` PID leaves DeckCraft running** (it is a child of bwrap); `quit`

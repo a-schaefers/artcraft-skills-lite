@@ -184,6 +184,76 @@ class Headless(unittest.TestCase):
         self.assertIn("use it with edit IN OUT PLAN", kc("check", "on 2\nnotes x").stdout)
         self.assertIn("write: on 2 title=New", kc("check", "on 2\ntitle New", deck).stdout)
 
+    def test_a_slides_own_background_wins_over_the_decks(self):
+        out = self.tmp / "bg.png"
+        r = kc("make", out, "png scale=0.25\nbackground #000000\nslide Black\nslide Red\nbackground #FF0000")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertLess(sum(region(self.tmp / "bg-01.png", 0, 0, 0.1, 0.1)), 30)  # the deck's black
+        red = region(self.tmp / "bg-02.png", 0, 0, 0.1, 0.1)  # its own red
+        self.assertGreater(red[0], 200)
+        self.assertLess(red[1] + red[2], 60)
+        deck = self.tmp / "in.pptx"
+        self.assertEqual(kc("make", deck, "slide One\nslide Two").returncode, 0)
+        r = kc("edit", deck, self.tmp / "e.png", "png scale=0.25\nbackground #000000\non 2\nbackground #FF0000")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertLess(sum(region(self.tmp / "e-01.png", 0, 0, 0.1, 0.1)), 30)
+        red = region(self.tmp / "e-02.png", 0, 0, 0.1, 0.1)
+        self.assertGreater(red[0], 200)
+        self.assertLess(red[1] + red[2], 60)
+
+    def test_raw_steps_that_write_files_are_refused(self):
+        out = self.tmp / "w.pptx"
+        r = kc("make", out, "slide One\nstep file.recovery.save\nstep review.addToDictionary word=Zenith")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('line 2: leave out "file.recovery.save": it writes files (its name says "save"); only OUT is '
+                      "saved, and no other file is changed", r.stdout)
+        self.assertIn('line 3: leave out "review.addToDictionary": it adds the word to your spelling dictionary '
+                      "file; only OUT is saved, and no other file is changed", r.stdout)
+        self.assertFalse(out.exists())
+        # the raw steps plan.md teaches still run, and a picture a step reads is an input
+        r = kc("make", out, f"blank\nadd shape star5 at=center\nstep shape.rotate deg=15 ids=[$shape]\n"
+                            f"step insert.picture path={self.figure}")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("add image", kc("outline", out).stdout)
+
+    def test_pictures_a_plan_reads_are_never_overwritten(self):
+        pic = self.tmp / "s-01.png"  # the name the first slide of OUT s.png would get
+        shutil.copy(FIGURE, pic)
+        before = pic.read_bytes()
+        for plan in (f"png scale=0.25\nslide One\nstep insert.picture path={pic}\nslide Two",
+                     f"png scale=0.25\nimage {pic}\nslide Two"):
+            r = kc("make", self.tmp / "s.png", plan, "--replace")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn(f"{pic} is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+            self.assertEqual(pic.read_bytes(), before)
+
+    def test_a_picture_in_a_list_param_is_an_input(self):
+        pic = self.tmp / "s-01.png"  # insert.photoAlbum names its pictures inside pictures=[{path}]
+        shutil.copy(FIGURE, pic)
+        before = pic.read_bytes()
+        r = kc("make", self.tmp / "s.png", 'png scale=0.25\nslide One\nstep insert.photoAlbum '
+               f'{{"pictures":[{{"path":"{pic}"}}]}}\nslide Two', "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{pic} is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(pic.read_bytes(), before)
+
+    def test_slides_a_step_adds_never_overwrite_an_input(self):
+        pic = self.tmp / "s-03.png"  # only the slide step.duplicate adds would be named s-03.png
+        shutil.copy(FIGURE, pic)
+        before = pic.read_bytes()
+        r = kc("make", self.tmp / "s.png", f"png scale=0.25\nslide One\nimage {pic} title=Pic\nstep slide.duplicate",
+               "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{pic} is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(pic.read_bytes(), before)
+        self.assertFalse((self.tmp / "s-01.png").exists())  # nothing was saved
+
+    def test_one_slide_png(self):
+        r = kc("make", self.tmp / "one.png", "png scale=0.25\nslide One")  # one slide: DeckCraft names it one.png
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("saved 1 picture, one-01.png in", r.stdout)
+        self.assertTrue((self.tmp / "one-01.png").exists())
+
     def test_lookups_and_look(self):
         self.assertIn("Coral Reef", kc("list", "themes").stdout)
         self.assertIn("timeline", kc("list", "diagrams").stdout)

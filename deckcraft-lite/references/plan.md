@@ -53,7 +53,7 @@ bullets to the other half. Colours: `#RRGGBB` or a theme colour `accent1`..`acce
 | `theme NAME [colors=SCHEME] [fonts=SCHEME] [variant=1-4]` | DeckCraft Harbor Ember Meadow Nocturne Paper Coral Reef Slate; colour schemes add Grayscale Ocean Sunset Forest Berry; font schemes Inter Classic Geometric Editorial Humanist Friendly Neutral "Office Compatible" "Times / Arial" |
 | `size 16x9\|4x3\|16x10\|a4\|letter\|9x16\|1x1\|4x5` or `size WxH` | slide size (WxH in points) |
 | `transition KIND ...` | before the first slide: every slide (a slide's own line wins) |
-| `background FILE\|#RRGGBB` | before the first slide: every slide |
+| `background FILE\|#RRGGBB` | before the first slide: every slide (a slide's own line wins) |
 | `footer TEXT`, `numbers` | footer text and slide numbers on every slide but the title slide |
 | `pdf slides\|notes\|handouts [per=1\|2\|3\|4\|6\|9] [paper=letter\|a4\|legal\|a3] [orientation=]` | how a .pdf OUT is laid out |
 | `gif [seconds=5] [width=960] [loop=true]` | a .gif OUT: seconds per slide (no transitions or animations in a GIF) |
@@ -72,6 +72,9 @@ bullets to the other half. Colours: `#RRGGBB` or a theme colour `accent1`..`acce
 New slides in an edited deck don't get its footer or numbers by themselves: add `footer` /
 `numbers` lines to the edit plan.
 
-Not allowed: `step file.save`, `file.export` and the like (OUT's ending decides the file).
+Not allowed: `step file.save`, `file.export` and the like (OUT's ending decides the file), nor
+any other step that writes or changes a file (`file.recovery.save`, `review.addToDictionary`):
+only OUT is saved. A file a step reads (`step insert.picture path=...`, or a path inside a list
+such as insert.photoAlbum's `pictures`) is an input, so OUT can't replace it, even with `--replace`.
 Limits the tool enforces so slides stay readable: 8 bullets a slide, 110 characters a
 bullet, 70 a title.
