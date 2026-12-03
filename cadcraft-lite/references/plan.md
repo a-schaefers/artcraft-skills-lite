@@ -36,7 +36,7 @@ mistake in a plan at once.
 |---|---|
 | `line` | `line P P [P ...]`: separate line segments, point to point. |
 | `pline` | `pline P P ... [close] [round=R] [width=W]`: one polyline; `round` fillets every corner. |
-| `rect` | `rect X1,Y1 X2,Y2` or `rect X,Y size=WxH` (X,Y is the lower-left corner) or `rect X,Y size=WxH center`; `round=R`, `chamfer=D`, `angle=DEG`. |
+| `rect` | `rect X1,Y1 X2,Y2` or `rect X,Y size=WxH` (X,Y is the lower-left corner) or `rect X,Y size=WxH center`; `round=R`, `chamfer=D`, `angle=DEG` (turns it about its first corner, or about its centre with `center`; the size stays exact). Bare words (`center`, a pline's or walls' `close`, a sheet's `portrait`) may go anywhere on the line. |
 | `circle` | `circle X,Y r=R` or `d=D`. |
 | `hole` | `hole X,Y d=D`: a circle (same as circle; reads better for parts). |
 | `holes` | `holes X,Y count=N pcd=D d=D [start=DEG]` (bolt circle: N holes on a pitch circle of diameter pcd round X,Y, the first at `start`, default 0 = +X) or `holes X,Y rows=N cols=N dx=D dy=D d=D` (a grid from X,Y). |
@@ -68,7 +68,7 @@ mistake in a plan at once.
 | `dimradius` / `dimdiameter` | `dimradius NAME [at=X,Y]`: one per circle or arc named. |
 | `dimangle` | `dimangle VX,VY X1,Y1 X2,Y2 [r=R]`: the angle at the vertex between the two points. |
 | `hatch` | `hatch NAMES [pattern=ANSI31] [scale=S] [angle=DEG]` (closed objects; holes inside them stay open when they are part of NAMES or found as islands), or `hatch at=X,Y[;X,Y]` (pick inside the area). Patterns (`names patterns`): SOLID ANSI31-38 LINE NET NET3 DOTS DASH BRICK SQUARE CROSS EARTH GRASS HONEY ZIGZAG AR-CONC AR-SAND. Default scale follows the text size. |
-| `titleblock` | `titleblock [title=] [by=] [date=] [number=] [material=] [company=] [scale=]`: needs a sheet line. Draws a frame 10 mm inside the paper and a title box at the bottom right, on layer TBLOCK, centred on the drawing (run last, whatever its line). Without a sheet scale the tool picks the standard scale that fits (1:1, 1:2, 1:5, 1:10, 1:20, 1:25, 1:50, 1:100...). The PDF then plots exactly that frame. |
+| `titleblock` | `titleblock [title=] [by=] [date=] [number=] [material=] [company=] [scale=1:50]`: needs a sheet line. Draws a frame 10 mm inside the paper and a title box at the bottom right, on layer TBLOCK, centred on the drawing (run last, whatever its line). `scale=` is the sheet's plot scale (the same as `sheet ... scale=`; the two may not disagree). Without one the tool picks the standard scale that fits the whole drawing (1:1, 1:2, 1:5, 1:10, 1:20, 1:25, 1:50, 1:100...), and sizes text and dimensions for it even when they come before the lines that make the drawing bigger. The PDF then plots exactly that frame at the scale it prints in the box. |
 
 ## Changes
 
@@ -82,8 +82,8 @@ mistake in a plan at once.
 | `offset` | `offset NAME distance=D [side=out\|in\|X,Y] [name=NEW]`: a parallel copy outside/inside (or towards a point). |
 | `array` | `array NAMES rows=N cols=N dx=D dy=D` or `array NAMES count=N center=X,Y [angle=360] [rotate=false]`: real copies (not an associative array), named NEW; the originals keep their names. |
 | `fillet` / `chamfer` | `fillet NAME r=R`, `chamfer NAME d=D`: every corner of a polyline or rect. |
-| `erase` / `explode` | `erase NAMES`; `explode NAMES [name=NEW]` (the pieces get the new name). |
-| `block` | `block NAME from=NAMES [base=X,Y]`: the objects become a block (and one reference named NAME). |
+| `erase` / `explode` | `erase NAMES`; `explode NAMES [name=NEW]` (the pieces get the new name, and the old names now mean the pieces). |
+| `block` | `block NAME from=NAMES [base=X,Y]`: the objects become a block (and one reference named NAME; their old names now mean that reference). |
 | `insert` | `insert BLOCK at=X,Y [scale=S] [angle=DEG] [name=NEW]`, or `insert FILE.dxf at=...` (another drawing as a block; it is an input, so OUT can't be that file). |
 
 ## Checks
@@ -102,7 +102,11 @@ the handle of the named object (or all its handles for a `handles` parameter):
 ending decides the file. A file a step reads (`file=`, `path=`, `patternFile=`) is found beside
 the plan, else in the current folder, and is an input (never OUT). A file a step writes
 (`dataextraction file=`, `layout option=saveas path=`) is in the current folder, as OUT is, and
-is checked like OUT: never an input, and an existing one needs `--replace`.
+is checked like OUT: never an input, and an existing one needs `--replace`. Any other step that
+may write or change a file is refused (lite's raw-step check: its name, its description, or a
+file name given to a command that doesn't read files), and so are `lisp`, `script` and `appload`
+code that opens files or runs a saving command (`(open F "w")` wrote a file headless). The xrefs
+and images of a drawing a plan inserts, attaches or imports are inputs too.
 
 ## Output
 

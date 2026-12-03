@@ -10,6 +10,7 @@ Run with no arguments for help. Standard library only; lite.py sits next to this
 """
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -23,9 +24,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (HOME, SANDBOX, App, Control, Failed, Mcp, Problems, check_steps, decode_png,  # noqa: E402
-                  did_you_mean, fail, fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report,
-                  resolve, settings)
+from lite import (HOME, SANDBOX, App, Control, Failed, Mcp, Problems, check_steps, command_doc,  # noqa: E402
+                  decode_png, did_you_mean, fail, fmt, guard_outputs, out_path, parse_step, plan_lines, raw_value,
+                  read_plan_text, report, resolve, settings)
+from lite import step_files as shared_step_files  # noqa: E402
 
 APP = App("ai.storyteller.cadcraft", "cadcraft-cli")
 CTL = Control("cadcraft", 7968)  # CADCRAFT_LITE_STATE moves its folder; 7968, not the app's usual 7979
@@ -71,6 +73,13 @@ NOT_FILES = ("arraypath", "array")  # their path= is an object's handle
 # outputs, checked with OUT before anything runs (never an input; an existing one needs --replace)
 WRITES = {"dataextraction": ("file", None), "eattext": ("file", None), "layout": ("path", ("option", "saveas")),
           "stylesmanager": ("path", ("action", "save")), "plottermanager": ("path", ("action", "save"))}
+# raw steps whose file params are files they READ, though their names and docs don't say so (lite's
+# step_files() would take an existing one for a file the step might change): each file is an input
+READERS = ("blocklibrary", "blocklibraries", "hatch.patterns", "recover", "-xref", "datalink", "drawingrecovery")
+# raw steps that run code: script lines and AutoLISP can write files themselves ((open F "w"), a saveas line)
+CODE = {"lisp": ("code",), "script": ("path", "data"), "appload": ("path", "data", "text")}
+LISP_FILES = re.compile(r"\(\s*(open|vl-file-[a-z-]+|startapp)\b", re.I)  # LISP that opens, copies... files
+LISP_CMD = re.compile(r'\(\s*(?:command|command-s|vl-cmdf)\s+"[_.]*(-?[\w.-]+)', re.I)  # (command "saveas" ...)
 START = Path.cwd()  # the folder the tool was started in (a plan file moves the current one to its own)
 
 NAME = re.compile(r"[A-Za-z_][\w-]*$")
@@ -80,6 +89,10 @@ REL = re.compile(rf"@({NUM}),({NUM})$")
 POLAR = re.compile(rf"@({NUM})<({NUM})$")
 
 COMMON = ("name", "layer", "color")
+# bare words a line may hold anywhere (rect 0,0 size=40x20 center name=r): taken out before the settings, so
+# the last key= doesn't swallow them, and handed to the word after its points
+BARE = {"rect": ("center", "centre", "centered"), "pline": ("close", "closed"), "walls": ("close", "closed"),
+        "sheet": ("landscape", "portrait")}
 USAGE = {
     "units": "units mm|cm|m|in|ft   (first line; a new drawing is in mm unless you say)",
     "layer": "layer NAME [color=red|1-255|#rrggbb] [linetype=dashed] [weight=0.35]   (later lines go on it)",
@@ -88,7 +101,8 @@ USAGE = {
     "version": "version 2000|2004|2007|2010|2013|2018   (DXF/DWG version; default 2018)",
     "line": "line X,Y X,Y [X,Y ...]   (points: X,Y, or @DX,DY from the last point, or @LENGTH<ANGLE)",
     "pline": "pline X,Y X,Y ... [close] [round=R] [width=W]   (one polyline)",
-    "rect": "rect X1,Y1 X2,Y2  or  rect X,Y size=WxH [center] [round=R] [chamfer=D] [angle=DEG]",
+    "rect": "rect X1,Y1 X2,Y2  or  rect X,Y size=WxH [center] [round=R] [chamfer=D] [angle=DEG]   (angle= turns "
+            "it about its first corner, or about its centre with center)",
     "circle": "circle X,Y r=R  (or d=D)",
     "hole": "hole X,Y d=D   (a circle, for drilled/cut holes)",
     "holes": "holes X,Y count=N pcd=D d=D [start=DEG]  or  holes X,Y rows=N cols=N dx=D dy=D d=D",
@@ -106,7 +120,8 @@ USAGE = {
     "grid": "grid X,Y cols=N rows=N size=S   (or w=W h=H cells; X,Y is the bottom-left corner)",
     "tiles": "tiles X,Y size=S rows=ROW|ROW|...   (# = wall, . = floor, a letter = a label; top row first)",
     "north": "north X,Y [size=S]   (north arrow)",
-    "titleblock": "titleblock [title=] [by=] [date=] [number=] [material=] [company=]   (needs a sheet line)",
+    "titleblock": "titleblock [title=] [by=] [date=] [number=] [material=] [company=] [scale=1:50]   (needs a "
+                  "sheet line; scale= is the sheet's plot scale)",
     "dim": "dim X1,Y1 X2,Y2 [offset=D] [aligned=true] [text=WORDS]   (+offset above/right, - below/left)",
     "dims": "dims NAMES [offset=D]   (overall width below and height on the left)",
     "dimradius": "dimradius NAME [at=X,Y]",
@@ -223,6 +238,19 @@ def paper_key(name: str):
     return low.get(name.lower().replace(" ", "").replace("iso", ""))
 
 
+def digits(x: float, other: float | None = None) -> tuple[str, str]:
+    """x (and other) with as many decimals as it takes to tell them apart, or to show x is not 0 (at least
+    2, at most 12): 268.2743 and 268.27, not 268.27 twice."""
+    def dec(v, n):
+        t = f"{v:.{n}f}".rstrip("0").rstrip(".")
+        return "0" if t in ("-0", "") else t
+    for n in range(2, 13):
+        a, b = dec(x, n), dec(other, n) if other is not None else ""
+        if (a != b) if other is not None else (a != "0" or x == 0):
+            break
+    return a, b
+
+
 def polar(p, d, a):
     return (p[0] + d * math.cos(math.radians(a)), p[1] + d * math.sin(math.radians(a)))
 
@@ -248,6 +276,24 @@ class Plan:
         self.last = (0.0, 0.0)
         for where, line in plan_lines(text):
             self.line(where, line)
+        self.sheet_and_titleblock()
+        for f in list(self.inputs):  # what an inserted drawing reads in turn: its xrefs and images
+            self.inputs += [r for r in drawing_refs(f) if r not in self.inputs]
+
+    def sheet_and_titleblock(self) -> None:
+        """A title block frames a sheet, and its scale= is the sheet's plot scale (so label and print agree)."""
+        tb = self.titleblock
+        if not tb:
+            return
+        if not self.sheet:
+            return self.chk.add(tb["where"], "a titleblock needs a sheet line first, e.g. sheet A3 (the paper it frames)")
+        sc = ratio(tb["scale"]) if tb.get("scale") else None
+        if sc and self.sheet["scale"] and sc != self.sheet["scale"]:
+            a, b = self.sheet["scale"]
+            self.chk.add(tb["where"], f"titleblock scale={tb['scale']} and the sheet line's scale={fmt(a)}:{fmt(b)} "
+                                      f"disagree: give the scale once, on the sheet line")
+        elif sc:
+            self.sheet["scale"] = sc
 
     # --- pieces shared by the words ---
     def points(self, toks, where, what="points"):
@@ -333,11 +379,13 @@ class Plan:
         word = head.lower()
         if word in ("step", "steps"):
             return self.step(where, line.split(None, 1)[1] if " " in line.strip() else "")
-        if word in ("text", "leader"):
-            opts, rest = settings(" " + line)
-        else:
-            opts, rest = settings(" " + line)
-        toks = rest.split()[1:]
+        flags = []  # bare words such as center, close, portrait: anywhere on the line, not swallowed by a key=
+        if BARE.get(word):
+            parts = line.split()
+            flags = list(dict.fromkeys(t.lower() for t in parts[1:] if t.lower() in BARE[word]))
+            line = " ".join([parts[0]] + [t for t in parts[1:] if t.lower() not in BARE[word]])
+        opts, rest = settings(" " + line)
+        toks = rest.split()[1:] + (flags if word == "sheet" else flags[-1:])
         if word not in USAGE:
             if word in HINTS:
                 chk.add(where, f'"{head}" is not a plan word: use {HINTS[word]}')
@@ -425,8 +473,10 @@ class Plan:
             keys("title", "by", "date", "number", "material", "company", "scale", common=False)
             if toks:
                 chk.add(where, f'put the words in settings, e.g. title="{" ".join(toks)}"; usage: {usage}')
-            self.titleblock = {k: str(v) for k, v in opts.items()}
+            self.titleblock = {k: raw_value(opts, k) for k in opts}
             self.titleblock["where"] = where
+            if "scale" in opts and str(opts["scale"]).lower() != "fit" and not ratio(opts["scale"]):
+                chk.add(where, f'scale must look like 1:50 or 2:1 (paper:real), not "{opts["scale"]}"')
             return
         getattr(self, "w_" + word)(where, toks, opts, keys, usage)
 
@@ -487,7 +537,15 @@ class Plan:
         if "chamfer" in opts and (c := num(opts["chamfer"], where, "chamfer", self.chk, positive=True)) is not None:
             p["chamfer"] = [c, c]
         if "angle" in opts and (a := num(opts["angle"], where, "angle", self.chk)) is not None:
-            p["rotation"] = a
+            # CADCraft skews a rotated corner-form rect (40x20 at 30 deg came out 119.62 in area, at 90 not
+            # turned), but turns the centre form exactly: so give it the centre, turned about the first corner
+            if p.get("center"):
+                c, (w, h) = pts[0], sz
+            else:
+                (x1, y1), (x2, y2) = p.pop("p1"), p.pop("p2")
+                w, h = x2 - x1, y2 - y1
+                c = polar((x1, y1), math.hypot(w, h) / 2, math.degrees(math.atan2(h, w)) + a)
+            p.update(p1=L(c), dimensions=[abs(w), abs(h)], center=True, rotation=a)
         self.add(where, "cmd", opts, cmd="rectang", params=p)
 
     def radius(self, opts, where, word):
@@ -991,8 +1049,11 @@ class Plan:
         if ident.lower() in SAVE_IDS:
             return self.chk.add(where, f'leave out "{ident}": OUT\'s ending decides the file (a sheet line sets '
                                        "the PDF paper and scale)")
-        check_steps([s], self.lists["commands"], self.chk, lookup="cadcraft-lite commands WORD")
+        check_steps([s], self.lists["commands"], self.chk, lookup="cadcraft-lite commands WORD",
+                    refuse_writes=False)  # raw_step_check() below, with this tool's own WRITES and READERS
         s["params"] = step_files(ident, s["params"], self.base, self.chk, where, self.inputs, self.outputs)
+        if ident in self.lists["commands"]:
+            raw_step_check(ident, s["params"], self.lists["commands"], self.chk, where, self.inputs, self.base)
         for v in json.dumps(s["params"]).split('"'):
             if v.startswith("$") and NAME.match(v[1:]) and v[1:] not in self.names:
                 self.chk.add(where, f'no object named "{v[1:]}" before this line{did_you_mean(v[1:], self.names)}')
@@ -1037,6 +1098,116 @@ def step_files(ident: str, params, base: Path, chk: Problems, where: str, inputs
         return str(p)
 
     return walk(params)
+
+
+def raw_step_check(ident: str, params, commands: dict, chk: Problems, where: str, inputs: list, base: Path) -> bool:
+    """A raw step that may write or change a file is a plan problem (lite's step_files(), with this tool's
+    own lists first): WRITES are guarded as outputs by step_files() above; READERS' files are inputs;
+    script/LISP code is read for file writes. Existing files a reading step names join inputs. False if
+    refused."""
+    low = ident.lower()
+    if low in WRITES or low in READERS:
+        if low == "drawingrecovery" and isinstance(params, dict) and str(params.get("action", "")).lower() == "discard":
+            chk.add(where, f'leave out "{ident}": action=discard deletes a recovery file; only OUT is saved, and '
+                           "no other file is changed")
+            return False
+        return True
+    if low in CODE:
+        why = code_writes(low, params)
+        if why:
+            chk.add(where, f'leave out "{ident}": {why}; only OUT is saved, and no other file is changed (draw with '
+                           "plan lines instead)")
+            return False
+        return True
+    files = shared_step_files(ident, params, command_doc(commands.get(ident)), inputs, base)
+    if files.writes:
+        chk.add(where, f'leave out "{ident}": {files.writes}; only OUT is saved, and no other file is changed')
+        return False
+    inputs += [f for f in files.reads if f not in inputs]
+    return True
+
+
+def code_writes(cmd: str, params) -> str | None:
+    """Why a lisp/script/appload step's code may write a file, or None: LISP that opens, copies or starts
+    files ((open F "w") wrote a file headless), or a command (a script line, or LISP's (command "X" ...))
+    that saves, exports, plots or runs another file."""
+    if not isinstance(params, dict):
+        return None
+    texts = []
+    for key in CODE[cmd]:
+        v = params.get(key)
+        if not isinstance(v, str) or not v:
+            continue
+        if key == "path":
+            try:
+                v = Path(v).read_text(errors="replace")
+            except (OSError, ValueError):
+                continue  # a missing file: the app says so
+        elif key == "data":
+            try:
+                v = base64.b64decode(v, validate=False).decode("utf-8", "replace")
+            except (ValueError, TypeError):
+                continue
+        texts.append(v)
+    writers = {x.lstrip("-") for x in SAVE_IDS} | set(WRITES) | {"script", "appload", "lisp", "drawingrecovery"}
+    for text in texts:
+        if m := LISP_FILES.search(text):
+            return f"its LISP calls ({m.group(1)} ...), which can write files"
+        if (m := LISP_CMD.search(text)) and m.group(1).lower().lstrip("-") in writers:
+            return f'its LISP runs (command "{m.group(1)}" ...), which writes files'
+        if cmd == "script":
+            for ln in text.splitlines():
+                w = ln.strip().split(None, 1)[0].lstrip("_.").lower() if ln.strip() else ""
+                if w.lstrip("-") in writers:
+                    return f'its line "{ln.strip()[:60]}" writes files (or runs another file)'
+    return None
+
+
+def drawing_refs(path, seen=None, depth=0) -> list[Path]:
+    """The files a DXF reads in turn, nested ones too: its xrefs (BLOCK records flagged 4, path in group 1)
+    and its attached images and underlays (IMAGEDEF, PDF/DWF/DGNDEFINITION file names); a relative one from
+    the DXF's own folder. Only files that exist. A DWG (binary) is not looked into."""
+    path = Path(path)
+    seen = set() if seen is None else seen
+    if depth > 8 or path in seen or path.suffix.lower() != ".dxf" or not path.is_file():
+        return []
+    seen.add(path)
+    found: list[Path] = []
+    kind, rec = None, {}
+
+    def take() -> None:
+        name = rec.get("1")
+        flags = rec.get("70", "0").strip()
+        xref = kind == "BLOCK" and flags.lstrip("-").isdigit() and int(flags) & 4
+        if name and (xref or kind in ("IMAGEDEF", "PDFDEFINITION", "DWFDEFINITION", "DGNDEFINITION")):
+            try:
+                f = Path(os.path.expanduser(name.strip().replace("\\", "/")))
+                f = Path(os.path.abspath(f if f.is_absolute() else path.parent / f))
+                if f.is_file() and f not in found:
+                    found.append(f)
+            except (OSError, ValueError):
+                pass
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            if fh.read(18) == "AutoCAD Binary DXF":
+                return []
+            fh.seek(0)
+            while True:
+                code, val = fh.readline(), fh.readline()
+                if not val:
+                    break
+                code, val = code.strip(), val.rstrip("\r\n")
+                if code == "0":
+                    take()
+                    kind, rec = val.strip(), {}
+                elif code in ("1", "70") and code not in rec:
+                    rec[code] = val
+            take()
+    except OSError:
+        return found
+    for f in list(found):
+        found += [r for r in drawing_refs(f, seen, depth + 1) if r not in found]
+    return found
 
 
 # ---------- the engines: headless MCP, or the open app ----------
@@ -1113,12 +1284,21 @@ class Stop(Exception):
 
 
 class Build:
-    def __init__(self, eng, plan: Plan, new: bool) -> None:
-        self.eng, self.plan, self.new = eng, plan, new
+    def __init__(self, eng, plan: Plan, new: bool, reopen=None) -> None:
+        """reopen: how to start again from the beginning (close the drawing; for an edit, open IN again), so
+        sizes picked before the drawing was whole can be picked again from all of it; None: can't (live)."""
+        self.eng, self.plan, self.new, self.reopen = eng, plan, new, reopen
+        self.pinned = None  # (units per paper mm, scale) picked from the whole drawing, for a second pass
+        self.fresh()
+
+    def fresh(self) -> None:
         self.names: dict[str, list[str]] = {}
         self.last: list[str] = []
         self.h = None  # annotation (text) height in drawing units, decided at the first annotation
         self.f = None  # drawing units per paper mm on the sheet
+        self.scale_used = None  # the standard scale picked to fit the sheet
+        self.early = False  # f was picked from the extents before every line was drawn
+        self.drawing = False  # the plan's lines are being drawn
         self.notes: list[str] = []
         self.measures: list[str] = []
         self.where = "start"
@@ -1149,6 +1329,7 @@ class Build:
         st = self.x("dimstyle.list", {"name": cur}).get("style", {})
         self.style_text = float(st.get("textHeight") or 2.5) * float(st.get("scale") or 1) or 2.5
         self.layers = {lay["name"].lower(): lay["name"] for lay in self.x("layer", {}).get("layers", [])}
+        self.drawing = True
         for op in p.ops:
             self.where = op["where"]
             made = getattr(self, "do_" + op["do"])(op) or []
@@ -1160,6 +1341,9 @@ class Build:
                 if op.get("name"):
                     self.names[op["name"]] = list(made)
                 self.last = list(made)
+        self.drawing = False
+        if self.early and self.rescale():
+            return self.run()
         if p.titleblock:
             self.where = p.titleblock["where"]
             self.do_titleblock(p.titleblock)
@@ -1185,8 +1369,11 @@ class Build:
                 out += [e["handle"] for e in self.entities()]
             elif t.lower().startswith("layer:"):
                 out += [e["handle"] for e in self.entities(layer=self.layers.get(t[6:].lower(), t[6:]))]
-            else:
-                out += self.names.get(t, [])
+            else:  # only those still in the drawing: the app ignores a gone handle without a word
+                hs = self.names.get(t, [])
+                alive = {o.get("handle") for o in self.x("properties", {"handles": hs}).get("objects", [])} if hs else set()
+                self.names[t] = [h for h in hs if h in alive]
+                out += self.names[t]
         if not out:
             raise Stop(f"FAILED at {self.where}: {', '.join(targets)} has no objects left (erased or exploded?)")
         return list(dict.fromkeys(out))
@@ -1208,12 +1395,40 @@ class Build:
             return None
         return ext
 
+    def rescale(self) -> bool:
+        """Text, dimensions and hatches were sized from the drawing as it was at the first of them; if the
+        whole drawing needs another scale, start again with that one (True), or warn when that can't be."""
+        used, scale = self.f, self.scale_used
+        self.f = None
+        final = self.factor()
+        if abs(final - used) <= 1e-9 * final:
+            return False
+        if self.reopen is None:  # the open app: keep what is drawn; the title block still frames all of it
+            self.notes.append(f"warning: text and dimensions were sized for {self.scale_text_of(scale, used)} "
+                              f"before later lines grew the drawing to need {self.scale_text_of(self.scale_used, final)}"
+                              ": add a textsize line (or a sheet scale=) before them")
+            return False
+        self.pinned = (final, self.scale_used)
+        self.where = "start"
+        try:
+            self.reopen()
+        except Failed as e:
+            raise Stop(f"FAILED while starting again at the drawing's final scale: {e}")
+        self.fresh()
+        return True
+
+    def scale_text_of(self, scale, f) -> str:
+        return f"{scale[0]}:{scale[1]}" if scale else f"text {fmt(round(2.5 * f, 4))} high"
+
     def factor(self) -> float:
-        """Drawing units per paper millimetre: from the sheet's scale, else to fit the sheet, else the drawing."""
+        """Drawing units per paper millimetre: from the sheet's scale, else to fit the sheet, else the drawing
+        (from all of it: picked again after the last line if the first annotation came earlier)."""
         if self.f:
             return self.f
         p, sheet = self.plan, self.plan.sheet
-        if sheet and sheet["scale"]:
+        if self.pinned:
+            self.f, self.scale_used = self.pinned
+        elif sheet and sheet["scale"]:
             a, b = sheet["scale"]
             self.f = b / a * self.upm
         else:
@@ -1228,6 +1443,7 @@ class Build:
                 self.f = self.scale_used[1] / self.scale_used[0] * self.upm
             else:
                 self.f = nice(max(w, h) / 250) if max(w, h) > 0 else self.upm
+            self.early = self.drawing
         return self.f
 
     def paper_size(self):
@@ -1547,17 +1763,28 @@ class Build:
             self.names[k] = [h for h in v if h not in hs]
         return []
 
+    def repoint(self, gone: str, now: list[str]) -> None:
+        """Every name that held the object `gone` holds `now` instead (its pieces, or its block reference)."""
+        for k, hs in self.names.items():
+            if gone in hs:
+                self.names[k] = list(dict.fromkeys(h for x in hs for h in (now if x == gone else [x])))
+
     def do_explode(self, op):
-        hs = self.resolve(op["targets"])
-        before = {e["handle"] for e in self.entities()}
-        self.x("explode", {"handles": hs})
-        return [e["handle"] for e in self.entities() if e["handle"] not in before]
+        out = []
+        for hd in self.resolve(op["targets"]):  # one at a time, so each name follows its own pieces
+            pieces = self.made(self.x("explode", {"handles": [hd]}))
+            if pieces:
+                self.repoint(hd, pieces)
+            out += pieces
+        return out
 
     def do_block(self, op):
         hs = self.resolve(op["targets"])
         base = op["base"] or [round(v, 9) for v in self.bounds(hs)[:2]]
         res = self.x("block", {"name": op["block"], "base": base, "handles": hs})
         made = [res["insert"]] if isinstance(res, dict) and res.get("insert") else []
+        for hd in hs:  # the objects are now the block reference: their names move it
+            self.repoint(hd, made)
         self.names[op["block"]] = made
         return made
 
@@ -1636,8 +1863,8 @@ class Build:
                 raise Stop(f"FAILED at {op['where']}: {', '.join(op['targets'])} has no {k} "
                            f"(it has: {', '.join(x for x in d if x != 'count')})")
             if abs(got - want) > op["tol"]:
-                raise Stop(f"FAILED at {op['where']}: expected {k} {fmt(want)}, got {fmt(round(got, 6))} "
-                           f"(off by {fmt(round(got - want, 6))})")
+                g, w = digits(got, want)
+                raise Stop(f"FAILED at {op['where']}: expected {k} {w}, got {g} (off by {digits(got - want)[0]})")
         self.measures.append(f"  expect {', '.join(op['targets'])} ({op['where']}): ok")
         return []
 
@@ -1671,7 +1898,7 @@ class Build:
         out += self.made(self.x("line", {"points": [[bx, y0 + row], [x0 + fw, y0 + row]]}))
         mid = bx + bw / 2
         out += self.made(self.x("line", {"points": [[mid, y0], [mid, y0 + 2 * row]]}))
-        sc = tb.get("scale") or self.scale_text()
+        sc = self.scale_text()  # the scale it prints at: a titleblock scale= is the sheet's
         t = 2.5 * f
         cells = [(tb.get("title", "Untitled"), bx + 2 * f, y0 + 2 * row + row / 2, 5 * f),
                  ("BY: " + tb.get("by", ""), bx + 2 * f, y0 + row + row / 2, t),
@@ -1690,7 +1917,7 @@ class Build:
         if sheet and sheet["scale"]:
             a, b = sheet["scale"]
             return f"{fmt(a)}:{fmt(b)}"
-        if getattr(self, "scale_used", None):
+        if self.scale_used:
             return f"{self.scale_used[0]}:{self.scale_used[1]}"
         return "NTS"
 
@@ -1897,7 +2124,7 @@ def cmd_make(out: str, plan_arg: str) -> None:
     try:
         plan = load_plan(plan_arg, eng)
         dst = out_file(out, plan.inputs, others=plan.outputs)
-        finish(Build(eng, plan, new=True), dst, eng)
+        finish(Build(eng, plan, new=True, reopen=lambda: eng.run("close", {})), dst, eng)
     finally:
         eng.close()
 
@@ -1922,7 +2149,7 @@ def cmd_edit(src: str, out: str, plan_arg: str | None) -> None:
         plan = load_plan(plan_arg, eng, True, layers) if plan_arg else Plan("", {"commands": {}, "patterns": [],
                                                                                  "linetypes": []})
         dst = out_file(out, [inp, *referenced(eng), *plan.inputs], others=plan.outputs)
-        finish(Build(eng, plan, new=False), dst, eng)
+        finish(Build(eng, plan, new=False, reopen=lambda: (eng.run("close", {}), eng.open(str(inp)))), dst, eng)
     finally:
         eng.close()
 
@@ -2221,8 +2448,13 @@ def cmd_do(ident: str, rest: list[str]) -> None:
         if s["id"].lower() in SAVE_IDS:
             chk.add("do", f'leave out "{s["id"]}": use cadcraft-lite save OUT')
         else:
-            check_steps([s], eng.commands(), chk, lookup="cadcraft-lite commands WORD")
+            cmds = eng.commands()
+            check_steps([s], cmds, chk, lookup="cadcraft-lite commands WORD", refuse_writes=False)
             s["params"] = step_files(s["id"], s["params"], Path.cwd(), chk, "do", ins, outs)
+            if s["id"] in cmds:
+                raw_step_check(s["id"], s["params"], cmds, chk, "do", ins, Path.cwd())
+            for f in list(ins):
+                ins += [r for r in drawing_refs(f) if r not in ins]
     report(chk, then="run")
     guard_outputs(outs, live_inputs() + referenced(eng) + ins)
     remember(ins)

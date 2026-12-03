@@ -312,6 +312,128 @@ class Headless(unittest.TestCase):
         self.assertIn("Hatch", r.stdout)
         self.assertNotIn("Dimension", r.stdout)
 
+    def test_a_turned_rect_keeps_its_size_in_every_form(self):
+        # 40x20 at 30 deg: 800 in area and 44.64 x 37.32 across, whichever form; the corner forms turn about
+        # their first corner (CADCraft's own rotation skewed them: area 119.62, and at 90 deg not turned)
+        plan = ("rect 100,0 140,20 angle=30 name=b\nmeasure b\nrect 200,0 size=40x20 angle=30 name=c\nmeasure c\n"
+                "rect 300,0 size=40x20 angle=30 center=true name=d\nmeasure d\n"
+                "rect 400,0 size=40x20 angle=90 round=3 name=e\nmeasure e\n")
+        dxf, said = self.make("turned.dxf", plan)
+        for name, line in (("b", 2), ("c", 4), ("d", 6)):
+            self.assertIn(f"  {name} (line {line}): 1 object(s), size 44.64 x 37.32, area 800, perimeter 120", said)
+        self.assertIn("  e (line 8): 1 object(s), size 20 x 40, area 792.27", said)  # round=3 corners kept
+        info = cd("info", dxf).stdout
+        self.assertIn("from 90,0 to 134.64,37.32, area 800", info)  # turned about its first corner 100,0
+        self.assertIn("from 380,0 to 400,40", info)
+        self.assertIn("from 277.68,-18.66 to 322.32,18.66, area 800", info)  # turned about its centre
+
+    def test_bare_words_go_anywhere_on_a_line(self):
+        plan = ("rect 50,50 size=40x20 center name=rc\nmeasure rc\n"  # a bare center between settings
+                "pline 0,100 10,100 10,110 close width=0.5 name=p\nexpect p area=50\n"
+                "walls 0,200 100,200 100,300 close t=10 name=w\nexpect w count=2\n"
+                "sheet A4 portrait scale=1:5\n")
+        dxf, said = self.make("bare.dxf", plan)
+        self.assertIn("  rc (line 2): 1 object(s), size 40 x 20, area 800", said)
+        self.assertIn("expect p (line 4): ok", said)
+        self.assertIn("from 30,40 to 70,60, area 800", cd("info", dxf).stdout)  # centred on 50,50
+        pdf, said = self.make("bare.pdf", plan)
+        self.assertIn("A4 portrait, 1:5", said)
+
+    def test_a_titleblock_without_a_sheet_is_a_plan_problem(self):
+        for cmd in (("check",), ("make", self.tmp / "tb.dxf")):
+            r = cd(*cmd, "rect 0,0 size=10x10\ntitleblock title=X")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn("line 2: a titleblock needs a sheet line first, e.g. sheet A3", r.stdout)
+        self.assertFalse((self.tmp / "tb.dxf").exists())
+
+    def test_the_title_block_frames_the_whole_drawing_at_one_scale(self):
+        # text and dims come before the 8 m rect: the scale is picked from the whole drawing, not from the
+        # 100 x 50 part drawn before them (that gave "2:1" and a 200 mm frame round an 8 m drawing)
+        plan = ("sheet A3\nrect 0,0 size=100x50 name=a\ndims a\ntext 0,-30 NOTE\nrect 0,100 size=8000x5000\n"
+                "titleblock title=Big\n")
+        dxf, _ = self.make("big.dxf", plan)
+        info = cd("info", dxf, "--all").stdout
+        self.assertIn('"SCALE: 1:25   UNITS: mm"', info)
+        self.assertRegex(info, r"TBLOCK +closed, 4 vertices, from [-\d.]+,[-\d.]+ to [-\d.]+,[-\d.]+, area 69250000")
+        self.assertIn('"NOTE" at 0,-30, h 62.5', info)  # 2.5 mm on paper at 1:25
+        pdf, said = self.make("big.pdf", plan)
+        self.assertIn("A3 landscape, 1:25", said)
+        self.assertNotIn("outside the title block", said)
+        self.assertIn(400.0, pdf_paths_mm(pdf))  # the frame
+        self.assertIn(320.0, pdf_paths_mm(pdf))  # 8 m at 1:25
+
+    def test_a_titleblock_scale_is_the_scale_it_prints_at(self):
+        pdf, said = self.make("tb50.pdf", "sheet A3\nrect 0,0 size=8000x5000\ntitleblock title=Big scale=1:50")
+        self.assertIn("A3 landscape, 1:50", said)  # not the fitted 1:25 under a 1:50 label
+        self.assertIn(160.0, pdf_paths_mm(pdf))  # 8 m at 1:50
+        dxf, _ = self.make("tb50.dxf", "sheet A3\nrect 0,0 size=8000x5000\ntitleblock title=Big scale=1:50")
+        self.assertIn('"SCALE: 1:50   UNITS: mm"', cd("info", dxf, "--all").stdout)
+        r = cd("check", "sheet A3 scale=1:25\nrect 0,0 size=8000x5000\ntitleblock scale=1:50")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("line 3: titleblock scale=1:50 and the sheet line's scale=1:25 disagree: give the scale once, "
+                      "on the sheet line", r.stdout)
+        r = cd("check", "sheet A3\nrect 0,0 size=8000x5000\ntitleblock scale=1/50")
+        self.assertIn('line 3: scale must look like 1:50 or 2:1 (paper:real), not "1/50"', r.stdout)
+
+    def test_names_follow_exploded_and_blocked_objects(self):
+        dxf, said = self.make("ex.dxf", "rect 0,0 size=10x10 name=r\nexplode r\nmove r by=100,100\nexpect r count=4\n"
+                                        "circle 0,0 r=2 name=c\nblock B from=c\nmove c by=50,0\n")
+        self.assertIn("expect r (line 4): ok", said)
+        info = cd("info", dxf).stdout
+        self.assertIn("from 100,100 to 110,100, length 10", info)  # the pieces moved with their name
+        self.assertIn("block B at 48,-2", info)  # the block reference moved with the circle's name
+        r = cd("make", self.tmp / "gone.dxf", "circle 0,0 r=2 name=c\nstep erase handles=$c\nmove c by=1,1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAILED at line 3: c has no objects left (erased or exploded?)", r.stdout)
+
+    def test_a_failed_expect_shows_the_digits_that_differ(self):
+        r = cd("make", self.tmp / "s.dxf", "slot 40,70 80,70 w=6 name=s\nexpect s area=268.27 tol=0")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED at line 2: expected area 268.27, got 268.274 (off by 0.004)", r.stdout)
+
+    def test_files_an_inserted_drawing_reads_are_inputs_too(self):
+        lib, _ = self.make("lib.dxf", "circle 0,0 r=5")
+        pic, _ = self.make("pic.png", "circle 0,0 r=5")
+        (self.tmp / "sub").mkdir()
+        rel, _ = self.make("sub/rel.dxf", "circle 0,0 r=3")
+        xr, _ = self.make("xr.dxf", f"point 0,0\nstep xattach path={lib}\nstep imageattach path={pic}")
+        text = xr.read_text()
+        self.assertIn(f"\n{lib}\n", text)  # DXF is text: the xref's path is its BLOCK record's group 1
+        (self.tmp / "rel-xr.dxf").write_text(text.replace(str(lib), "sub/rel.dxf"))  # relative to its own folder
+        (self.tmp / "chain.dxf").write_text(text.replace(str(lib), str(xr)))  # an xref of an xref of lib.dxf
+        before = {p: p.read_bytes() for p in (lib, pic, rel)}
+        for out, plan in ((lib, "insert xr.dxf at=0,0"), (pic, "insert xr.dxf at=0,0"),
+                          (lib, f"step insert name=x file={xr} at=[0,0]"), (pic, "step import path=xr.dxf"),
+                          (lib, "step xattach path=chain.dxf"), (rel, "insert rel-xr.dxf at=0,0")):
+            r = cd("make", out, plan, "--replace", cwd=self.tmp)
+            self.assertEqual(r.returncode, 1, (plan, r.stdout))
+            self.assertIn(f"{out} is one of the input files: pick a new name, inputs are never overwritten",
+                          r.stdout, plan)
+        self.assertEqual(before, {p: p.read_bytes() for p in (lib, pic, rel)})
+
+    def test_raw_steps_that_write_files_are_refused_and_their_files_are_inputs(self):
+        # CADCraft's script and lisp commands wrote files headless ((open F "w") in a .scr or in code=)
+        made = self.tmp / "made.txt"
+        (self.tmp / "w.scr").write_text(f'(setq f (open "{made}" "w"))\n(write-line "hi" f)\n(close f)\n')
+        (self.tmp / "ok.scr").write_text("circle 0,0 7\n")
+        r = cd("make", "x.dxf", f"point 0,0\nstep script path=w.scr\nstep lisp code='(setq f (open \"{made}\" \"w\"))'\n"
+                                "step drawingrecovery action=discard path=ok.scr", cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('line 2: leave out "script": its LISP calls (open ...), which can write files; only OUT is '
+                      "saved, and no other file is changed", r.stdout)
+        self.assertIn('line 3: leave out "lisp": its LISP calls (open ...)', r.stdout)
+        self.assertIn('line 4: leave out "drawingrecovery": action=discard deletes a recovery file', r.stdout)
+        self.assertFalse(made.exists())
+        # a harmless script, LISP and a plain raw step run; the script is an input, never OUT
+        r = cd("make", "y.dxf", "step script path=ok.scr\nstep lisp code='(+ 1 2)'\nstep circle center=[0,0] radius=3",
+               cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("2 Circle", r.stdout)
+        r = cd("make", "ok.scr", "step script path=ok.scr", "--replace", cwd=self.tmp)
+        self.assertIn(f"{self.tmp / 'ok.scr'} is one of the input files", r.stdout)
+        self.assertEqual((self.tmp / "ok.scr").read_text(), "circle 0,0 7\n")
+
     def test_lookups(self):
         self.assertIn("ANSI31", cd("names", "patterns").stdout)
         self.assertIn("ARCH D", cd("names", "papers").stdout)

@@ -26,8 +26,10 @@
    (`*U2`) holding the original circle, and a second array of that circle then `created: 0`.
    Laser and CNC software wants real circles, so the tool's `array` makes plain copies.
 7. **Unknown handles are ignored silently**: `mirror {"handles": ["107"]}` on a handle that did
-   not exist answered `{"handles": []}`, no error. The tool keeps names for handles itself, and
-   a name with nothing left stops with `has no objects left (erased or exploded?)`.
+   not exist answered `{"handles": []}`, no error, and `move` of an erased handle answered
+   `{"moved": 0}`. The tool keeps names for handles itself: after `explode` or `block` a name
+   means the pieces or the block reference, a handle a raw step erased is dropped, and a name with
+   nothing left stops with `has no objects left (erased or exploded?)`.
 8. **`{last}` only works in `cadcraft-cli run --cmd`**, not over MCP: `handle: "{last}" is not
    an object handle (a hex string such as "1A2")`. Use names (and `$NAME` in step lines).
 9. **Exporting PNG gives the dark canvas** (`save`/`export` to .png: average colour #212830).
@@ -60,3 +62,13 @@
 18. **`dataextraction file=` (and `layout option=saveas path=`) writes over an existing file
     without asking**: a `t.csv` was replaced. The tool checks such files with OUT before
     anything runs: an existing one needs `--replace`, and an input is never one of them.
+19. **A rotated corner-form `rectang` is skewed**: `{p1, p2, rotation: 30}` for 40 x 20 came out
+    40 x 24.64 with area 119.62, and at rotation 90 it was not turned at all; the centre form
+    `{p1, dimensions, center: true, rotation}` turns exactly (area 800). The tool always sends a
+    turned rect in the centre form, its centre turned about the first corner.
+20. **LISP and scripts write files**: `lisp {"code": "(open \"/tmp/x.txt\" \"w\") ..."}` and a `.scr`
+    holding those lines (`script {path}`) wrote the file headless. The tool refuses such code (and
+    `(command "saveas" ...)`, save lines in a script).
+21. **Inserting a drawing reads its xrefs too**: `insert xr.dxf` brought in the layers of the
+    drawings xr.dxf xrefs (`lib|Defpoints`). The tool reads an inserted DXF's xref and image paths
+    (BLOCK records flagged 4, IMAGEDEF file names) and counts them as inputs.

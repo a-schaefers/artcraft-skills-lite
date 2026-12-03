@@ -64,7 +64,7 @@ expect bolts count=6
   (later lines go on it), `sheet A3 [portrait] [scale=1:50]` (PDF paper; no scale = fit),
   `textsize H`, `version 2000` (DXF/DWG version, for old laser software).
 - Shapes: `line P P ...`, `pline P P ... [close] [round=R]`, `rect P1 P2` or
-  `rect P size=WxH [center] [round=R] [chamfer=D]`, `circle P r=R|d=D`, `hole P d=D`,
+  `rect P size=WxH [center] [round=R] [chamfer=D] [angle=DEG]`, `circle P r=R|d=D`, `hole P d=D`,
   `holes P count=N pcd=D d=D` (bolt circle) or `holes P rows= cols= dx= dy= d=`,
   `slot P1 P2 w=W`, `arc P r=R from=DEG to=DEG` or `arc P1 P2 P3`, `polygon P sides=N r=R`,
   `ellipse P rx= ry=`, `point P`, `text P WORDS [h=] [align=]` (no quotes needed; `\n` = new line),
@@ -78,7 +78,8 @@ expect bolts count=6
 - Notes: `dim P1 P2 [offset=D]` (- offset puts it below/left), `dims NAME` (overall width and
   height), `dimradius NAME`, `dimdiameter NAME`, `dimangle V P1 P2`,
   `hatch NAME [pattern=ansi31|solid|brick|...]` or `hatch at=X,Y`,
-  `titleblock title= by= number= material=` (needs a sheet line; frames the sheet).
+  `titleblock title= by= number= material= [scale=1:50]` (needs a sheet line; frames the sheet;
+  scale= is the plot scale).
 - Changes (NAMES = `a,b` or `all` or `last` or `layer:Cut`): `move NAMES by=DX,DY`,
   `copy NAMES by=DX,DY [count=N]`, `rotate NAMES angle=90 [about=X,Y] [copy=true]`,
   `scale NAMES factor=2 [about=]`, `mirror NAMES P1 P2`, `offset NAME distance=D side=out|in`,
