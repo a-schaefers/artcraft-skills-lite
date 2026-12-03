@@ -24,8 +24,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (App, Failed, Mcp, Problems, check_steps, did_you_mean, fail, fmt, out_path,  # noqa: E402
-                  parse_step, plan_lines, read_plan_text, report, resolve, settings, wav_levels)
+from lite import (REPLACE, App, Failed, Mcp, Problems, check_steps, did_you_mean, fail, fmt,  # noqa: E402
+                  guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report, resolve, settings,
+                  wav_levels)
 
 APP = App("ai.storyteller.soundcraft", "soundcraft-cli")
 STATE = Path(os.environ.get("SOUNDCRAFT_LITE_STATE") or Path.home() / ".cache" / "soundcraft-lite")
@@ -43,6 +44,17 @@ NOTE = re.compile(r"([A-G])([#b]?)([0-8])$")  # capital letter, # or b, octave 0
 LENGTH = re.compile(r"(\d+)(?:/(\d+))?([.t]?)$")  # 1/8, 1/4. dotted, 1/8t triplet, 1, 2
 DENOMINATORS = (1, 2, 4, 8, 16, 32, 64)
 RESERVED = ("main", "master")
+# `step`/`do` commands that write or read files at their path params: what they write is guarded like OUT (never
+# an input, an existing file only with --replace), what they read counts as an input.
+STEP_WRITES = {"session.save": ("path",), "session.save_as": ("path",), "session.save_copy": ("path",),
+               "session.save_template": ("path",), "file.bounce_mix": ("path",), "file.bounce_stems": ("dir",),
+               "file.export_midi": ("path",), "file.export_session_text": ("path",), "file.export_clips": ("dir",),
+               "file.export_selected_tracks_as_session": ("path",), "file.export_sibelius": ("path",),
+               "file.send_to_sibelius": ("path",), "file.print_score": ("path",), "file.export_clip_groups": ("path",),
+               "track.save_preset": ("path",)}
+STEP_READS = {"session.open": ("path",), "file.import_audio": ("path", "paths"), "file.import_midi": ("path",),
+              "file.import_video": ("path",), "file.import_clip_groups": ("path",), "file.preview_aaf": ("path",),
+              "track.load_preset": ("path",), "mix.sampler_load": ("path",), "file.import_session_data": ("path",)}
 
 # Settings each line word takes (anything else is reported with the word's usage).
 SETTINGS = {
@@ -828,8 +840,8 @@ def bounce(build: Build, dst: Path, spec: dict, normalize: bool) -> dict:
 
 def save_mix(build: Build, dst: Path, spec: dict) -> None:
     """Bounce (two passes for a loudness target), convert if needed, report what was saved."""
-    if dst.suffix.lower() == ".scraft":
-        build.run("session.save_as", {"path": str(dst)}, "saving")
+    if dst.suffix.lower() == ".scraft":  # an existing one got here only through guard() and --replace
+        build.run("session.save_as", {"path": str(dst), "replace": REPLACE and dst.exists()}, "saving")
         if not dst.exists():
             fail(f"SoundCraft reported success but {dst} is not there")
         print(f"saved {dst} (a SoundCraft session; open it with soundcraft-lite start {dst})")
@@ -904,12 +916,44 @@ def state_tmp() -> str:
     return str(d)
 
 
+def step_files(steps: list[dict]) -> tuple[list[Path], list[Path]]:
+    """The files step lines read and write (STEP_READS, STEP_WRITES), relative names from here. Those params
+    become the absolute files (SoundCraft doesn't expand ~), so the app writes exactly what the guard checked."""
+    reads, writes = [], []
+    for s in steps:
+        params = s.get("params") or {}
+        for table, into in ((STEP_READS, reads), (STEP_WRITES, writes)):
+            for key in table.get(s["id"], ()):
+                v = params.get(key)
+                files = [Path(f).expanduser().resolve() if isinstance(f, str) and f else f
+                         for f in (v if isinstance(v, list) else [v] if v else [])]
+                into.extend(f for f in files if isinstance(f, Path))
+                if files:
+                    files = [str(f) if isinstance(f, Path) else f for f in files]
+                    params[key] = files if isinstance(v, list) else files[0]
+    return reads, writes
+
+
 def plan_inputs(spec: dict) -> list[Path]:
-    return [Path(p) for p in spec["files"]] + [Path(s["file"]) for s in spec["synths"].values() if s["file"]]
+    """Every file the plan reads: clips, music, sampler sounds, and what step lines import."""
+    return [Path(p) for p in spec["files"]] + [Path(s["file"]) for s in spec["synths"].values() if s["file"]] + \
+        step_files(spec["steps"])[0]
+
+
+def guard(targets: list, inputs: list[Path], steps: list[dict] = ()) -> None:
+    """Every file this job writes (OUT and what step lines write), checked against every file it reads before
+    anything is written. A folder a step writes into (export_clips, bounce_stems) may not hold an input."""
+    reads, writes = step_files(list(steps))
+    ins = [*inputs, *reads]
+    guard_outputs([*targets, *writes], ins)
+    for w in writes:
+        if w.is_dir() and any(w in Path(i).resolve().parents for i in ins):
+            fail(f"{w} holds input files: write into another folder, inputs are never overwritten")
 
 
 def cmd_make(plan: str, out: str) -> None:
     spec = load(plan)
+    guard([Path(out)], plan_inputs(spec), spec["steps"])
     dst = out_path(out, plan_inputs(spec), KINDS)
     eng = Engine()
     try:
@@ -1092,6 +1136,43 @@ def live_state() -> dict:
         fail("the app is not started: run soundcraft-lite start")
 
 
+def write_state(port: int, pid: int, opened: list[Path]) -> None:
+    """The started app: its port, its PID (quit) and the files it has open (save never writes over them)."""
+    (STATE / "state.json").write_text(json.dumps({"port": port, "pid": pid, "open": [str(p) for p in opened]}))
+
+
+def opened() -> list[Path]:
+    """The files the started app opened: the start FILE and what show/do lines imported."""
+    try:
+        return [Path(p) for p in json.loads((STATE / "state.json").read_text()).get("open", [])]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def remember(paths: list[Path]) -> None:
+    """Add files the open app now reads (a show/do line that imports) to its state."""
+    try:
+        st = json.loads((STATE / "state.json").read_text())
+    except (OSError, ValueError):
+        return
+    st["open"] = list(dict.fromkeys([*st.get("open", []), *map(str, paths)]))
+    (STATE / "state.json").write_text(json.dumps(st))
+
+
+def session_inputs(inspect: dict) -> list[Path]:
+    """The open session's own file and its sources (relative ones sit beside the session) from session.inspect."""
+    path = inspect.get("path")
+    base = Path(path).parent if path else None
+    out = [Path(path)] if path else []
+    for src in inspect.get("sources") or []:
+        p = Path(src.get("path") or "")
+        if p.is_absolute():
+            out.append(p)
+        elif base and str(p) not in ("", "."):
+            out.append(base / p)
+    return out
+
+
 def live_engine() -> Engine:
     st = live_state()
     try:
@@ -1129,7 +1210,7 @@ def cmd_start(file: str | None, port: int, quiet: bool) -> None:
     for _ in range(90):
         try:
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            (STATE / "state.json").write_text(json.dumps({"port": port, "pid": proc.pid}))
+            write_state(port, proc.pid, [Path(f) for f in extra])
             print(f"SoundCraft is open, remote control on port {port}")
             return
         except OSError:
@@ -1139,12 +1220,17 @@ def cmd_start(file: str | None, port: int, quiet: bool) -> None:
 
 def cmd_show(plan: str) -> None:
     spec = load(plan, live=True)
+    guard([], [*opened(), *plan_inputs(spec)], spec["steps"])
     eng = live_engine()
     try:
+        inspect = eng.run("session.inspect", {"detail": "summary"})
+        # what step lines write: never the open session's file or a sound it plays, checked before any line runs
+        guard([], [*opened(), *session_inputs(inspect), *plan_inputs(spec)], spec["steps"])
+        remember(plan_inputs(spec))
         if spec["rate"] != 48000:
             print("note: rate lines only apply to make (the open session keeps its rate)")
         b = Build(eng, spec)
-        b.adopt(eng.run("session.inspect", {"detail": "summary"}))
+        b.adopt(inspect)
         b.build()
     finally:
         eng.close()
@@ -1158,19 +1244,25 @@ def cmd_do(ident: str, rest: list[str]) -> None:
     if s:
         check_steps([s], catalog()["commands"], chk, lookup="soundcraft-lite commands WORD")
     report(chk, then="run")
+    guard([], opened(), [s])
     eng = live_engine()
     try:
+        if step_files([s])[1]:  # it writes a file: never one the open session reads
+            guard([], [*opened(), *session_inputs(eng.run("session.inspect", {"detail": "summary"}))], [s])
+        remember(step_files([s])[0])
         print(json.dumps(eng.run(s["id"], s["params"], "do"))[:3000])
     finally:
         eng.close()
 
 
 def cmd_save(out: str) -> None:
-    dst = out_path(out, [], KINDS)
+    guard([Path(out)], opened())  # the file start opened: refused before the app is even asked
+    dst = out_path(out, opened(), KINDS)
     eng = live_engine()
     try:
         b = Build(eng, {"bits": 16, "normalize": False, "loudness": None, "rate": 48000})
         inspect = eng.run("session.inspect", {"detail": "summary"})
+        guard([dst], [*opened(), *session_inputs(inspect)])  # the open session's file and every source it plays
         b.cursor = {"session": inspect.get("length_samples", 0) / inspect.get("sample_rate", 48000)}
         save_mix(b, dst, b.spec)
     finally:

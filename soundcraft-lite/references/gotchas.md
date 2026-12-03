@@ -37,3 +37,11 @@
 15. **Notes**: capital letters only (`c4` is refused: `b` is also the flat sign), octaves
     0-8; `Cb4` is B3 and `B#3` is C4. Lengths must be 1/1 to 1/64 (dotted `.`, triplet `t`):
     `1/3` is refused, use `1/8t`.
+16. **Writing commands don't ask.** `step file.export_midi path=X` replaced an existing X, and
+    ffmpeg writes an .mp3/.ogg/.m4a OUT in place (a hard link to a clip changed the clip):
+    OUT and every path a step writes are checked against every file the plan reads, and an
+    existing one needs `--replace`. `session.save_as` refuses an existing file unless given
+    `replace: true`, which the tool now passes with `--replace`. A `.scraft` save copies its
+    audio into `Audio Files/` beside it and never replaces a file there (`voice_01.wav`).
+    SoundCraft doesn't expand `~` in a step's path (`FAILED ... ~/dir/t.mid`); the tool now
+    passes the full path.

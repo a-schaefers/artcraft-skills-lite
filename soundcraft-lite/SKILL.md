@@ -92,5 +92,6 @@ More: `references/plan.md` (every word), `references/recipes.md` (tested jobs),
 
 `soundcraft-lite start [FILE.scraft]` opens SoundCraft (its own window; `--no-audio`
 for silence), `show PLAN` builds a plan into the open session (lines add to tracks of the
-same name), `do ID key=value` runs one command, `save OUT` saves the mix or session,
-`quit` closes the app that `start` opened.
+same name), `do ID key=value` runs one command, `save OUT` saves the mix or session, `quit`
+closes the app. None of them writes over the open session or a sound it plays, even with
+`--replace`.

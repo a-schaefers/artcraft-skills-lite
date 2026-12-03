@@ -20,3 +20,11 @@
    existing OUT unless `--replace`. `batch` skips outputs that already exist.
 8. **`look` (the command) describes, `look` (the plan word) changes.** In a plan, `look
    NAME` applies a preset; on the command line, `look FILE` prints colours.
+10. **Some commands change files on disk beside the photo.** In a headless run,
+    `photo.rename` renamed IN itself, `photo.saveMetadataToFile` wrote IN's `.xmp`, and
+    `library.toggleAutoWriteXmp` or `library.xmpPreferences autoWrite=true` replaced an
+    existing IN.xmp (no `--replace` asked). Plans refuse these and the other
+    move/rename/sidecar commands. `keyword.export` and `print.exportPdf` silently replaced an
+    existing file: a `step` that writes a `path` is guarded like OUT (never an input, an
+    existing file only with `--replace`). LightCraft itself refuses to write over a photo's
+    original, so `save` can't hit the open photo.

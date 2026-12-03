@@ -195,6 +195,109 @@ class Headless(unittest.TestCase):
         self.assertIn("never overwritten", sc("make", f"clip {TONE}", TONE).stdout)
         self.assertIn("can't save .txt", sc("make", f"clip {TONE}", self.tmp / "x.txt").stdout)
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    def test_an_out_that_is_a_hard_link_to_a_clip_is_refused(self):
+        clip = self.tmp / "clip.mp3"
+        shutil.copy(TONE, clip)
+        link = self.tmp / "out.mp3"
+        os.link(clip, link)  # another name for the clip: ffmpeg writes OUT in place, so it would change the clip
+        r = sc("make", f"clip {clip} to=1", link, "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("is one of the input files", r.stdout)
+        self.assertEqual(clip.read_bytes(), TONE.read_bytes())
+
+    def test_replace_works_for_a_session_too(self):
+        sess = self.make(f"clip {TONE} to=1", "s.scraft")
+        r = sc("make", f"clip {TONE} to=2", sess)
+        self.assertIn("already exists: pick a new name (or add --replace", r.stdout)
+        r = sc("make", f"clip {TONE} to=2", sess, "--replace")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn(f"saved {sess}", r.stdout)
+
+    def test_files_step_lines_read_and_write_are_guarded(self):
+        clip = self.tmp / "clip.wav"
+        self.make(f"clip {TONE} to=1", "clip.wav")
+        mine = self.tmp / "mine.mid"
+        mine.write_text("mine")
+        out = self.tmp / "o.wav"
+        r = sc("make", f"synth s\nnotes s C4\nstep file.export_midi path={mine}", out)
+        self.assertIn(f"{mine} already exists: pick a new name (or add --replace", r.stdout)
+        r = sc("make", f"clip {clip} to=1\nstep file.export_midi path={clip}", out, "--replace")
+        self.assertIn(f"{clip} is one of the input files", r.stdout)
+        r = sc("make", f"tone 440 seconds=1\nstep file.import_audio path={clip}", clip, "--replace")
+        self.assertIn(f"{clip} is one of the input files", r.stdout)
+        self.assertEqual(mine.read_text(), "mine")
+        self.assertFalse(out.exists())
+
+    def test_live_save_never_overwrites_what_the_open_session_reads(self):
+        """No window: a state folder that says start opened FILE; save refuses FILE before any app is asked,
+        and the open session's own file and sources count as inputs too."""
+        state = self.tmp / "state"
+        state.mkdir()
+        sess = self.tmp / "song.scraft"
+        sess.write_text("mine")
+        sys.path.insert(0, str(SC.parent))
+        import sc as scmod
+        scmod.STATE = state
+        scmod.write_state(1, 0, [sess])  # port 1: nothing listens there
+        r = sc("save", sess, "--replace", env={"SOUNDCRAFT_LITE_STATE": str(state)})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("is one of the input files", r.stdout)
+        self.assertEqual(sess.read_text(), "mine")
+        scmod.remember([self.tmp / "voice.wav"])
+        self.assertEqual(scmod.opened(), [sess, self.tmp / "voice.wav"])
+        got = scmod.session_inputs({"path": str(sess), "sources": [{"path": "Audio Files/voice.wav"},
+                                                                    {"path": "/tmp/x/drum.wav"}]})
+        self.assertEqual(got, [sess, self.tmp / "Audio Files" / "voice.wav", Path("/tmp/x/drum.wav")])
+
+    def test_live_show_never_writes_over_a_sound_the_open_session_plays(self):
+        """No window: a stand-in for the open app reports a session playing Audio Files/clip.wav; a show step
+        that writes that file is refused, even with --replace, before any command reaches the app."""
+        state = self.tmp / "state"
+        state.mkdir()
+        sess = self.tmp / "song.scraft"
+        sess.write_text("mine")
+        (self.tmp / "Audio Files").mkdir()
+        clip = self.tmp / "Audio Files" / "clip.wav"
+        clip.write_text("a sound")
+        sys.path.insert(0, str(SC.parent))
+        import sc as scmod
+        calls = []
+
+        class OpenApp:
+            def run(self, ident, params, where=""):
+                calls.append(ident)
+                return {"path": str(sess), "sources": [{"path": "Audio Files/clip.wav"}], "sample_rate": 48000,
+                        "tracks": []}
+
+            def close(self):
+                pass
+
+        old = scmod.STATE, scmod.live_engine, lite.REPLACE
+        self.addCleanup(lambda: (setattr(scmod, "STATE", old[0]), setattr(scmod, "live_engine", old[1]),
+                                 setattr(lite, "REPLACE", old[2])))
+        scmod.STATE, scmod.live_engine, lite.REPLACE = state, OpenApp, True
+        scmod.write_state(1, 0, [sess])
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+            scmod.cmd_show(f"synth s\nnotes s C4\nstep file.export_midi path={clip}")
+        self.assertIn(f"{clip} is one of the input files", buf.getvalue())
+        self.assertEqual(calls, ["session.inspect"])
+        self.assertEqual(clip.read_text(), "a sound")
+
+    def test_step_paths_become_the_absolute_files_the_guard_checked(self):
+        """The app doesn't expand ~ (it failed on ~/dir/t.mid): the tool passes the file it guarded."""
+        sys.path.insert(0, str(SC.parent))
+        import sc as scmod
+        steps = [{"id": "file.export_midi", "params": {"path": "~/sc-x/t.mid"}},
+                 {"id": "file.import_audio", "params": {"paths": ["rel.wav"]}}]
+        reads, writes = scmod.step_files(steps)
+        self.assertEqual(writes, [Path.home() / "sc-x" / "t.mid"])
+        self.assertEqual(steps[0]["params"]["path"], str(Path.home() / "sc-x" / "t.mid"))
+        self.assertEqual(steps[1]["params"]["paths"], [str(Path.cwd() / "rel.wav")])
+
     def test_lookups(self):
         self.assertIn("decay: 0.1 to 20", sc("effects", "room_reverb").stdout)
         self.assertIn("Dynamics: compressor", sc("effects").stdout)

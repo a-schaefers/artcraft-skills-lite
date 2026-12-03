@@ -18,8 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
-                  fail, fmt, out_path, parse_step, plan_lines, read_plan_text, report, resolve, settings,
-                  sheet)
+                  fail, fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report, resolve,
+                  settings, sheet)
 
 APP = App("ai.storyteller.lightcraft", "lightcraft-cli")
 STATE = Path(os.environ.get("LIGHTCRAFT_LITE_STATE") or Path.home() / ".cache" / "lightcraft-lite")
@@ -55,6 +55,30 @@ HINTS = {  # words models reach for -> what to write instead
     "blackandwhite": "use bw", "monochrome": "use bw", "grayscale": "use bw", "greyscale": "use bw",
     "vignette-": "use vignette -30", "sharpness": "use sharpen 40", "denoise": "use noise 30",
 }
+# `step` commands that write or read files at their path params: what they write is guarded like OUT (never
+# an input, an existing file only with --replace), what they read counts as an input.
+STEP_WRITES = {"curve.exportPresets": ("path",), "keyword.export": ("path",), "mask.exportEffects": ("path",),
+               "preset.export": ("path",), "print.exportPdf": ("path",), "print.template.export": ("path",),
+               "slideshow.export": ("path",), "slideshow.templates.export": ("path",), "app.export": ("path",),
+               "export.contactSheet": ("path",)}
+STEP_READS = {"curve.importPresets": ("path", "paths"), "keyword.import": ("path",), "mask.importEffects": ("path", "paths"),
+              "preset.import": ("paths",), "profile.import": ("paths",), "print.template.import": ("path",),
+              "slideshow.templates.import": ("path",), "photo.autoTagTracklog": ("path",), "library.import": ("paths",),
+              "library.importLightroom": ("path",), "library.inspectLightroom": ("path",), "photo.relink": ("path",),
+              "library.browse": ("path",)}
+# Commands that rename, move or write beside the photo's own file (tested: photo.rename renamed IN on disk,
+# photo.saveMetadataToFile wrote IN's .xmp, toggleAutoWriteXmp and xmpPreferences autoWrite=true replaced an
+# existing IN.xmp): never in a plan, nothing beside IN is ever changed.
+ON_DISK = ("photo.rename", "photo.renamePreview", "photo.moveToFolder", "photo.saveMetadataToFile",
+           "photo.convertToDng", "photo.duplicate", "photo.editExternal", "folder.create", "folder.rename",
+           "folder.move", "folder.synchronize", "library.toggleAutoWriteXmp", "library.retrySidecars",
+           "library.autoImport")
+
+
+def changes_disk(ident: str, params: dict) -> bool:
+    """A step that renames, moves or writes files beside the photo (ON_DISK, a moving import, XMP auto-write)."""
+    return ident in ON_DISK or (ident == "library.import" and params.get("mode") == "move") or \
+        (ident == "library.xmpPreferences" and params.get("autoWrite") not in (None, False, "false"))
 ASPECTS = ("1x1", "4x5", "5x4", "8.5x11", "5x7", "7x5", "2x3", "3x2", "4x3", "3x4", "16x9", "9x16", "16x10",
            "original", "free")
 WB = ("asShot", "auto", "daylight", "cloudy", "shade", "tungsten", "fluorescent", "flash")
@@ -364,6 +388,9 @@ def compile_plan(text: str, chk: Problems) -> tuple[list[dict], dict]:
                 if s["id"] in ("app.export", "export.contactSheet"):
                     chk.add(where, f'leave out "{s["id"]}": OUT\'s ending decides the file, and size/quality lines '
                                    "set the rest")
+                elif changes_disk(s["id"], s["params"]):
+                    chk.add(where, f'leave out "{s["id"]}": it changes files on disk beside the photo, and '
+                                   "lightcraft-lite never changes IN")
                 else:
                     check_steps([s], cat["commands"], chk, lookup="lightcraft-lite commands WORD")
                     steps.append({"_where": where, "command": s["id"], "params": s["params"]})
@@ -466,6 +493,30 @@ def run_steps(args: list[str], steps: list[dict]) -> list[dict]:
     return results
 
 
+def step_files(steps: list[dict]) -> tuple[list[Path], list[Path]]:
+    """The files `step` lines read and write (STEP_READS, STEP_WRITES), relative names from here. Those params
+    become the absolute files (LightCraft doesn't expand ~), so the app writes exactly what the guard checked."""
+    reads, writes = [], []
+    for s in steps:
+        cmd, params = s.get("command") or s.get("id"), s.get("params") or {}
+        for table, into in ((STEP_READS, reads), (STEP_WRITES, writes)):
+            for key in table.get(cmd, ()):
+                v = params.get(key)
+                files = [Path(f).expanduser().resolve() if isinstance(f, str) and f else f
+                         for f in (v if isinstance(v, list) else [v] if v else [])]
+                into.extend(f for f in files if isinstance(f, Path))
+                if files:
+                    files = [str(f) if isinstance(f, Path) else f for f in files]
+                    params[key] = files if isinstance(v, list) else files[0]
+    return reads, writes
+
+
+def guard(targets: list[Path], inputs: list[Path], steps: list[dict] = ()) -> None:
+    """Every file this job writes (OUT and what step lines write), checked before anything is written."""
+    reads, writes = step_files(list(steps))
+    guard_outputs([*targets, *writes], [*inputs, *reads])
+
+
 def export_step(dst: Path, export: dict) -> dict:
     p = {"path": str(dst), "format": FORMAT[dst.suffix.lower()], "longEdge": 0, **export}
     if "width" in p or "percent" in p:
@@ -486,8 +537,9 @@ def cmd_edit(src: str, out: str, plan: str) -> None:
         inp = resolve(src, Path.cwd(), "IN")
     except Failed as e:
         fail(str(e))
-    dst = out_path(out, [inp], KINDS)
     steps, export = load_plan(plan)
+    guard([Path(out)], [inp], steps)
+    dst = out_path(out, [inp], KINDS)
     res = run_steps(["--import", str(inp)], finish(steps, export, inp, dst))
     done = res[-1]["result"]
     if not dst.exists():
@@ -507,11 +559,18 @@ def cmd_batch(folder: str, outdir: str, plan: str, ext: str) -> None:
     files = sorted(p for p in src.iterdir() if p.suffix.lower() in PICTURES)
     if not files:
         fail(f"no pictures in {src}")
-    dst.mkdir(parents=True, exist_ok=True)
     steps, export = load_plan(plan)
-    made = skipped = 0
+    targets: dict[Path, Path] = {}  # every output, worked out before anything is written
     for f in files:
         target = dst / (f.stem + "." + ext.lower().lstrip("."))
+        if target in targets:
+            fail(f"{targets[target].name} and {f.name} would both be saved as {target}: rename one of them")
+        targets[target] = f
+    # done ones are skipped, not replaced; the rest and what step lines write are guarded like OUT
+    guard([t for t in targets if not t.exists()], files, steps)
+    dst.mkdir(parents=True, exist_ok=True)
+    made = skipped = 0
+    for target, f in targets.items():
         if target.exists():
             skipped += 1
             continue
@@ -588,6 +647,7 @@ def cmd_looks(args: list[str]) -> None:
         inp = resolve(args[0], Path.cwd(), "IN")
     except Failed as e:
         fail(str(e))
+    guard([Path(args[1])], [inp])
     dst = out_path(args[1], [inp], (".png",))
     names = args[2:] or [p.removeprefix("lc.") for p in cat["presets"]]
     ids = []
@@ -649,11 +709,38 @@ def live_port() -> int:
         fail("the app is not started: run lightcraft-lite start")
 
 
-def live(args: list[str], script: str | None = None) -> str:
+def write_state(port: int, pid: int, opened: list[Path]) -> None:
+    """The started app: its port, its PID (quit) and the files it has open (save never writes over them)."""
+    (STATE / "state.json").write_text(json.dumps({"port": port, "pid": pid, "open": [str(p) for p in opened]}))
+
+
+def opened() -> list[Path]:
+    """The files the started app opened: the start FILE and what do/show lines imported."""
     try:
-        return APP.cli("run", "--connect", f"127.0.0.1:{live_port()}", *args, input=script, ok_codes=(0, 1))
+        return [Path(p) for p in json.loads((STATE / "state.json").read_text()).get("open", [])]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def remember(paths: list[Path]) -> None:
+    """Add files the open app now reads (a do/show line that imports) to its state."""
+    try:
+        st = json.loads((STATE / "state.json").read_text())
+    except (OSError, ValueError):
+        return
+    st["open"] = list(dict.fromkeys([*st.get("open", []), *map(str, paths)]))
+    (STATE / "state.json").write_text(json.dumps(st))
+
+
+def live(args: list[str], script: str | None = None) -> str:
+    port = live_port()
+    try:
+        out = APP.cli("run", "--connect", f"127.0.0.1:{port}", *args, input=script, ok_codes=(0, 1))
     except Failed as e:
         fail(f"{e} (is the app still open? run start)")
+    if not any(ln.startswith("{") for ln in out.splitlines()):  # nothing answered: never a silent success
+        fail(f"LightCraft is not answering on port {port}: run lightcraft-lite start")
+    return out
 
 
 def cmd_start(file: str | None, port: int) -> None:
@@ -684,7 +771,7 @@ def cmd_start(file: str | None, port: int) -> None:
     for _ in range(90):
         try:
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            (STATE / "state.json").write_text(json.dumps({"port": port, "pid": proc.pid}))
+            write_state(port, proc.pid, [Path(f) for f in extra])
             print(f"LightCraft is open, remote control on port {port}")
             return
         except OSError:
@@ -696,12 +783,21 @@ def cmd_show(plan: str) -> None:
     steps, export = load_plan(plan)
     if export:
         print("note: size/quality/watermark/metadata lines only matter when saving (save OUT)")
+    guard([], opened(), steps)
+    remember(step_files(steps)[0])
+    if not steps:
+        live_port()
+        print("ok: 0 step(s) applied to the open photo")
+        return
     script = "".join(json.dumps({"command": s["command"], "params": s["params"]}) + "\n" for s in steps)
     out = live(["--script", "-"], script)
-    for s, ln in zip(steps, [ln for ln in out.splitlines() if ln.startswith("{")]):
+    answers = [ln for ln in out.splitlines() if ln.startswith("{")]
+    for s, ln in zip(steps, answers):
         r = json.loads(ln)
         if not r.get("ok"):
             fail(f"FAILED at {s['_where']}: {r.get('error')}")
+    if len(answers) < len(steps):
+        fail(f"LightCraft stopped answering after {len(answers)} of {len(steps)} step(s): run lightcraft-lite start")
     print(f"ok: {len(steps)} step(s) applied to the open photo")
 
 
@@ -711,6 +807,8 @@ def cmd_do(ident: str, rest: list[str]) -> None:
     if s:
         check_steps([s], catalog()["commands"], chk, lookup="lightcraft-lite commands WORD")
     report(chk, then="run")
+    guard([], opened(), [s])
+    remember(step_files([s])[0])
     out = live(["--script", "-"], json.dumps({"command": s["id"], "params": s["params"]}) + "\n")
     for ln in out.splitlines():
         if ln.startswith("{"):
@@ -721,7 +819,9 @@ def cmd_do(ident: str, rest: list[str]) -> None:
 
 
 def cmd_save(out: str) -> None:
-    dst = out_path(out, [], KINDS)
+    # never the file start opened (or one a do/show line imported); LightCraft also refuses its originals
+    guard([Path(out)], opened())
+    dst = out_path(out, opened(), KINDS)
     script = json.dumps({"command": "app.export", "params": export_step(dst, {})["params"]}) + "\n"
     out_ = live(["--script", "-"], script)
     for ln in out_.splitlines():

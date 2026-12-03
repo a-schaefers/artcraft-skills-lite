@@ -125,6 +125,96 @@ class Headless(unittest.TestCase):
         self.assertIn("done: 2 saved", r.stdout)
         self.assertIn("done: 0 saved, 2 already there", lc("batch", src, dst, "look moody").stdout)
 
+    def test_a_sheet_never_writes_through_a_hard_link_to_in(self):
+        src = self.tmp / "in.png"
+        shutil.copy(FIGURE, src)
+        link = self.tmp / "sheet.png"
+        os.link(src, link)  # another name for IN: writing it in place would change IN
+        r = lc("looks", src, link, "moody", "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("is one of the input files", r.stdout)
+        self.assertEqual(src.read_bytes(), FIGURE.read_bytes())
+
+    def test_plan_steps_that_write_files_are_guarded_and_disk_changes_refused(self):
+        src = self.tmp / "in.png"
+        shutil.copy(FIGURE, src)
+        out = self.tmp / "o.jpg"
+        r = lc("edit", src, out, f"exposure 1\nstep keyword.export path={src}", "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{src} is one of the input files", r.stdout)
+        old = self.tmp / "p.txt"
+        old.write_text("mine")
+        r = lc("edit", src, out, f"exposure 1\nstep keyword.export path={old}")  # LightCraft would empty it
+        self.assertIn("already exists: pick a new name (or add --replace", r.stdout)
+        r = lc("edit", src, out, f"step keyword.import path={old}\nstep keyword.export path={old}", "--replace")
+        self.assertIn(f"{old} is one of the input files", r.stdout)
+        self.assertEqual(old.read_text(), "mine")
+        r = lc("edit", src, out, "exposure 1\nstep photo.rename template=x-{name}\nstep photo.saveMetadataToFile")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('leave out "photo.rename"', r.stdout)
+        self.assertIn('leave out "photo.saveMetadataToFile"', r.stdout)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["in.png", "p.txt"])
+
+    def test_batch_refuses_two_pictures_that_would_make_one_file(self):
+        src, dst = self.tmp / "in", self.tmp / "out"
+        src.mkdir()
+        shutil.copy(FIGURE, src / "a.png")
+        shutil.copy(FIGURE, src / "a.tif")
+        r = lc("batch", src, dst, "exposure 1", "--as", "jpg")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("a.png and a.tif would both be saved as", r.stdout)
+        self.assertFalse(dst.exists() and any(dst.iterdir()))
+
+    def test_live_save_never_overwrites_the_file_start_opened(self):
+        """No window: a state folder that says start opened FILE; save refuses FILE before any app is asked."""
+        state = self.tmp / "state"
+        state.mkdir()
+        photo = self.tmp / "open.jpg"
+        shutil.copy(FIGURE, photo)
+        sys.path.insert(0, str(LC.parent))
+        import lc as lcmod
+        lcmod.STATE = state
+        lcmod.write_state(1, 0, [photo])  # port 1: nothing listens there
+        r = lc("save", photo, "--replace", env={"LIGHTCRAFT_LITE_STATE": str(state)})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("is one of the input files", r.stdout)
+        self.assertEqual(photo.read_bytes(), FIGURE.read_bytes())
+        lcmod.remember([self.tmp / "imported.png"])  # files a do/show line imports count too
+        self.assertEqual(lcmod.opened(), [photo, self.tmp / "imported.png"])
+
+    def test_plans_refuse_turning_on_xmp_sidecars(self):
+        """Automatic XMP writing replaced the user's own IN.xmp beside IN, without --replace."""
+        src = self.tmp / "in.png"
+        shutil.copy(FIGURE, src)
+        side = self.tmp / "in.xmp"
+        side.write_text("my own sidecar")
+        out = self.tmp / "o.jpg"
+        for step in ("library.xmpPreferences autoWrite=true", "library.toggleAutoWriteXmp", "library.retrySidecars"):
+            r = lc("edit", src, out, f"step {step}\nexposure 1")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn(f'leave out "{step.split()[0]}"', r.stdout)
+        self.assertEqual(side.read_text(), "my own sidecar")
+        self.assertFalse(out.exists())
+
+    def test_live_save_says_so_when_the_app_does_not_answer(self):
+        state = self.tmp / "state"
+        state.mkdir()
+        (state / "state.json").write_text('{"port": 1, "pid": 0, "open": []}')  # nothing listens on port 1
+        r = lc("save", self.tmp / "new.png", env={"LIGHTCRAFT_LITE_STATE": str(state)})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("LightCraft is not answering on port 1: run lightcraft-lite start", r.stdout)
+
+    def test_step_paths_become_the_absolute_files_the_guard_checked(self):
+        """The app doesn't expand ~ (it failed on ~/dir/t.mid): the tool passes the file it guarded."""
+        sys.path.insert(0, str(LC.parent))
+        import lc as lcmod
+        steps = [{"command": "keyword.export", "params": {"path": "~/lc-x/k.txt"}},
+                 {"command": "preset.import", "params": {"paths": ["rel.lcpreset"]}}]
+        reads, writes = lcmod.step_files(steps)
+        self.assertEqual(writes, [Path.home() / "lc-x" / "k.txt"])
+        self.assertEqual(steps[0]["params"]["path"], str(Path.home() / "lc-x" / "k.txt"))
+        self.assertEqual(steps[1]["params"]["paths"], [str(Path.cwd() / "rel.lcpreset")])
+
     def test_lookups(self):
         self.assertIn("light.exposure", lc("controls", "exposure").stdout)
         self.assertIn("teal-orange", lc("looks").stdout)

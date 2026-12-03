@@ -106,4 +106,5 @@ More: `references/plan.md` (every word), `references/recipes.md` (tested jobs),
 
 `lightcraft-lite start [FILE]` opens LightCraft (its own window and library),
 `show PLAN` applies a plan to the open photo, `do ID key=value` runs one command,
-`save OUT` exports it, `quit` closes the app that `start` opened.
+`save OUT` exports it (never over the file `start` opened, even with `--replace`),
+`quit` closes the app that `start` opened.

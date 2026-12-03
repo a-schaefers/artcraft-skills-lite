@@ -32,4 +32,10 @@ the end of a line. `lightcraft-lite check PLAN` reports every mistake without ru
 | `metadata all\|copyright\|none` | what camera data to keep |
 | `step ID key=value` / `step ID {json}` | any LightCraft command (`commands WORD`, `params ID`); its parameter names are checked |
 
-Not allowed in a plan: `step app.export` (OUT's ending and the size lines decide saving).
+Not allowed in a plan: `step app.export` and `step export.contactSheet` (OUT's ending and the size
+lines decide saving), and the steps that change files beside the photo: `photo.rename`,
+`photo.renamePreview`, `photo.moveToFolder`, `photo.saveMetadataToFile`, `photo.convertToDng`,
+`photo.duplicate`, `photo.editExternal`, the `folder.create/rename/move/synchronize` steps,
+`library.toggleAutoWriteXmp`, `library.xmpPreferences autoWrite=true`, `library.retrySidecars`,
+`library.autoImport` and `library.import mode=move`. A step that writes a file (`keyword.export
+path=...`) never writes over an input, and over an existing file only with `--replace`.
