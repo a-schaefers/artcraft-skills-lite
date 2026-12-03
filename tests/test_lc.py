@@ -1,18 +1,23 @@
-"""Tests for lightcraft-lite's lc.py, against the real LightCraft Flatpak.
+"""Tests for lightcraft-lite's lc.py, against the real LightCraft (any install: tests/installs.py).
 
     python3 -m unittest tests.test_lc                    headless tests (no window)
     LC_LIVE=1 python3 -m unittest tests.test_lc          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.lightcraft isn't installed.
+Skipped entirely when LightCraft isn't installed (the tool's own finder: Flatpak, AppImage, package...).
 figure.png is the 400x300 drawing on grey #e0e0e0 (a green face in the middle).
 """
+import contextlib
+import importlib.util
+import io
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 LC = ROOT / "lightcraft-lite" / "scripts" / "lc.py"
@@ -21,9 +26,12 @@ sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installs import fake_install, found, have_app as _have_app, skip_text  # noqa: E402
+
+
 def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.lightcraft"], capture_output=True).returncode == 0
+    return _have_app("lightcraft")
 
 
 def lc(*args, env=None) -> subprocess.CompletedProcess:
@@ -35,15 +43,14 @@ def mean(path: Path, tmp: Path):
     """Average (r, g, b) of a picture, via LightCraft's own PNG render and lite's decoder."""
     if path.suffix != ".png":
         png = tmp / (path.stem + "-m.png")
-        subprocess.run(["flatpak", "run", "--die-with-parent", "--filesystem=home", "--filesystem=/tmp",
-                        "--command=lightcraft-cli", "ai.storyteller.lightcraft", "render", str(path), "-o", str(png)],
-                       capture_output=True, check=True)
+        run = found("lightcraft").command("render", str(path), "-o", str(png))  # whichever install is found
+        subprocess.run(run.argv, env=run.env, capture_output=True, check=True)
         path = png
     w, h, px = lite.decode_png(path.read_bytes())
     return w, h, [sum(p[i] for p in px) / len(px) for i in range(3)]
 
 
-@unittest.skipUnless(have_app(), "LightCraft Flatpak not installed")
+@unittest.skipUnless(have_app(), skip_text("lightcraft"))
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="lc-test-"))
@@ -216,16 +223,22 @@ class Headless(unittest.TestCase):
         self.assertEqual(steps[1]["params"]["paths"], [str(Path.cwd() / "rel.lcpreset")])
 
     def test_batch_outdir_must_be_in_the_sandbox_and_writable(self):
-        """The sandbox has its own /var/tmp: a batch there 'saved' every picture into nothing."""
+        """The Flatpak's sandbox has its own /var/tmp: a batch there 'saved' every picture into nothing. A
+        native app writes there for real (2026-12-03, any install)."""
         src = self.tmp / "in"
         src.mkdir()
         shutil.copy(FIGURE, src / "a.png")
         outside = Path("/var/tmp") / f"lc-test-{os.getpid()}"
         self.addCleanup(shutil.rmtree, outside, True)
         r = lc("batch", src, outside, "exposure 0.3")
-        self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn(f"OUTDIR {outside} is outside your home folder and /tmp, where the app can't write", r.stdout)
-        self.assertNotIn("saved", r.stdout)
+        if found("lightcraft").sandboxed:
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn(f"OUTDIR {outside} is outside your home folder and /tmp, where the app can't write",
+                          r.stdout)
+            self.assertNotIn("saved", r.stdout)
+        else:
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertTrue(list(outside.iterdir()), r.stdout)
         locked = self.tmp / "locked"
         locked.mkdir(mode=0o555)
         self.addCleanup(locked.chmod, 0o755)
@@ -266,8 +279,9 @@ class Headless(unittest.TestCase):
         fake = self.tmp / "bin"
         fake.mkdir()
         marker = self.tmp / "launched"
-        (fake / "flatpak").write_text(f"#!/bin/sh\ntouch {marker}\n")  # never a real window
-        (fake / "flatpak").chmod(0o755)
+        for name in ("flatpak", "lightcraft", "lightcraft-cli"):  # never a real window, whichever install
+            (fake / name).write_text(f"#!/bin/sh\ntouch {marker}\n")
+            (fake / name).chmod(0o755)
         env = {"PATH": f"{fake}:{os.environ['PATH']}", "LIGHTCRAFT_LITE_STATE": str(self.tmp / "state")}
         r = lc("start", "--port", port, env=env)
         self.assertEqual(r.returncode, 1, r.stdout)
@@ -331,6 +345,53 @@ class Headless(unittest.TestCase):
         self.assertIn("teal-orange", lc("looks").stdout)
         self.assertIn("preset.apply", lc("params", "preset.apply").stdout)
         self.assertIn("figure.png (400x300 PNG): brightness", lc("look", FIGURE).stdout)
+
+
+def load_lc():
+    """lc.py imported in this process under its own name (no app is run: the test replaces subprocess.Popen)."""
+    spec = importlib.util.spec_from_file_location("lc_under_test", LC)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class StartWithoutTheApp(unittest.TestCase):
+    """start's launch line on each kind of install, with a stand-in install and Popen: nothing opens."""
+
+    def test_the_config_folder_goes_in_the_flatpak_args_or_the_native_apps_environment(self):
+        # any install (2026-12-03): --env=K=V is Flatpak's; a native app reads its own environment
+        self.addCleanup(setattr, lite, "CURRENT", lite.CURRENT)  # the stand-in App must not outlive the test
+        for kind in ("native", "flatpak"):
+            with self.subTest(kind):
+                tmp = Path(tempfile.mkdtemp(prefix="lc-nolive-"))
+                self.addCleanup(shutil.rmtree, tmp, True)
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", 0))
+                    port = s.getsockname()[1]
+                calls, socks = [], []
+
+                def popen(cmd, *a, **kw):  # the "app" opens its port, as the window would
+                    calls.append((list(cmd), dict(kw.get("env") or os.environ)))
+                    sock = socket.socket()
+                    sock.bind(("127.0.0.1", port))
+                    sock.listen()
+                    socks.append(sock)
+                    return mock.Mock(pid=999999)
+                env = fake_install(tmp, "lightcraft", kind)
+                with mock.patch.dict(os.environ, env):
+                    mod = load_lc()
+                    mod.STATE = tmp / "state"
+                    self.assertEqual(mod.APP.install.kind, kind)  # found before Popen is replaced
+                    with mock.patch("subprocess.Popen", popen), contextlib.redirect_stdout(io.StringIO()):
+                        mod.cmd_start(None, port)
+                for sock in socks:
+                    sock.close()
+                (cmd, cenv), = calls
+                cfg = str(tmp / "state" / "config")
+                self.assertEqual(cmd[0], "flatpak" if kind == "flatpak" else env["LIGHTCRAFT_LITE_GUI"])
+                self.assertEqual(f"--env=LIGHTCRAFT_CONFIG_DIR={cfg}" in cmd, kind == "flatpak", cmd)
+                self.assertEqual(cenv["LIGHTCRAFT_CONFIG_DIR"], cfg)
+                self.assertEqual(cmd[-4:], ["--memory", "--no-demo", "--control", str(port)])
 
 
 @unittest.skipUnless(have_app() and os.environ.get("LC_LIVE"), "set LC_LIVE=1 to open LightCraft")

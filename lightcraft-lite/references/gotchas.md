@@ -28,9 +28,10 @@
     existing file: a `step` that writes a `path` is guarded like OUT (never an input, an
     existing file only with `--replace`). LightCraft itself refuses to write over a photo's
     original, so `save` can't hit the open photo.
-11. **The app's sandbox has its own `/var/tmp`** (and `/opt`, `/srv`...): a batch into
-    `/var/tmp/x` reported every picture saved and left the folder empty. OUTDIR, like OUT,
-    must be in your home folder or /tmp; the tool refuses others and checks each file is there.
+11. **The Flatpak's sandbox has its own `/var/tmp`** (and `/opt`, `/srv`...): a batch into
+    `/var/tmp/x` reported every picture saved and left the folder empty. With the Flatpak,
+    OUTDIR, like OUT, must be in your home folder or /tmp; the tool refuses others and checks
+    each file is there. Installed another way (AppImage, package, .tar.gz) any folder works.
 12. **A gradient mask has no feather**: `mask.add kind=linear feather=30` is accepted and
     dropped (`develop.get` shows none). `area top|bottom|left|right` refuses `feather=`; its
     softness is `size=`. A circle's `feather=0` is a hard edge.

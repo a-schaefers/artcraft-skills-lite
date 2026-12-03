@@ -1,19 +1,24 @@
-"""Tests for figcraft-lite's gc.py, against the real FigCraft Flatpak.
+"""Tests for figcraft-lite's gc.py, against the real FigCraft (any install: tests/installs.py).
 
     python3 -m unittest tests.test_gc                    headless tests (no window)
     GC_LIVE=1 python3 -m unittest tests.test_gc          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.figcraft isn't installed. figure.png (the 400x300
+Skipped entirely when FigCraft isn't installed (the tool's own finder). figure.png (the 400x300
 green figure on grey) is only ever read from a copy in a temp folder: fixtures are never handed to the app.
 """
+import contextlib
+import importlib.util
+import io
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 GC = ROOT / "figcraft-lite" / "scripts" / "gc.py"
@@ -22,9 +27,12 @@ sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installs import fake_install, have_app as _have_app, skip_text  # noqa: E402
+
+
 def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.figcraft"], capture_output=True).returncode == 0
+    return _have_app("figcraft")
 
 
 def gc(*args, env=None, cwd=None) -> subprocess.CompletedProcess:
@@ -41,7 +49,7 @@ def near(c, want, tol=6) -> bool:
     return all(abs(a - b) <= tol for a, b in zip(c, want))
 
 
-@unittest.skipUnless(have_app(), "FigCraft Flatpak not installed")
+@unittest.skipUnless(have_app(), skip_text("figcraft"))
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="gc-test-"))
@@ -378,6 +386,56 @@ class Headless(unittest.TestCase):
         html = self.tmp / "c.html"
         self.assertEqual(gc("code", doc, "Card", html).returncode, 0)
         self.assertIn("Price", html.read_text())
+
+
+def load_gc():
+    """gc.py imported in this process under its own name (no app is run: the test replaces subprocess.Popen)."""
+    spec = importlib.util.spec_from_file_location("gc_under_test", GC)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class StartWithoutTheApp(unittest.TestCase):
+    """start's launch line on each kind of install, with a stand-in install and Popen: nothing opens."""
+
+    def test_the_control_folder_goes_in_the_flatpak_args_or_the_native_apps_environment(self):
+        # any install (2026-12-03): --env=K=V is Flatpak's; a native app reads its own environment
+        self.addCleanup(setattr, lite, "CURRENT", lite.CURRENT)  # the stand-in App must not outlive the test
+        for kind in ("native", "flatpak"):
+            with self.subTest(kind):
+                tmp = Path(tempfile.mkdtemp(prefix="gc-nolive-"))
+                self.addCleanup(shutil.rmtree, tmp, True)
+                doc = tmp / "d.figcraft"
+                doc.write_text("")  # never opened: Popen is fake
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", 0))
+                    port = s.getsockname()[1]
+                calls, socks = [], []
+
+                def popen(cmd, *a, **kw):  # the "app" opens its port and writes its token, as the window would
+                    calls.append((list(cmd), dict(kw.get("env") or os.environ)))
+                    sock = socket.socket()
+                    sock.bind(("127.0.0.1", port))
+                    sock.listen()
+                    socks.append(sock)
+                    (tmp / "state" / "control" / f"{port}.token").write_text("t")
+                    return mock.Mock(pid=999999)
+                env = fake_install(tmp, "figcraft", kind)
+                with mock.patch.dict(os.environ, env):
+                    mod = load_gc()
+                    mod.STATE = tmp / "state"
+                    self.assertEqual(mod.APP.install.kind, kind)  # found before Popen is replaced
+                    with mock.patch("subprocess.Popen", popen), contextlib.redirect_stdout(io.StringIO()):
+                        mod.cmd_start(str(doc), port)
+                for sock in socks:
+                    sock.close()
+                (cmd, cenv), = calls
+                ctl = str(tmp / "state" / "control")
+                self.assertEqual(cmd[0], "flatpak" if kind == "flatpak" else env["FIGCRAFT_LITE_GUI"])
+                self.assertEqual(f"--env=FIGCRAFT_CONTROL_DIR={ctl}" in cmd, kind == "flatpak", cmd)
+                self.assertEqual(cenv["FIGCRAFT_CONTROL_DIR"], ctl)
+                self.assertEqual(cmd[-3:], ["--control", str(port), str(doc.resolve())])
 
 
 @unittest.skipUnless(have_app() and os.environ.get("GC_LIVE"), "set GC_LIVE=1 to drive the open app")

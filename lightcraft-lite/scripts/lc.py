@@ -17,9 +17,9 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lite import (ROOTS, App, Failed, Problems, check_steps, decode_png, describe, did_you_mean,  # noqa: E402
-                  encode_png, fail, fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report,
-                  resolve, settings, sheet)
+from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean,  # noqa: E402
+                  encode_png, fail, fmt, guard_outputs, in_sandbox, out_path, parse_step, plan_lines, read_plan_text,
+                  report, resolve, settings, sheet)
 
 APP = App("ai.storyteller.lightcraft", "lightcraft-cli")
 STATE = Path(os.environ.get("LIGHTCRAFT_LITE_STATE") or Path.home() / ".cache" / "lightcraft-lite")
@@ -640,7 +640,7 @@ def cmd_batch(folder: str, outdir: str, plan: str, ext: str) -> None:
         fail(f"no such folder: {src}")
     if src == dst:
         fail("OUTDIR must be a different folder from FOLDER, so no picture is overwritten")
-    if not any(r == dst or r in dst.parents for r in ROOTS):  # the sandbox sees its own /var/tmp, /opt...
+    if not in_sandbox(dst):  # the Flatpak sees its own /var/tmp, /opt...; a native app reaches them all
         fail(f"OUTDIR {dst} is outside your home folder and /tmp, where the app can't write: "
              "pick a folder in your home folder")
     if dst.exists() and not dst.is_dir():
@@ -879,9 +879,9 @@ def cmd_start(file: str | None, port: int) -> None:
     STATE.mkdir(parents=True, exist_ok=True)
     (STATE / "config").mkdir(exist_ok=True)
     log = open(STATE / "app.log", "w")
-    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp",
-                             f"--env=LIGHTCRAFT_CONFIG_DIR={STATE / 'config'}", APP.id, "--memory", "--no-demo",
-                             "--control", str(port), *extra], stdout=log, stderr=subprocess.STDOUT,
+    run = APP.launch("--memory", "--no-demo", "--control", str(port), *extra, gui=True,
+                     env={"LIGHTCRAFT_CONFIG_DIR": str(STATE / "config")})
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(90):
         try:

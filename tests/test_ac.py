@@ -1,9 +1,9 @@
-"""Tests for anicraft-lite's ac.py, against the real AniCraft Flatpak.
+"""Tests for anicraft-lite's ac.py, against the real AniCraft (any install: tests/installs.py).
 
     python3 -m unittest tests.test_ac                    headless tests (no window)
     AC_LIVE=1 python3 -m unittest tests.test_ac          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.anicraft isn't installed.
+Skipped entirely when AniCraft isn't installed (the tool's own finder: Flatpak, AppImage, package...).
 Every test keeps its own ANICRAFT_LITE_STATE, so nothing touches ~/.cache or the user's app.
 """
 import contextlib
@@ -32,9 +32,13 @@ move to=180,50 frames=1-10
 """
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installs import fake_install, have_app as _have_app, skip_text  # noqa: E402
+
+
 def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.anicraft"], capture_output=True).returncode == 0
+    return _have_app("anicraft")
+
 
 
 def red_centre(path: Path):
@@ -44,7 +48,7 @@ def red_centre(path: Path):
     return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)) if pts else None
 
 
-@unittest.skipUnless(have_app(), "AniCraft Flatpak not installed")
+@unittest.skipUnless(have_app(), skip_text("anicraft"))
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ac-test-"))
@@ -378,11 +382,15 @@ class Fake:
 
 
 class LiveWithoutTheApp(unittest.TestCase):
-    """The live commands' launch lines, checked without opening anything."""
+    """The live commands' launch lines, checked without opening anything (a stand-in install: native
+    unless a test asks for the Flatpak)."""
 
-    def setUp(self):
+    def setUp(self, kind: str = "native"):
         self.tmp = Path(tempfile.mkdtemp(prefix="ac-nolive-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        env = mock.patch.dict(os.environ, fake_install(self.tmp, "anicraft", kind))
+        env.start()
+        self.addCleanup(env.stop)
         self.ac = load_ac()
         self.ac.STATE = self.tmp / "state"
         self.doc = self.tmp / "d.anicraft"
@@ -395,23 +403,33 @@ class LiveWithoutTheApp(unittest.TestCase):
             self.ac.cmd_start(str(self.doc), port)
 
     def test_the_control_token_is_never_on_a_command_line(self):
-        port = free_port()
-        fake = Fake(listen=port)
-        self.addCleanup(fake.close)
-        self.start(port, fake)
-        token = json.loads((self.ac.STATE / "state.json").read_text())["token"]
-        (cmd, env), = fake.calls
-        self.assertFalse([a for a in cmd if token in a], cmd)  # ps shows argv to every user
-        self.assertEqual(env["ANICRAFT_CONTROL_TOKEN"], token)
-        self.assertEqual(cmd[-2:], ["--control", str(port)])
-        bridge = Fake()
-        with mock.patch("subprocess.Popen", bridge), mock.patch.dict(os.environ):
-            with self.assertRaises(RuntimeError):
-                self.ac.Live()
-        (cmd, env), = bridge.calls
-        self.assertFalse([a for a in cmd if token in a], cmd)
-        self.assertEqual(env["ANICRAFT_CONTROL_TOKEN"], token)
-        self.assertIn("--bridge", cmd)
+        for kind in ("native", "flatpak"):  # any install (2026-12-03): the token rides the environment on both
+            with self.subTest(kind):
+                self.doCleanups()
+                self.setUp(kind)
+                self.assertEqual(self.ac.APP.install.kind, kind)
+                port = free_port()
+                fake = Fake(listen=port)
+                self.addCleanup(fake.close)
+                self.start(port, fake)
+                token = json.loads((self.ac.STATE / "state.json").read_text())["token"]
+                (cmd, env), = fake.calls
+                self.assertEqual(cmd[0], "flatpak" if kind == "flatpak" else os.environ["ANICRAFT_LITE_GUI"])
+                self.assertFalse([a for a in cmd if token in a], cmd)  # ps shows argv to every user
+                self.assertEqual(env["ANICRAFT_CONTROL_TOKEN"], token)
+                self.assertEqual(cmd[-2:], ["--control", str(port)])
+                bridge = Fake()
+                with mock.patch("subprocess.Popen", bridge), mock.patch.dict(os.environ):
+                    with self.assertRaises(RuntimeError):
+                        self.ac.Live()
+                    self.assertNotIn("ANICRAFT_CONTROL_TOKEN", os.environ)  # the bridge's alone, not every child's
+                (cmd, env), = bridge.calls
+                self.assertFalse([a for a in cmd if token in a], cmd)
+                self.assertEqual(env["ANICRAFT_CONTROL_TOKEN"], token)
+                self.assertIn("--bridge", cmd)
+                reads = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--automation-read-root"]
+                # natively the app reads what you can (the tool lets any path through); the Flatpak home and /tmp
+                self.assertEqual(reads, [str(Path.home()), "/tmp"] + (["/"] if kind == "native" else []))
 
     def test_start_refuses_a_busy_port(self):
         port = free_port()

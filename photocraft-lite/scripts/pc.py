@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a photocraft/
 # app: PhotoCraft 0.23.1 (e83520e2f)
-"""pc.py: drive PhotoCraft (the ArtCraft Flatpak) with short commands.
+"""pc.py: drive PhotoCraft (ArtCraft's Photoshop-like app) with short commands.
 
 Built for small models: every subcommand prints a few plain lines, exits 0 on
-success and 1 on failure, and never needs anything but Python 3.11+ and the
-Flatpak `ai.storyteller.photocraft`. Run `pc.py help` for the list.
+success and 1 on failure, and never needs anything but Python 3.11+ and PhotoCraft,
+installed any way (the Flatpak `ai.storyteller.photocraft`, an AppImage, a package, a
+.tar.gz: lite's App finds it). Run `pc.py help` for the list.
 Standard library only; lite.py (the suite's shared core) sits next to this file.
 """
 from __future__ import annotations
@@ -34,7 +35,7 @@ APP = App("ai.storyteller.photocraft", "photocraft-cli")
 CTL = Control("photocraft", 7878)
 DEFAULT_PORT = CTL.default_port
 
-HELP = """pc.py: PhotoCraft from the command line (Flatpak).
+HELP = """pc.py: PhotoCraft from the command line.
 
 Look things up
   find WORD               commands whose id or label contains WORD, one line each
@@ -84,16 +85,16 @@ An OUT that already exists is refused: add --replace to replace it (an input nev
 """
 
 
-# ---------- the CLI inside the Flatpak ----------
+# ---------- the CLI, from whichever install is found ----------
 
 def run_cli(*args: str) -> subprocess.CompletedProcess:
     """One photocraft-cli call kept whole (exit code, stdout and stderr), for `run`: its stdout
     has a line per step that ran and its stderr the failing step's error. Other calls use APP.cli."""
+    run = APP.launch(*args)
     try:
-        proc = subprocess.run(APP.flatpak(*args, command=APP.cli_name), capture_output=True, text=True,
-                              timeout=900)
+        proc = subprocess.run(run.argv, env=run.env, capture_output=True, text=True, timeout=900)
     except FileNotFoundError:
-        fail("flatpak is not installed")
+        fail(f"can't run {run.argv[0]}: {APP.missing()}")
     except subprocess.TimeoutExpired:
         fail(f"{APP.cli_name} took longer than 900 s")
     if proc.returncode:
@@ -1426,9 +1427,28 @@ def cmd_start(port: int) -> None:
     if not (running and CTL.port_open(running)):  # a new app has read and redacted nothing yet
         inputs_file().unlink(missing_ok=True)
         forget_redacted()
-    CTL.start(APP, lambda port: ["--control", str(port), "--automation-read-root", str(HOME),
-                                 "--automation-read-root", "/tmp", "--automation-write-root", str(HOME)],
+    CTL.start(APP, lambda port: ["--control", str(port), *read_roots(), "--automation-write-root", str(HOME)],
               None, port, token_arg=lambda path: ["--control-token-file", path])
+
+
+def read_roots() -> list[str]:
+    """The app's --automation-read-root flags: home and /tmp, all the Flatpak sees; a native app also
+    gets / (it reaches what you can, and the tool lets any path through: open, place), 2026-12-03.
+    Read roots repeat and are searched in order; there is one write root, home on every install."""
+    roots = [str(HOME), "/tmp"] + ([] if APP.sandboxed() else ["/"])
+    return [a for r in roots for a in ("--automation-read-root", r)]
+
+
+def in_write_root(p) -> bool:
+    """Is p under the live app's write root, your home folder (given on every install)? Saves
+    elsewhere are written in the cache and moved. Not lite's in_sandbox(home_only=True): natively that
+    says yes to every path, but the write root is still home (2026-12-03)."""
+    try:
+        p = Path(os.path.expanduser(str(p))).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    home = Path.home()
+    return any(r == p or r in p.parents for r in (home, home.resolve()))
 
 
 def inputs_file() -> Path:
@@ -1460,8 +1480,8 @@ def read_redacted() -> dict:
 
 
 def stage_folder() -> Path:
-    """Where the app writes what the tool moves on: it writes only in home."""
-    return CTL.dir if in_sandbox(CTL.dir, home_only=True) else HOME / ".cache" / "photocraft-lite"
+    """Where the app writes what the tool moves on: it writes only in home (its write root)."""
+    return CTL.dir if in_write_root(CTL.dir) else HOME / ".cache" / "photocraft-lite"
 
 
 def note_redaction(live, areas: list, source) -> None:
@@ -1612,8 +1632,8 @@ def write_via_home(out: str, method: str, params: dict, label: str) -> None:
     except Failed:
         pass
     guard_outputs([dest], inputs)  # never a file the app read; an existing one only with --replace
-    inside = in_sandbox(dest.parent, home_only=True)
-    # the app writes only in home
+    inside = in_write_root(dest.parent)
+    # the app writes only in home (its write root, on every install)
     stage = stage_folder()
     # after a redact the app saves a .pcraft, scrubbed of every copy of the original, then saved as OUT
     hide = method == "app.save" and redacted_file().exists()

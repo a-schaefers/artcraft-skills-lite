@@ -43,8 +43,10 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
 11. **Live mode keeps the steps before an error.** In `do`, the steps before a failed one stay
     applied. Undo with `do edit.undo`, one step at a time. `run` never saves after a failure.
 
-12. **The app is sandboxed (Flatpak).** It can read and write your home folder and `/tmp`
-    only. `photocraft-lite` handles this for you; other paths fail.
+12. **The Flatpak is sandboxed.** It can read and write your home folder and `/tmp` only;
+    other paths fail. Installed another way (AppImage, package, .tar.gz) it reads any path you
+    can. Either way the open app writes only in your home folder: `save` and `shot` elsewhere
+    go through `~/.cache/photocraft-lite/out` and are moved. `photocraft-lite` handles this.
 
 13. **A steps file is checked whole before anything runs.** `run`, `do` and `check` list
     every unknown command, unknown param and broken line at once, with a guess at what you
@@ -73,8 +75,8 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
 17. **A word after `image.trim` (or a free rotate, or crop to content) is refused**: the size
     can't be known before running. Put words first, or use two runs.
 
-18. **`place` reads only your home folder and `/tmp`** (the Flatpak sandbox). Copy a logo from
-    elsewhere first.
+18. **With the Flatpak, `place` reads only your home folder and `/tmp`** (its sandbox). Copy
+    a logo from elsewhere first. Another install reads any path you can.
 
 19. **An existing OUT is refused** unless you add `--replace` (an input never is, even with
     it): remaking your own preview after a fix needs it. `batch` skips outputs that exist.
