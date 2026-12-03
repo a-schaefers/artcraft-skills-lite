@@ -15,7 +15,7 @@ A plan is lines; `#` starts a comment. Settings are `key=value` at the end of a 
 | `engine none\|godot\|unity\|unreal\|gltf` | which maps and names (below) |
 | `preview SCENE [tiling=1-16] [yaw=] [pitch=] [displace=0.02]` | a 3D render: ball, cube, rounded-cube, sphere, plane, cylinder, torus. With OUT a folder it is saved as preview.png; OUT.png always renders one |
 | `name WORD` | file names start with WORD (default: the material) |
-| `step ID key=value` / `step ID {json}` | any MaterialCraft command, run after the material is built; parameter names are checked. Node ids: `materialcraft-lite info PKG.sbs` |
+| `step ID key=value` / `step ID {json}` | any MaterialCraft command, run after the material is built; parameter names are checked, and a step that writes a file (export, save, sendToTextureCraft...) is refused: OUT decides what is saved. Node ids: `materialcraft-lite info PKG.sbs` |
 
 ## Maps per engine
 

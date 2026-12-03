@@ -17,7 +17,8 @@ You make a material by writing a PLAN (a few short lines) and running the
 
 1. Never overwrite the user's files. Always save to a new folder or file name. The tool
    refuses an OUT that already exists; when you remake your own output after a fix (a
-   preview, a draft), add `--replace`.
+   preview, a draft), add `--replace` (in a maps folder it removes only the files it saved
+   there before).
 2. Use only `materialcraft-lite`. Do not write your own Python or image code for textures.
 3. When `make` reports problems, fix those lines in the plan and run it again. Never write
    a program to repair a plan: rewrite the plan.

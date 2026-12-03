@@ -35,3 +35,9 @@
     `--replace` the tool exports into a fresh folder and moves the maps in.
 14. **Moss needs the height map:** it fills low places first, so on materials without
     gaps (ground without pebbles) it shows only as patches until `moss` is about 0.6.
+15. **`--replace` used to leave the old maps.** Remaking bricks into an old checker folder
+    printed "saved 7 files" while every `checker_*.png` stayed beside them. The tool now keeps
+    a list of what it saved (`.materialcraft-lite.json` in the folder) and, after a good
+    run, removes its own earlier files that weren't replaced; your other files stay.
+16. **`file.sendToTextureCraft` writes outside OUT** (into Documents/TextureCraft/library),
+    and its name doesn't say "export" or "save"; `step` and `do` refuse it.

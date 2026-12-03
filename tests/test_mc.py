@@ -182,6 +182,55 @@ class Headless(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["e", "o"])  # no staging folder left
         self.assertEqual(digest(pkg), before)  # the input is never touched
 
+    def test_replace_removes_only_this_tools_old_maps(self):
+        out = self.tmp / "o"
+        self.make("material checker\nsize 128\npreview plane", out)
+        (out / "notes.txt").write_text("mine")
+        (out / "mine.png").write_bytes(lite.encode_png(4, 4, [(9, 9, 9)] * 16))
+        r = mc("make", f"material bricks\nsize 128\nstep file.importBitmap path={out / 'checker_height.png'}",
+               out, "--replace")  # --replace would remove that old map, but the plan reads it
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("checker_height.png is one of the input files", r.stdout)
+        r = mc("make", "material bricks\nsize 128", out, "--replace")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("saved 7 files", r.stdout)
+        self.assertIn("removed 8 older file(s) this tool had saved there: checker_basecolor.png", r.stdout)
+        self.assertEqual(sorted(p.name for p in out.iterdir() if not p.name.startswith(".")),
+                         sorted([f"bricks_{m}.png" for m in ("basecolor", "normal", "roughness", "metallic", "height",
+                                                             "ambientocclusion")] + ["bricks.sbs", "mine.png",
+                                                                                     "notes.txt"]))
+        self.assertEqual((out / "notes.txt").read_text(), "mine")
+        e = self.tmp / "e"  # export --replace clears an older make the same way, keeping other files
+        self.make("material checker\nsize 128", e)
+        (e / "notes.txt").write_text("mine")
+        r = mc("export", out / "bricks.sbs", e, "color=#2040c0", "--replace")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("removed 7 older file(s)", r.stdout)
+        self.assertEqual(sorted(p.name for p in e.iterdir() if not p.name.startswith(".")),
+                         sorted([f"bricks_{m}.png" for m in ("basecolor", "normal", "roughness", "metallic", "height",
+                                                             "ambientocclusion")] + ["notes.txt"]))
+
+    def test_raw_steps_that_write_files_are_refused(self):
+        r = mc("check", "material bricks\nstep file.sendToTextureCraft")  # writes into TextureCraft's library
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('line 2: leave out "file.sendToTextureCraft": it writes into TextureCraft\'s library folder',
+                      r.stdout)
+        self.assertIn("ok: bricks", mc("check", "material bricks\nstep graph.exposed.set id=color value=#406080\n"
+                                                "step graph.node.param id=6 param=color value=#00ff00").stdout)
+        env = {"MATERIALCRAFT_LITE_STATE": str(self.tmp / "state")}  # refused before any app is needed
+        r = mc("do", "file.sendToTextureCraft", env=env)
+        self.assertIn('leave out "file.sendToTextureCraft"', r.stdout)
+        r = mc("do", "file.saveAs", f"path={self.tmp / 'x.sbs'}", env=env)
+        self.assertIn('leave out "file.saveAs": it writes files', r.stdout)
+        out = self.tmp / "o"  # a file a reading step names is an input: never overwritten, even with --replace
+        self.make("material bricks\nsize 128", out)
+        before = digest(out / "bricks_basecolor.png")
+        r = mc("make", f"material bricks\nsize 128\nstep file.importBitmap path={out / 'bricks_basecolor.png'}",
+               out, "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("bricks_basecolor.png is one of the input files", r.stdout)
+        self.assertEqual(digest(out / "bricks_basecolor.png"), before)
+
     def test_moss_greens_the_gaps(self):
         a, b = self.tmp / "a", self.tmp / "b"
         self.make("material cobble mortar=#3e3a32\nsize 128", a)

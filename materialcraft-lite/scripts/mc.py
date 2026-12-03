@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
-                  parse_step, plan_lines, read_plan_text, refuse_existing, report, resolve, settings)
+                  guard_outputs, parse_step, plan_lines, read_plan_text, report, resolve, settings)
 
 APP = App("ai.storyteller.materialcraft", "materialcraft-cli")
 STATE = Path(os.environ.get("MATERIALCRAFT_LITE_STATE") or Path.home() / ".cache" / "materialcraft-lite")
@@ -38,6 +38,10 @@ SCENE_WORDS = {"ball": "material_ball", "rounded-cube": "rounded_cube", **{s: s 
 SCENE_NAMES = ("ball", "cube", "rounded-cube", "sphere", "plane", "cylinder", "torus")
 ENGINES = ("none", "godot", "unity", "unreal", "gltf")
 ROOTS = (Path.home(), Path("/tmp"))
+MANIFEST = ".materialcraft-lite.json"  # in a maps folder: the files this tool saved there (for --replace)
+# raw steps that write files somewhere the shared check can't tell from their wording
+OWN_REFUSALS = {"file.sendToTextureCraft": "it writes into TextureCraft's library folder "
+                                           "(Documents/TextureCraft/library); this tool changes no file but OUT"}
 
 
 # ---------- a tiny compiler from Python expressions to MaterialCraft function graphs ----------
@@ -628,7 +632,23 @@ def parse_material(where, arg, opts, chk) -> dict | None:
     return s
 
 
-def compile_plan(text: str, chk: Problems) -> dict:
+def check_raw_steps(steps: list[dict], chk: Problems, inputs: list | None = None, plan: bool = True) -> None:
+    """Every raw step (plan `step` lines, live `do`): ids, params, and none may write a file (OUT decides
+    what is saved). The existing files reading steps name are added to inputs, for guard_outputs."""
+    rest = []
+    for st in steps:
+        if st["id"] in OWN_REFUSALS:
+            chk.add(st["_where"], f'leave out "{st["id"]}": {OWN_REFUSALS[st["id"]]}')
+        else:
+            rest.append(st)
+    refuse = ("file.export", "file.save", "file.saveAs", "file.exportMaterial", "file.saveCopyAs") if plan else ()
+    check_steps(rest, commands(), chk, refuse=refuse, refuse_msg="OUT decides what is saved",
+                lookup="materialcraft-lite commands WORD", inputs=inputs)
+
+
+def compile_plan(text: str, chk: Problems, inputs: list | None = None) -> dict:
+    """The plan as a spec. inputs (a list): the plan's input files; the existing files its reading steps
+    name are added to it."""
     spec = {"material": None, "size": 1024, "format": "png", "depth": 8, "engine": "none", "preview": None,
             "name": None, "steps": []}
     seen = set()
@@ -697,9 +717,7 @@ def compile_plan(text: str, chk: Problems) -> dict:
             chk.add(where, f'"{word}" is not a plan word{did_you_mean(word, WORDS)}. '
                            f'Words: {", ".join(WORDS)}')
     if spec["steps"]:
-        check_steps(spec["steps"], commands(), chk, refuse=("file.export", "file.save", "file.saveAs",
-                                                            "file.exportMaterial", "file.saveCopyAs"),
-                    refuse_msg="OUT decides what is saved", lookup="materialcraft-lite commands WORD")
+        check_raw_steps(spec["steps"], chk, inputs)
     if spec["material"] is None and not any("material" in p for p in chk.items):
         chk.add("plan", f"no material line; start with: {WORD_USAGE['material']}")
     return spec
@@ -901,7 +919,7 @@ def export_maps(pkg: Path, dst: Path, spec: dict, sets: dict | None = None, outp
     if outputs is None:
         outputs = [o for o in output_names(pkg) if not o.startswith("preview_")]
     # MaterialCraft won't write over a file, so export into a fresh folder beside dst and move the maps in
-    # (an existing dst got past refuse_existing only with --replace).
+    # (an existing dst got past guard_outputs only with --replace).
     stage = Path(tempfile.mkdtemp(prefix=".mc-export-", dir=dst.parent))
     p = {"dir": str(stage), "format": spec["format"], "size": spec["size"], "pattern": "$(graph)_$(identifier)",
          "outputs": outputs}
@@ -929,8 +947,8 @@ def export_maps(pkg: Path, dst: Path, spec: dict, sets: dict | None = None, outp
         shutil.rmtree(stage, ignore_errors=True)
 
 
-def output_names(pkg: Path) -> list[str]:
-    nodes, _, _ = package_info(pkg)
+def output_names(pkg: Path, nodes: list | None = None) -> list[str]:
+    nodes = package_info(pkg)[0] if nodes is None else nodes
     names = []
     for n in nodes:
         ident = n.get("params", {}).get("identifier")
@@ -957,6 +975,48 @@ def render(pkg: Path, out: Path, preview: dict, sets: list[str] = ()) -> None:
 
 def inside_sandbox(p: Path) -> bool:
     return any(r == p or r in p.parents for r in ROOTS)
+
+
+def own_files(dst: Path, names: list[str], extra: tuple[str, ...] = ()) -> list[Path]:
+    """This tool's earlier outputs in the maps folder dst, which --replace clears: the files its manifest
+    lists, and the names this run could write (NAME_<map>.<format> for each graph NAME, and extra).
+    Nothing else in the folder is ever touched."""
+    if not dst.is_dir():
+        return []
+    try:
+        listed = json.loads((dst / MANIFEST).read_text()).get("files", [])
+        listed = [n for n in listed if isinstance(n, str)] if isinstance(listed, list) else []
+    except (OSError, ValueError, AttributeError):
+        listed = []
+    idents = sorted({i for m in ENGINE_MAPS.values() for i in m.values()})
+    listed += [f"{n}_{i}.{e}" for n in names for i in idents for e in FORMATS] + list(extra)
+    found = []
+    for n in listed:
+        if not n or n != Path(n).name or n.startswith("."):
+            continue  # only plain names in this folder
+        p = dst / n
+        if p.is_file() and not p.is_symlink() and p not in found:
+            found.append(p)
+    return found
+
+
+def finish_folder(dst: Path, files: list[Path], old: list[Path]) -> list[Path]:
+    """After a successful save into dst: remove this tool's earlier files the new ones didn't replace,
+    and record the new ones in the manifest. Returns what was removed."""
+    stale = [p for p in old if p not in files and p.is_file()]
+    for p in stale:
+        p.unlink()
+    (dst / MANIFEST).write_text(json.dumps({"tool": "materialcraft-lite", "files": [p.name for p in files]}))
+    return stale
+
+
+def print_saved(dst: Path, files: list[Path], stale: list[Path]) -> None:
+    print(f"saved {len(files)} files in {dst}:")
+    for p in files:
+        print(f"  {p.name}  ({p.stat().st_size // 1024} KB)")
+    if stale:
+        names = ", ".join(p.name for p in stale[:6]) + (", ..." if len(stale) > 6 else "")
+        print(f"removed {len(stale)} older file(s) this tool had saved there: {names}")
 
 
 # ---------- commands ----------
@@ -989,10 +1049,15 @@ Exit status 0 on success, 1 on any problem (the message says what to do next).""
 
 
 def load_plan(arg: str) -> dict:
+    """The checked spec; spec["_inputs"] is every file the plan reads (the plan file, files that reading
+    steps name), which no output may be."""
     text, _ = read_plan_text(arg, words=set(WORDS))
+    p = Path(arg).expanduser()
+    inputs = [p.resolve()] if "\n" not in arg and os.path.isfile(p) else []
     chk = Problems()
-    spec = compile_plan(text, chk)
+    spec = compile_plan(text, chk, inputs)
     report(chk)
+    spec["_inputs"] = inputs
     return spec
 
 
@@ -1001,7 +1066,15 @@ def cmd_make(plan: str, out: str) -> None:
     dst = Path(out).expanduser().resolve()
     if os.path.isfile(Path(plan).expanduser()) and dst == Path(plan).expanduser().resolve():
         fail("OUT is the plan file: pick a new name, inputs are never overwritten")
-    refuse_existing(dst)
+    name = spec["name"] or spec["material"]["_name"]
+    old: list[Path] = []
+    if dst.suffix:
+        guard_outputs([dst], spec["_inputs"])
+    else:  # every map, the package and the preview, and this tool's earlier files that --replace removes
+        new = [dst / f"{name}_{i}.{spec['format']}" for i in ENGINE_MAPS[spec["engine"]].values()]
+        new += [dst / f"{name}.sbs"] + ([dst / "preview.png"] if spec["preview"] else [])
+        old = own_files(dst, [name], (f"{name}.sbs", "preview.png"))
+        guard_outputs([dst, *new, *old], spec["_inputs"])
     if not inside_sandbox(dst.parent if dst.suffix else dst):
         fail(f"{dst} is outside your home folder and /tmp, where MaterialCraft can't write")
     work = tmpdir()
@@ -1034,9 +1107,7 @@ def cmd_make(plan: str, out: str) -> None:
             missing = [p for p in files if not p.exists()]
             if missing:
                 fail(f"MaterialCraft reported success but {missing[0]} is not there")
-            print(f"saved {len(files)} files in {dst}:")
-            for p in files:
-                print(f"  {p.name}  ({p.stat().st_size // 1024} KB)")
+            print_saved(dst, files, finish_folder(dst, files, old))
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -1142,7 +1213,7 @@ def cmd_export(pkg_arg: str, out: str, args: list[str]) -> None:
             sets[k] = json.loads(v)
         except json.JSONDecodeError:
             sets[k] = v
-    nodes, exposed, size = package_info(pkg)
+    nodes, exposed, size, gname = package_info(pkg)
     names = [i.get("id") for i in exposed]
     for k in sets:
         if names and k not in names:
@@ -1153,7 +1224,13 @@ def cmd_export(pkg_arg: str, out: str, args: list[str]) -> None:
         fail("OUT is the package itself: pick a new name, inputs are never overwritten")
     if dst == pkg.parent:
         fail("OUT is the package's own folder: pick a new folder, inputs are never overwritten")
-    refuse_existing(dst)
+    old: list[Path] = []
+    outputs = [o for o in output_names(pkg, nodes) if not o.startswith("preview_")]
+    if dst.suffix:
+        guard_outputs([dst], [pkg])
+    else:  # the maps, and this tool's earlier files that --replace removes
+        old = own_files(dst, [gname] if gname else [])
+        guard_outputs([dst, *[dst / f"{gname}_{o}.png" for o in outputs], *old], [pkg])
     spec = {"format": "png", "depth": 8, "size": size}
     if dst.suffix.lower() == ".png":
         if sets:  # render a recoloured copy
@@ -1175,19 +1252,19 @@ def cmd_export(pkg_arg: str, out: str, args: list[str]) -> None:
     if dst.suffix:
         fail("OUT is a folder (maps) or a .png (preview)")
     dst.mkdir(parents=True, exist_ok=True)
-    files = export_maps(pkg, dst, spec, sets)
+    files = export_maps(pkg, dst, spec, sets, outputs)
     missing = [p for p in files if not p.exists()]
     if missing or not files:
         fail(f"MaterialCraft reported success but {missing[0] if missing else 'no map'} is not there")
-    print(f"saved {len(files)} files in {dst}:")
-    for f_ in files:
-        print(f"  {f_.name}  ({f_.stat().st_size // 1024} KB)")
+    print_saved(dst, files, finish_folder(dst, files, old))
 
 
-def package_info(pkg: Path) -> tuple[list, list, int]:
+def package_info(pkg: Path) -> tuple[list, list, int, str]:
+    """Its first graph's nodes, exposed inputs, size and name (map files are named NAME_<output>)."""
     d = APP.json("info", str(pkg))
     g = d.get("graph") or (d.get("graphs") or [{}])[0]
-    return g.get("nodes", []), g.get("exposed", []), max(g.get("size") or [1024])
+    name = g.get("name") if isinstance(g.get("name"), str) else ""
+    return g.get("nodes", []), g.get("exposed", []), max(g.get("size") or [1024]), name
 
 
 def cmd_info(pkg_arg: str) -> None:
@@ -1195,7 +1272,7 @@ def cmd_info(pkg_arg: str) -> None:
         pkg = resolve(pkg_arg, Path.cwd(), "PKG")
     except Failed as e:
         fail(str(e))
-    nodes, exposed, size = package_info(pkg)
+    nodes, exposed, size, _ = package_info(pkg)
     print(f"{pkg.name}: {len(nodes)} nodes, {size} px")
     for n in nodes:
         extra = n.get("params", {}).get("identifier", {})
@@ -1330,7 +1407,7 @@ def cmd_do(ident: str, rest: list[str]) -> None:
     chk = Problems()
     s = parse_step("do", " ".join([ident, *rest]), chk)
     if s:
-        check_steps([s], commands(), chk, lookup="materialcraft-lite commands WORD")
+        check_raw_steps([s], chk, plan=False)
     report(chk, then="run")
     try:
         res = live_call("command.run", {"id": s["id"], "params": s["params"]})
