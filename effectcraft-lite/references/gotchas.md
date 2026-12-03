@@ -61,6 +61,12 @@
 20. **A raw step can write a file of its own**: `step file.exportLottie path=side.json`
    wrote side.json even though the run then failed with "nothing was saved", and
    `step file.collectFiles folder=coll` wrote coll/ with a copy of the project and its
-   footage. `make`, `show` and `do` refuse steps that write or change files (by name,
-   description, a file `path=`, any `folder=`/`outputDir=` name, scripts and installs);
+   footage. Some write to fixed places with no file setting at all: `contentFill.generate`
+   wrote PNGs to /tmp/effectcraft-fill/, `help.enableLogging` a log to /tmp/Logs/.
+   `make`, `show` and `do` refuse steps that write or change files (by name,
+   description, a file `path=`, any `folder=`/`outputDir=` name), run scripts (start-up
+   scripts, script panels and their windows too) or effect helpers, or change
+   EffectCraft's own folders: installs, downloads, `templates.delete`, `storage.clear`,
+   a disk-cache `edit.purge`, and settings (`prefs.set`, presets, shortcuts, workspaces;
+   headless keeps those for the run, the open app writes them to its settings files).
    `effectcraft-lite save OUT` is the live way to save.

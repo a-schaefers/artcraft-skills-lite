@@ -64,20 +64,42 @@ BLENDS = ("Normal", "Multiply", "Screen", "Add", "Overlay", "SoftLight", "HardLi
 REFUSE = ("render", "renderQueue", "file.save", "file.saveAs", "file.saveCopy", "file.saveCopyAsXml",
           "file.newProject", "file.openDemoProject", "app.quit")
 RANGE = re.compile(r"^(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)$")
-# Raw steps lite.check_steps lets through that write files anyway (read from `commands`): a bare folder name
-# has no / or ending (file.collectFiles folder=coll wrote coll/ with the project and its footage), and a
-# script can save whatever it likes (file.runScript steps=[file.saveAs ...]).
-WRITES = {"script.run": "it runs a script, which can save or write files",
-          "file.runScript": "it runs a script, which can save or write files",
-          "file.executeFile": "it runs a script, which can save or write files",
+# Raw steps lite.check_steps lets through that write files anyway (read from `commands`, checked headless): a
+# bare folder name has no / or ending (file.collectFiles folder=coll wrote coll/ with the project and its
+# footage), a script can save whatever it likes (file.runScript steps=[file.saveAs ...]), and some write into
+# fixed places (contentFill.generate: /tmp/effectcraft-fill/; help.enableLogging: /tmp/Logs/) or into
+# EffectCraft's own folders, where they stay after the run (installs, downloads, deletions, settings).
+SCRIPT = "it runs a script, which can save or write files"
+SCRIPT_UI = "it works a script's window, and the script can then save or write files"
+HELPER = "it starts effect helper programs (native code), which can write files"
+OWN = "it adds or removes files in EffectCraft's own folders, which stay after this run"
+SETTINGS = "it changes EffectCraft's own settings files, which stay after this run"
+FILL = "it renders the fill as PNG files (in /tmp/effectcraft-fill when there is no outputDir=)"
+WRITES = {"script.run": SCRIPT, "file.runScript": SCRIPT, "file.executeFile": SCRIPT,
+          "file.runStartupScripts": SCRIPT, "file.runShutdownScripts": SCRIPT, "script.runTasks": SCRIPT,
+          "window.scriptPanel": SCRIPT, "window.restoreScriptPanels": SCRIPT,
+          "effect.helpers.scan": HELPER, "effect.helpers.load": HELPER,
+          "contentFill.generate": FILL, "layer.newContentAwareFill": FILL,
+          "file.collectFiles": "it copies the project and its footage into a folder",
+          "help.enableLogging": "it writes a log file",
           "file.createProxy": "it renders a proxy file",
           "file.watchFolder.poll": "it renders the projects in a folder and writes their outputs there",
           "anim.savePreset": "it saves a preset file (path=)"}
+WRITES.update(dict.fromkeys(  # scriptui.get, .list and .fileDialogs only look
+    ("scriptui.click", "scriptui.set", "scriptui.mouse", "scriptui.close", "scriptui.resize", "scriptui.fileDialog"),
+    SCRIPT_UI))
 WRITES.update(dict.fromkeys(
     ("effect.plugins.install", "file.installScript", "file.installScriptUIPanel", "file.uninstallScript",
      "face.model.install", "face.model.download", "face.model.remove", "roto.model.install", "roto.model.download",
-     "roto.model.remove", "library.install", "library.update", "library.uninstall"),
-    "it adds or removes files in EffectCraft's own folders, which stay after this run"))
+     "roto.model.remove", "library.install", "library.update", "library.uninstall", "library.refresh",
+     "library.preview", "templates.delete", "storage.clear"), OWN))
+WRITES.update(dict.fromkeys(  # headless keeps them for the run; the open app writes prefs.json, shortcuts.json...
+    ("prefs.set", "prefs.reset", "script.settings.save", "playback.settings.set", "comp.savePreset",
+     "comp.deletePreset", "shortcuts.set", "shortcuts.reset", "shortcuts.preset", "shortcuts.import",
+     "window.saveWorkspace", "window.saveWorkspaceAs", "window.editWorkspaces", "window.assignWorkspaceShortcut",
+     "mediaBrowser.addFavorite", "mediaBrowser.removeFavorite", "file.clearRecent", "file.clearRecentFootage",
+     "anim.clearRecentPresets"), SETTINGS))
+PURGE_DISK = ("all", "memoryAndDisk", "disk")  # edit.purge what= that deletes the disk cache (all by default)
 FOLDER_KEY = re.compile(r"^(?:folders?|dirs?|directory)$|[a-z](?:Dir|Directory|Folder)$")
 SAVE_KEYS = {"projectPath"}  # templates.create projectPath=NAME saves the new project there, ending or not
 # EffectCraft's own file endings, on top of lite.MEDIA
@@ -211,9 +233,9 @@ def step_files_here(ident: str, params, base: Path) -> tuple[str | None, list[Pa
     """What lite.step_files can't judge for EffectCraft: (why the step writes files, or None; existing files
     a reading step names by a bare name). A non-reading step's folder=, outputDir=, footageDir=... writes
     into that folder whatever it is called (project.move's folder is a folder of the project); a path=,
-    projectPath=, output=... value with a file ending (.ecproj, .png...) is a file it writes or changes."""
-    if ident in WRITES:
-        return WRITES[ident], []
+    projectPath=, output=... value with a file ending (.ecproj, .png...) is a file it writes or changes.
+    Then, whatever its params, a step in WRITES (scripts, helpers, EffectCraft's own files and settings,
+    fixed output places) and an edit.purge that empties the disk cache."""
     p = params if isinstance(params, dict) else {}
     doc = schemas().get(ident) if isinstance(schemas().get(ident), str) else ""
     last = lite._words(re.split(r"[.:/]", ident)[-1])
@@ -242,6 +264,11 @@ def step_files_here(ident: str, params, base: Path) -> tuple[str | None, list[Pa
                     continue
                 if f.is_file() and f not in reads:
                     reads.append(f)
+    if ident in WRITES:  # after the params, which name the file or folder more exactly
+        return WRITES[ident], []
+    if ident == "edit.purge" and p.get("what", "all") in PURGE_DISK:
+        said = f"what={p['what']}" if "what" in p else "it also"
+        return f"{said} deletes EffectCraft's disk cache files (what=memory only empties memory)", []
     return None, reads
 
 

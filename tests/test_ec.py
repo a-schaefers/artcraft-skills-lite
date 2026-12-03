@@ -341,6 +341,57 @@ class Headless(unittest.TestCase):
         self.assertIn("is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
         self.assertEqual((self.tmp / "a.ecproj").read_text(), "{}")
 
+    def test_scripts_helpers_and_effectcrafts_own_files_are_refused(self):
+        # help.enableLogging wrote /tmp/Logs/EffectCraft Log.txt and contentFill.generate (no outputDir)
+        # wrote /tmp/effectcraft-fill/S_Fill_1/fill_*.png headless; the others run scripts or native helpers,
+        # delete EffectCraft's templates, stored files or disk cache, download into its folders, or change
+        # its settings files
+        script = "it runs a script, which can save or write files"
+        window = "it works a script's window, and the script can then save or write files"
+        helper = "it starts effect helper programs (native code), which can write files"
+        own = "it adds or removes files in EffectCraft's own folders, which stay after this run"
+        prefs = "it changes EffectCraft's own settings files, which stay after this run"
+        refused = [("file.runStartupScripts", script), ("file.runShutdownScripts", script),
+                   ("script.runTasks", script), ('window.scriptPanel name="Layer Tools.jsx"', script),
+                   ("window.restoreScriptPanels", script), ("scriptui.click widget=ok", window),
+                   ("scriptui.set widget=name value=x", window), ("scriptui.close", window),
+                   ("scriptui.fileDialog paths=null", window),
+                   ("effect.helpers.scan", helper), ("effect.helpers.load path=ofx", helper),
+                   ("templates.delete id=user/a.ectemplate", own), ("storage.clear what=all", own),
+                   ("library.refresh", own), ("library.preview id=glow", own),
+                   ("prefs.set key=scripting.allowScriptsWriteFiles value=true", prefs), ("prefs.reset", prefs),
+                   ("script.settings.save section=a key=b value=c", prefs),
+                   ("comp.savePreset name=P width=10 height=10 pixelAspect=1 frameRate=30", prefs),
+                   ("comp.deletePreset name=P", prefs), ("shortcuts.preset op=delete name=Mine", prefs),
+                   ("window.saveWorkspaceAs name=Mine", prefs), ("mediaBrowser.addFavorite path=/tmp", prefs),
+                   ("file.clearRecent", prefs),
+                   ("help.enableLogging on=true", "it writes a log file"),
+                   ("contentFill.generate", "it renders the fill as PNG files (in /tmp/effectcraft-fill when "
+                                            "there is no outputDir=)"),
+                   ("layer.newContentAwareFill", "it renders the fill as PNG files (in /tmp/effectcraft-fill "
+                                                 "when there is no outputDir=)"),
+                   ("file.collectFiles", "it copies the project and its footage into a folder"),
+                   ("edit.purge", "it also deletes EffectCraft's disk cache files (what=memory only empties "
+                                  "memory)"),
+                   ("edit.purge what=disk", "what=disk deletes EffectCraft's disk cache files (what=memory only "
+                                            "empties memory)")]
+        plan = "comp 320x180 seconds=1\ntext hi name=t\n" + "".join(f"step {s}\n" for s, _ in refused) + \
+            "step edit.purge what=memory\nstep prop.set layer=t path=transform/rotation value=10\n"
+        r = ec("check", plan, self.tmp / "o.png", cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        for n, (s, why) in enumerate(refused, 3):
+            self.assertIn(f'line {n}: leave out "{s.split()[0]}": {why}; only OUT is saved, and no other file '
+                          "is changed", r.stdout)
+        n = len(refused) + 3
+        self.assertNotIn(f"line {n}:", r.stdout)                  # emptying the memory cache, and editing, pass
+        self.assertNotIn(f"line {n + 1}:", r.stdout)
+        r = ec("do", "file.runStartupScripts", env={"EFFECTCRAFT_LITE_STATE": str(self.tmp / "state")})
+        self.assertIn(f'leave out "file.runStartupScripts": {script}', r.stdout)  # refused before any app is asked
+        self.assertNotIn("not started", r.stdout)
+        r = ec("do", "prefs.set", "key=autoSave.location", "value=custom",
+               env={"EFFECTCRAFT_LITE_STATE": str(self.tmp / "state")})
+        self.assertIn(f'leave out "prefs.set": {prefs}', r.stdout)
+
     def test_lookups_and_seeing(self):
         self.assertIn("bar_color=", ec("templates").stdout)
         self.assertIn("blurriness", ec("effects", "Gaussian Blur").stdout)

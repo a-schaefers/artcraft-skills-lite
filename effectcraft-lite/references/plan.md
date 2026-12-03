@@ -62,7 +62,7 @@ All take `at=` (default: when the layer appears), `for=` (default 1 s; fade 0.5 
 |---|---|
 | `transparent` | no background colour: OUT must be `.mov` (ProRes 4444), `.webm` (VP9 alpha), `.png` or a frames folder; `.mp4`/`.gif` are refused |
 | `still SECONDS` | which frame a `.png` OUT is (default the middle one) |
-| `step ID key=value` / `step ID {json}` | any EffectCraft command (`commands WORD`, `params ID`); layers by name. A step that writes or changes a file (render, save, export, `path=` to a new file, a `folder=` or `outputDir=`, a script) is refused: only OUT is saved. A file a step reads (`file.import paths=[...]`) is an input, never OUT |
+| `step ID key=value` / `step ID {json}` | any EffectCraft command (`commands WORD`, `params ID`); layers by name. A step that writes or changes a file is refused: only OUT is saved. That is render, save, export, `path=` to a new file, a `folder=` or `outputDir=`; a script (`script.run`, `file.runScript`, start-up scripts, script panels and their windows) or an effect helper program; Content-Aware Fill (it writes PNG files) and logging; anything that adds or removes files in EffectCraft's own folders (installs, downloads, `templates.delete`, `storage.clear`, `edit.purge` of the disk cache; `edit.purge what=memory` is fine) or changes its settings (`prefs.set`, presets, shortcuts, workspaces, favorites, recent lists). A file a step reads (`file.import paths=[...]`) is an input, never OUT |
 
 OUT: `.mp4` (H.264, with the video's sound), `.mov` (ProRes 422 HQ; 4444 with
 `transparent`), `.webm`, `.gif` (at most 640 wide), `.png`, a name with no ending (a new
