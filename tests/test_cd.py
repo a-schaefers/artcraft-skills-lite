@@ -480,8 +480,11 @@ class NativeStart(unittest.TestCase):
         self.assertNotIn("flatpak", " ".join(rec["argv"]))
         self.assertEqual(rec["env"]["CADCRAFT_CONFIG_DIR"], str(tmp / "state" / "config"))
         self.assertEqual(state["pid"], rec["pid"])  # natively the launched process is the app
+        token = tmp / "run" / f"cadcraft-control-{state['port']}.token"
+        self.assertTrue(token.is_file())
         r = cd("quit", env=env)
         self.assertEqual(r.stdout.strip(), "closed")
+        self.assertFalse(token.exists())  # the real app leaves it behind (0.21.0 AppImage, 2026-12-03)
         for _ in range(50):
             if not fake_running(rec["pid"]):
                 break

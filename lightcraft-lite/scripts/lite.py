@@ -1597,7 +1597,7 @@ class Control:
         for _ in range(90):
             if self.port_open(port):
                 self.state.write_text(json.dumps({"port": port, "pid": proc.pid}))
-                print(f"{app.id.split('.')[-1]} is running, remote control on port {port}")
+                print(f"{app.title} is running, remote control on port {port}")
                 return
             time.sleep(0.5)
         fail(f"the app did not start in 45 s; see {self.dir / 'app.log'}")

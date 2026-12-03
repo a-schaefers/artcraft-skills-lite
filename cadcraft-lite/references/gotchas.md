@@ -50,8 +50,9 @@
     (`/run/user/UID/.flatpak/ai.storyteller.cadcraft/xdg-run/`), and there `flatpak run` returns at
     once with the app in its own session, so killing the launcher's process group does nothing.
     Installed any other way it is in `$XDG_RUNTIME_DIR` (else `~/.cache`; the app logs the path
-    in the state folder's `app.log`), and the process start launches is the app itself. The tool
-    quits with the control channel's `app.quit`, then by the app's PID.
+    in the state folder's `app.log`; seen there with the 0.21.0 AppImage), and the process start
+    launches is the app itself. The tool quits with the control channel's `app.quit`, then by the
+    app's PID, and deletes the token file the app leaves behind.
 15. **`cadcraft-cli convert` replaces an existing OUT without asking** (only inputs are guarded by
     `--in-place`). The tool refuses an existing OUT unless `--replace`.
 16. **`insert FILE.dxf` reads the file at run time, and the save can then write over it**:

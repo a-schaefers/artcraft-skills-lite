@@ -2362,7 +2362,8 @@ def token_paths(port: int) -> list[Path]:
     """Where CADCraft writes its control token for PORT (it makes its own: there is no option to give
     one). The Flatpak's xdg-run folder; any other install its $XDG_RUNTIME_DIR, else ~/.cache, or the
     path it logs at startup (upstream cadcraft/SKILL.md: the token file is `cadcraft-control-<port>.token`
-    in `$XDG_RUNTIME_DIR`, else `~/.cache`, and the app logs its path). Native runs since 2026-12-03."""
+    in `$XDG_RUNTIME_DIR`, else `~/.cache`, and the app logs its path). Seen live on the 0.21.0 AppImage,
+    2026-12-03: `$XDG_RUNTIME_DIR/cadcraft-control-<port>.token`, its path in app.log."""
     name = f"cadcraft-control-{port}.token"
     if APP.sandboxed():
         return [Path(f"/run/user/{os.getuid()}/.flatpak/{APP.id}/xdg-run/{name}")]
@@ -2529,6 +2530,11 @@ def cmd_quit() -> None:
             os.kill(pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
             pass
+    if port and not CTL.port_open(port):
+        # CADCraft leaves its token file behind when it quits (seen on the 0.21.0 AppImage, 2026-12-03:
+        # $XDG_RUNTIME_DIR/cadcraft-control-<port>.token outlived the app): a secret nobody needs now.
+        for p in token_paths(port):
+            p.unlink(missing_ok=True)
     CTL.forget()
     CTL.token_file.unlink(missing_ok=True)
     LIVE_INPUTS.unlink(missing_ok=True)
