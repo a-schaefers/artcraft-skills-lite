@@ -207,7 +207,7 @@ class Engine:
     """One `pdfcraft-cli mcp` process for the whole job: tools run one by one, results read as they come."""
 
     def __init__(self) -> None:
-        self.mcp = Mcp(APP.flatpak("mcp", command=APP.cli_name), APP)
+        self.mcp = Mcp(APP.launch("mcp"), APP)
 
     def __call__(self, tool: str, **args):
         try:
@@ -247,7 +247,8 @@ def password_setting(o: dict, key: str) -> str | None:
 
 
 def tmpdir() -> Path:
-    """This run's scratch folder (inside home, so the sandboxed app can write there), removed at exit."""
+    """This run's scratch folder (inside home, so the Flatpak's sandboxed app can write there too), removed
+    at exit."""
     import atexit
     d = STATE / "tmp" / str(os.getpid())
     d.mkdir(parents=True, exist_ok=True)
@@ -2422,9 +2423,9 @@ def cmd_start(file: str | None, port: int) -> None:
     tok.write_text(os.urandom(32).hex())
     os.umask(old)
     log = open(STATE / "app.log", "w")
-    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp", APP.id, "--new-window",
-                             "--control", str(port), "--control-token-file", str(tok), *extra],
-                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    run = APP.launch("--new-window", "--control", str(port), "--control-token-file", tok, *extra, gui=True)
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            start_new_session=True)
     for _ in range(90):
         if port_open(port):
             (STATE / "state.json").write_text(json.dumps({"port": port, "pid": proc.pid, "source": extra[0] if extra else None}))

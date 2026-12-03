@@ -1,9 +1,9 @@
-"""Tests for effectcraft-lite's ec.py, against the real EffectCraft Flatpak.
+"""Tests for effectcraft-lite's ec.py, against the real EffectCraft (any install).
 
     python3 -m unittest tests.test_ec                    headless tests (no window)
     EC_LIVE=1 python3 -m unittest tests.test_ec          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.effectcraft isn't installed.
+Skipped entirely when no EffectCraft install is found (tests/installs.py: the tool's own finder).
 Fixtures: figure.png is the 400x300 drawing on grey #e0e0e0; colors.mp4 is 4 s at 320x180,
 one colour per second (red, green, blue, yellow).
 """
@@ -22,10 +22,12 @@ FIGURE, COLORS = FIXTURES / "figure.png", FIXTURES / "colors.mp4"
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "tests"))
+import installs  # noqa: E402
+
 
 def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.effectcraft"], capture_output=True).returncode == 0
+    return installs.have_app("effectcraft")
 
 
 def ec(*args, env=None, cwd=None) -> subprocess.CompletedProcess:
@@ -46,7 +48,7 @@ RED = lambda p: p[0] > 200 and p[1] < 60 and p[2] < 60  # noqa: E731
 WHITE = lambda p: min(p) > 200  # noqa: E731
 
 
-@unittest.skipUnless(have_app(), "EffectCraft Flatpak not installed")
+@installs.needs_app("effectcraft")
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ec-test-"))

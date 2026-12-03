@@ -1,9 +1,9 @@
-"""Tests for designcraft-lite's dc.py, against the real DesignCraft Flatpak.
+"""Tests for designcraft-lite's dc.py, against the real DesignCraft (any install).
 
     python3 -m unittest tests.test_dc                    headless tests (no window)
     DC_LIVE=1 python3 -m unittest tests.test_dc          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.designcraft isn't installed.
+Skipped entirely when no DesignCraft install is found (tests/installs.py: the tool's own finder).
 figure.png is the 400x300 drawing on grey #e0e0e0 (a green face in the middle).
 Pages render at 150 dpi for print sizes (A5 = 874x1240 px) and 1 px per px for screen sizes.
 """
@@ -23,10 +23,12 @@ FIXTURE = ROOT / "tests" / "fixtures" / "figure.png"  # read-only: tests use a c
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "tests"))
+import installs  # noqa: E402
+
 
 def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.designcraft"], capture_output=True).returncode == 0
+    return installs.have_app("designcraft")
 
 
 def dc(*args, env=None) -> subprocess.CompletedProcess:
@@ -42,7 +44,7 @@ def near(c, want, tol=12) -> bool:
     return all(abs(a - b) <= tol for a, b in zip(c, want))
 
 
-@unittest.skipUnless(have_app(), "DesignCraft Flatpak not installed")
+@installs.needs_app("designcraft")
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="dc-test-", dir=Path.home() / ".cache"))
@@ -257,6 +259,29 @@ class Headless(unittest.TestCase):
         self.assertIn("parameter names: caret, content, rect", dc("params", "frame.create").stdout)
         self.assertIn("text.thread", dc("commands", "thread").stdout)
         self.assertIn("figure.png: a picture", dc("look", self.fig).stdout)
+
+
+class NativeFonts(unittest.TestCase):
+    """No app needed: a fake native install (DESIGNCRAFT_LITE_CLI) and a fake fc-list on PATH."""
+
+    def test_a_native_install_lists_the_computers_fonts_not_the_flatpak_runtimes(self):
+        # 2026-12-03, any install: natively DesignCraft uses the host's fonts, so `fonts` asks the host's
+        # fc-list (the Flatpak's runtime fc-list would list fonts that app can't see).
+        tmp = Path(tempfile.mkdtemp(prefix="dc-native-", dir=Path.home() / ".cache"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for name, body in (("designcraft-cli", "exit 0"), ("fc-list", 'echo "Host Only Sans,Host Only Sans Light"')):
+            (tmp / name).write_text(f"#!/bin/sh\n{body}\n")
+            (tmp / name).chmod(0o755)
+        code = ("import sys; sys.argv = ['dc']; sys.path.insert(0, %r); import dc; "
+                "print(dc.APP.install.kind); print(dc.sandbox_families())" % str(DC.parent))
+        env = {**os.environ, "DESIGNCRAFT_LITE_CLI": str(tmp / "designcraft-cli"),
+               "PATH": f"{tmp}{os.pathsep}{os.environ.get('PATH', '')}"}
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        kind, fams = r.stdout.splitlines()[:2]
+        self.assertEqual(kind, "native")
+        self.assertIn("'Host Only Sans'", fams)
+        self.assertIn("'Inter'", fams)  # the app's own fonts stay listed
 
 
 @unittest.skipUnless(have_app() and os.environ.get("DC_LIVE"), "set DC_LIVE=1 to open DesignCraft")

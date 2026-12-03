@@ -26,13 +26,15 @@
 6. **`web_pixels_compare` takes evidence ids of screenshots, not files**: "Unknown evidence id
    /tmp/.../red.png". `diff A.png B.png` compares the pixels in the tool instead.
 7. **No browser in the Flatpak** (`capabilities`: chromium found false), so live websites
-   can't be studied; `site FOLDER` reads a site's built files. The tool never installs engines.
+   can't be studied there (other installs untested); `site FOLDER` reads a site's built files.
+   The tool never installs engines.
 8. **Running a program needs consent**: without `--allow-run` Craft Anything says "Run and
    watch a program runs code or changes a device, so it needs your OK first." That is the
    `allow-run` line, for the user's own program only.
-9. **The sandbox has its own /usr**: `/usr/bin/ls` inside Craft Anything is the Flatpak
-   runtime's ls, not the computer's. The tool takes files from home and /tmp only (copy
-   others into your home folder).
+9. **The Flatpak's sandbox has its own /usr**: `/usr/bin/ls` inside it is the Flatpak
+   runtime's ls, not the computer's, and it sees only home and /tmp, so with the Flatpak the
+   tool takes files from there only (copy others into your home folder). Any other install
+   (AppImage, package, tarball) sees the computer's own /usr and every folder you can read.
 10. **A wrong table name**: Craft Anything says 'no table named "player" in this database'; the
     tool adds the names it has ('did you mean "players"?').
 11. **`function NAME` needs a name the engine knows**: "No function named or at nosuch".

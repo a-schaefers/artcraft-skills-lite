@@ -38,8 +38,9 @@
     one-slide deck comes out as plain `stem.png` (no number).
 13. **The started app opens with no presentation**: `command \`document.inspect\` is not
     available right now: no presentation open`. `start` creates a new deck (or opens FILE).
-14. **Killing the `flatpak run` PID leaves DeckCraft running** (it is a child of bwrap); `quit`
-    kills the whole process group that `start` began, so only that app closes.
+14. **With the Flatpak, killing the `flatpak run` PID leaves DeckCraft running** (it is a child of
+    bwrap); `quit` kills the whole process group that `start` began (any install), so only that
+    app closes.
 15. **The control channel has no token** in 0.20.0 (only `--control PORT`, loopback only): there
     is nothing to pass, by env or argv. The tool uses its own port (7965, not the app's 7979)
     and starts the app with `DECKCRAFT_NO_PREFS=1 DECKCRAFT_NO_RECOVERY=1`.

@@ -1,9 +1,9 @@
-"""Tests for deckcraft-lite's kc.py, against the real DeckCraft Flatpak.
+"""Tests for deckcraft-lite's kc.py, against the real DeckCraft (any install).
 
     python3 -m unittest tests.test_kc                    headless tests (no window)
     KC_LIVE=1 python3 -m unittest tests.test_kc          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.deckcraft isn't installed.
+Skipped entirely when no DeckCraft install is found (tests/installs.py: the tool's own finder).
 figure.png (copied to a temp folder before use) is the 400x300 drawing on grey #e0e0e0 (a green face in the middle).
 """
 import os
@@ -20,6 +20,9 @@ KC = ROOT / "deckcraft-lite" / "scripts" / "kc.py"
 FIGURE = ROOT / "tests" / "fixtures" / "figure.png"
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "tests"))
+import installs  # noqa: E402
 
 PLAN = """theme Ember
 transition fade
@@ -53,8 +56,7 @@ diagram cycle Loop
 
 
 def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.deckcraft"], capture_output=True).returncode == 0
+    return installs.have_app("deckcraft")
 
 
 def kc(*args, env=None) -> subprocess.CompletedProcess:
@@ -69,7 +71,7 @@ def region(png: Path, x0, y0, x1, y1):
     return [sum(c[i] for c in cells) / len(cells) for i in range(3)]
 
 
-@unittest.skipUnless(have_app(), "DeckCraft Flatpak not installed")
+@installs.needs_app("deckcraft")
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="kc-test-"))

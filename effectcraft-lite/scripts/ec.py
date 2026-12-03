@@ -11,6 +11,7 @@ Run with no arguments for help. Standard library only; lite.py sits next to this
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -177,12 +178,9 @@ _CAT: dict = {}
 
 
 def app_version() -> str:
-    try:
-        out = subprocess.run(["flatpak", "info", APP.id], capture_output=True, text=True, timeout=30).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return "unknown"
-    m = re.search(r"Commit:\s*(\w+)", out) or re.search(r"Version:\s*(\S+)", out)
-    return m.group(1)[:16] if m else "unknown"
+    """The catalog cache's key: changes when the install does (the Flatpak's commit, else the binary's path,
+    size and time: any install, 2026-12-03). Fails saying how to install when none is found."""
+    return hashlib.sha256(APP.stamp().encode()).hexdigest()[:16]
 
 
 def catalog() -> dict:
@@ -1227,8 +1225,8 @@ def render(proj: Path, dst: Path, transparent: bool, still: float | None, comp_w
 
 
 def choose_out(plan: "Plan", out: str) -> tuple[Path, bool]:
-    """OUT checked before anything runs: never an input, inside home or /tmp, a known ending, see-through only
-    where it is kept, not an existing file unless --replace. Returns (path, is a folder of frames).
+    """OUT checked before anything runs: never an input, inside home or /tmp (the Flatpak), a known ending,
+    see-through only where it is kept, not an existing file unless --replace. Returns (path, is a folder of frames).
     Inputs are every file the plan reads (its media and the existing files its reading steps name), checked
     first, by path and as the same file (a hard link), --replace or not."""
     inputs = [Path(p) for p in plan.inputs]
@@ -1236,7 +1234,7 @@ def choose_out(plan: "Plan", out: str) -> tuple[Path, bool]:
     if seq:
         dst = Path(out).expanduser().resolve()
         if not in_sandbox(dst):
-            fail(f"{dst} is outside your home folder and /tmp, where EffectCraft can't write")
+            fail(f"{dst} is outside your home folder and /tmp, where EffectCraft's Flatpak can't write")
         if dst.is_dir() and any(p.name[:6] != "frame_" for p in dst.iterdir()):
             fail(f"{dst} has other files in it: PNG frames go into a new or empty folder")
         # the folder and the old frames render() deletes: never an input; then the folder needs --replace
@@ -1516,9 +1514,9 @@ def cmd_start(port: int) -> None:
         pass
     STATE.mkdir(parents=True, exist_ok=True)
     log = open(STATE / "app.log", "w")
-    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp",
-                             "--command=effectcraft", APP.id, "--control", str(port), "--empty"],
-                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    run = APP.launch("--control", str(port), "--empty", gui=True)  # the window: effectcraft, any install
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            start_new_session=True)
     for _ in range(120):
         try:
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
