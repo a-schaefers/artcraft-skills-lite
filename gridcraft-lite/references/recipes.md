@@ -144,7 +144,7 @@ row Cy, 5"
 
 Conversions and pictures of an existing workbook:
 ```
-gridcraft-lite convert sales.xlsx sales.json             # rows of the active sheet as records
+gridcraft-lite convert sales.xlsx sales.json             # rows of the active sheet as records (row 1 = keys)
 gridcraft-lite convert sales.xlsx summary.csv --sheet Pivot
 gridcraft-lite convert sales.xlsx sales.pdf              # every sheet
 gridcraft-lite picture sales.xlsx chart.png              # the first sheet with a chart; --chart N

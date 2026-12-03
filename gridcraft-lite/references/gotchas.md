@@ -40,7 +40,9 @@
     by order; failures say `step N` instead, which the tool maps to the plan line.
 13. **CSV/TSV saves write what cells show** (`$1,200.50`), with CRLF line ends; `.json` OUT is
     made from `file.exportCsv values=true` (raw numbers, ISO dates) as records, because
-    GridCraft's own `.json` is an internal dump.
+    GridCraft's own `.json` is an internal dump. Row 1 gives the keys: a header seen twice
+    (`Item,Qty,Qty`) once kept only the last column's value, so a repeat is now `Qty_2` and a
+    blank header its column letter, each with a `warning:` line.
 14. **`trim` etc. work through formulas** (TRIM in a scratch sheet, pasted back as values),
     so formulas inside the trimmed range become values, and empty cells become empty text.
 15. **Live screenshots need the window on screen**: `ui.screenshot` answered "no frame was

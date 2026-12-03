@@ -151,6 +151,24 @@ class Headless(unittest.TestCase):
         self.assertEqual(gr("picture", book, svg).returncode, 0)
         self.assertIn(">Spending</text>", svg.read_text())
 
+    def test_json_keeps_columns_with_repeated_or_blank_headers(self):
+        # Item,Qty,Qty once became {"Item": "bolt", "Qty": 7}: the first Qty was lost, with no word said
+        src = self.tmp / "dup.csv"
+        src.write_text("Item,Qty,Qty,,D\nbolt,3,7,x,y\n")
+        want = [{"Item": "bolt", "Qty": 3, "Qty_2": 7, "D_2": "x", "D": "y"}]  # a real header keeps its name
+        js = self.tmp / "dup.json"
+        r = gr("convert", src, js)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(json.loads(js.read_text()), want)
+        self.assertIn('warning: column C repeats the header "Qty", so its key is "Qty_2"', r.stdout)
+        self.assertIn('warning: column D has no header, so its key is "D_2"', r.stdout)
+        self.assertNotIn("column E", r.stdout)
+        js2 = self.tmp / "made.json"
+        r = gr("make", js2, "row Item, Qty, Qty\nrow bolt, 3, 7")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(json.loads(js2.read_text()), [{"Item": "bolt", "Qty": 3, "Qty_2": 7}])
+        self.assertIn('so its key is "Qty_2"', r.stdout)
+
     def test_a_pivot_with_its_chart(self):
         out = self.tmp / "p.xlsx"
         r = gr("make", out, "sheet Sales\nrow Region, Revenue\nrow East, 250\nrow West, 100\nrow East, 210\n"

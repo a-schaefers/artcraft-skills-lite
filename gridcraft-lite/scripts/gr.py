@@ -1565,12 +1565,36 @@ def work_dir() -> Path:
     return Path(tempfile.mkdtemp(dir=d))
 
 
-def records(csv_path: Path, dst: Path) -> int:
+def record_keys(header: list[str]) -> tuple[list[str], list[str]]:
+    """One JSON key per column, all different (a JSON object keeps one value per key, so a repeated key
+    would drop a column). A header keeps its name the first time; a repeat gets _2, _3...; a blank header
+    is its column letter, unless a real header already has that name."""
+    names = [h.strip() for h in header]
+    taken = {n for n in names if n}
+    keys, notes, seen = [], [], set()
+    for i, name in enumerate(names):
+        col = col_name(i + 1)
+        if name and name not in seen:
+            key = name
+        else:
+            base = name or col
+            key, n = base, 2
+            while key in seen or (key != name and key in taken):
+                key, n = f"{base}_{n}", n + 1
+            notes.append(f'column {col} has no header, so its key is "{key}"' if not name else
+                         f'column {col} repeats the header "{name}", so its key is "{key}"')
+        seen.add(key)
+        keys.append(key)
+    return keys, notes
+
+
+def records(csv_path: Path, dst: Path) -> tuple[int, list[str]]:
+    """Write the sheet's rows as JSON records; returns the count and a note per column whose key was made up."""
     rows = list(csv.reader(io.StringIO(csv_path.read_text(encoding="utf-8-sig"))))
     if not rows:
         dst.write_text("[]\n")
-        return 0
-    head = [h.strip() or col_name(i + 1) for i, h in enumerate(rows[0])]
+        return 0, []
+    head, notes = record_keys(rows[0])
 
     def typed(v: str):
         if v == "":
@@ -1584,7 +1608,7 @@ def records(csv_path: Path, dst: Path) -> int:
         return v
     out = [{head[i]: typed(v) for i, v in enumerate(r) if i < len(head)} for r in rows[1:] if any(r)]
     dst.write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n")
-    return len(out)
+    return len(out), notes
 
 
 def chart_svgs(html: str) -> list[str]:
@@ -1705,7 +1729,8 @@ def finish(plan: Plan, results: list[dict], dst: Path | None, part: Path | None,
         ext = dst.suffix.lower()
         extra = ""
         if ext == ".json":
-            n = records(tmp / "records.csv", part)
+            n, notes = records(tmp / "records.csv", part)
+            warnings += notes
             extra = f"{n} record(s) from {sheet or plan.book.current}; "
         elif ext in (".png", ".svg"):
             extra = write_picture(tmp / "charts.html", dst, part, chart_n, sheet or plan.chart_sheet or "") + "; "
