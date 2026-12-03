@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Problems, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
-                  parse_step, plan_lines, read_plan_text, refuse_existing, report, resolve, settings)
+                  guard_outputs, parse_step, plan_lines, read_plan_text, report, resolve, settings)
 
 APP = App("ai.storyteller.texturecraft", "texturecraft-cli")
 STATE = Path(os.environ.get("TEXTURECRAFT_LITE_STATE") or Path.home() / ".cache" / "texturecraft-lite")
@@ -35,6 +35,10 @@ LIVE_PORT = 7901
 BUILTINS = ("crate", "sphere", "cube", "rounded_cube", "cylinder", "torus", "plane", "material_ball", "udim_plane")
 MESH_KINDS = (".glb", ".gltf", ".fbx", ".dae", ".usd", ".usda", ".usdc", ".usdz", ".abc", ".obj", ".ply", ".stl")
 MESH_OUT = (".glb", ".obj", ".usda", ".usdc", ".usdz")
+# a .obj/.usda/.usdc export writes these maps per texture set next to the model (.obj also OUT.mtl)
+MESH_MAPS = ("BaseColor", "Roughness", "Metallic", "Normal")
+# commands whose path= is a file they write; every other path=/mesh=/files=[{path}] is a file they read
+WRITE_STEPS = ("brush.preset.save", "material.save", "material.link.saveSource")
 ENGINES = {"godot": "Godot 4 (ORM)", "unity": "Unity Standard (Metallic Smoothness)",
            "unity-hdrp": "Unity HDRP (Mask Map)", "unreal": "Unreal Engine (Packed)",
            "gltf": "glTF PBR Metal Roughness", "blender": "Blender (Principled BSDF)",
@@ -247,6 +251,8 @@ class Plan:
         self.format = "png"
         self.camera = {}
         self.base = Path.cwd()
+        self.reads: list[Path] = []    # every file the job reads: mesh, decals, step paths
+        self.writes: list[Path] = []   # files step lines save (material.save path=...)
 
 
 def parse(text: str, base: Path, chk: Problems) -> Plan:
@@ -283,7 +289,7 @@ def parse(text: str, base: Path, chk: Problems) -> Plan:
                 chk.add(where, f"which model? usage: {usage}")
             else:
                 try:
-                    p = resolve(arg.strip('"'), base, "mesh")
+                    p = find(arg.strip('"'), base, "mesh")
                 except Failed as e:
                     near = did_you_mean(arg, BUILTINS)
                     chk.add(where, str(e) + (near if not Path(arg).suffix else "")
@@ -293,6 +299,7 @@ def parse(text: str, base: Path, chk: Problems) -> Plan:
                     chk.add(where, f"can't open {p.suffix or 'that'}: use a model ({' '.join(MESH_KINDS)}) or a .tcraft")
                     continue
                 plan.mesh = str(p)
+                plan.reads.append(p)
             if "resolution" in opts:
                 plan.resolution = res_value(opts["resolution"], where, chk, 4096, "resolution")
         elif word == "engine":
@@ -376,12 +383,42 @@ def compile_plan(plan: Plan, info: dict, chk: Problems) -> list[dict]:
         elif word in ("fill", "wear"):
             fill_layer(where, word, arg, opts, targets(where, opts), add, chk)
         elif word == "decal":
-            decal(where, arg, opts, plan.base, add, chk)
+            if p := decal(where, arg, opts, plan.base, add, chk):
+                plan.reads.append(p)
         elif word == "step":
             s = parse_step(where, arg, chk)
             if s and check_step(where, s["id"], s["params"], chk):
                 steps.append({"_where": where, "id": s["id"], "params": s["params"]})
+                step_files(where, s["id"], s["params"], plan, chk)
     return steps
+
+
+def find(name: str, base: Path, what: str) -> Path:
+    """An input file of the plan (lite.resolve), with a plain error for a name the OS can't take."""
+    if "\0" in name:
+        raise Failed(f"{what}: can't use the file name {json.dumps(name)}: it has a NUL character in it")
+    return resolve(name, base, what)
+
+
+def step_files(where, ident: str, params, plan: Plan, chk: Problems) -> None:
+    """The files a step line reads or writes (path=, mesh=, files=[{path}]), as the app sees them:
+    relative to the folder the tool runs in. Other shapes are left for the app to refuse."""
+    if not isinstance(params, dict):
+        return
+    names = [params.get("path"), params.get("mesh")]
+    files = params.get("files")
+    if isinstance(files, list):
+        names += [f.get("path") for f in files if isinstance(f, dict)]
+    for n in names:
+        if not isinstance(n, str) or not n.strip():
+            continue
+        try:
+            p = (Path.cwd() / Path(n).expanduser()).resolve()
+        except (ValueError, OSError, RuntimeError) as e:
+            what = "a NUL character" if "\0" in n else str(e)
+            chk.add(where, f"can't use the file name {json.dumps(n)}: it has {what} in it")
+            continue
+        (plan.writes if ident in WRITE_STEPS else plan.reads).append(p)
 
 
 def fill_layer(where, word, arg, opts, sets, add, chk):
@@ -471,7 +508,7 @@ def decal(where, arg, opts, base, add, chk):
         if "color" in opts or "font" in opts:
             chk.add(where, "color= and font= are for text= decals; a picture keeps its own colours")
         try:
-            p = resolve(arg.strip('"'), base, "decal")
+            p = find(arg.strip('"'), base, "decal")
         except Failed as e:
             chk.add(where, str(e))
             return
@@ -489,6 +526,7 @@ def decal(where, arg, opts, base, add, chk):
     if "rotation" in opts and num(opts["rotation"], where, "rotation", chk, -360, 360) is not None:
         dp["rotation"] = opts["rotation"]
     add(where, "layer.add.decal", **dp)
+    return p if arg else None
 
 
 # ---------- running ----------
@@ -547,8 +585,6 @@ def out_kind(out: str, plan: Plan) -> tuple[Path, str]:
     dst = Path(out).expanduser().resolve()
     if not any(r in dst.parents for r in (Path.home(), Path("/tmp"))):
         fail(f"{dst.parent} is outside your home folder and /tmp, where TextureCraft can't write")
-    if plan.mesh and not plan.mesh.startswith("builtin:") and dst == Path(plan.mesh):
-        fail("OUT is the input file: pick a new name, inputs are never overwritten")
     suf = dst.suffix.lower()
     if suf == ".tcraft":
         kind = "project"
@@ -563,13 +599,82 @@ def out_kind(out: str, plan: Plan) -> tuple[Path, str]:
     parent = dst if kind == "textures" else dst.parent
     if kind != "textures" and not parent.is_dir():
         fail(f"no such folder: {parent}")
-    refuse_existing(dst)
     return dst, kind
+
+
+def set_prefixes(src: str, planned: list | None = None) -> list[str]:
+    """How every texture file of each set starts, as TextureCraft names them: `crate_Lid_`, from the
+    export plan's names (`crate_Lid_Normal.png`, or a UV-tiled set's `udim_plane_Plane_Normal.1001.png`;
+    map names have no `_`)."""
+    if planned is None:
+        planned = tc_json("run", src, "export.plan", json.dumps({"preset": ENGINES["unreal"], "ts": "all"}))
+    starts = []
+    for x in planned:
+        name = str(x.get("file", "")) if isinstance(x, dict) else ""
+        if name.count("_") >= 2 and (pre := name[:name.rindex("_") + 1]) not in starts:
+            starts.append(pre)
+    return starts
+
+
+def planned_files(plan: Plan, info: dict, dst: Path, kind: str) -> tuple[list[Path], Path | None, list[str]]:
+    """Every file `make` will write, known before it runs: (files, folder, name starts). The maps a
+    preset writes depend on what the layers fill in (an empty emission map is left out), so besides
+    the planned files, anything in `folder` whose name has one of the starts is the export's."""
+    files, folder, starts = [dst, *plan.writes], None, []
+    try:
+        if kind == "textures":
+            p = {"preset": ENGINES[plan.engine], "ts": "all", "format": plan.format}
+            if plan.size:
+                p["size"] = plan.size
+            planned = tc_json("run", plan.mesh, "export.plan", json.dumps(p))
+            files += [dst / x["file"] for x in planned]
+            folder, starts = dst, set_prefixes(plan.mesh, planned)
+        elif dst.suffix.lower() == ".obj":
+            folder, starts = dst.parent, [f"{dst.stem}_{s}_" for s in info["sets"]]
+            files += [dst.with_suffix(".mtl")] + [folder / f"{dst.stem}_{s}_{m}.png"
+                                                  for s in info["sets"] for m in MESH_MAPS]
+        elif dst.suffix.lower() in (".usda", ".usdc"):
+            folder, starts = dst.parent, set_prefixes(plan.mesh)
+            files += [folder / f"{pre}{m}.png" for pre in starts for m in MESH_MAPS]
+    except Failed as e:
+        fail(f"can't tell which files the export writes: {e}")
+    return files, folder, starts
+
+
+def guard(plan: Plan, info: dict, dst: Path, kind: str) -> None:
+    """Before anything is written: no file the job writes is one it reads (even with --replace),
+    and an existing one needs --replace."""
+    files, folder, starts = planned_files(plan, info, dst, kind)
+    reads = plan.reads + inputs_of_project(info)
+    for i in reads:
+        if folder and i.parent == folder and i not in files and (pre := next(
+                (s for s in starts if i.name.startswith(s)), None)):
+            fail(f"{i} is one of the input files, and OUT writes {pre}* files beside it: "
+                 "pick a new name or folder, inputs are never overwritten")
+    guard_outputs(files, reads)
+
+
+def inputs_of_project(info: dict) -> list[Path]:
+    """Files a .tcraft project points at outside itself (bake high-poly meshes, cage, skew image)."""
+    found: list[Path] = []
+
+    def walk(v):
+        if isinstance(v, str) and v.startswith("/") and "\0" not in v:
+            found.append(Path(v).resolve())
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    walk((info.get("raw") or {}).get("bakeMeshes"))
+    return found
 
 
 def cmd_make(plan_arg: str, out: str) -> None:
     plan, info, steps = load(plan_arg)
     dst, kind = out_kind(out, plan)
+    guard(plan, info, dst, kind)
     extra = []
     if kind == "textures":
         p = {"dir": str(dst), "preset": ENGINES[plan.engine], "ts": "all", "format": plan.format}
@@ -697,11 +802,11 @@ def cmd_look(f: str, yaw: str | None) -> None:
 def cmd_render(f: str, out: str, rest: list[str]) -> None:
     src = model_arg(f)
     dst = Path(out).expanduser().resolve()
-    refuse_existing(dst)
     if dst.suffix.lower() != ".png":
         fail("render writes a .png")
     if not dst.parent.is_dir():
         fail(f"no such folder: {dst.parent}")
+    guard_outputs([dst], [] if src.startswith("builtin:") else [src])
     opts, left = settings(" " + " ".join(rest))
     chk = Problems()
     chk.keys(opts, ("yaw", "pitch", "size", "samples"), "render", "render FILE OUT.png [yaw=] [pitch=] [size=WxH] [samples=N]")
@@ -848,6 +953,7 @@ def cmd_show(plan_arg: str) -> None:
     plan.resolution = None
     steps = compile_plan(plan, info, chk)
     report(chk)
+    guard_outputs(plan.writes, plan.reads)
     for s in steps:
         try:
             app.run(s["id"], s["params"])
@@ -870,7 +976,7 @@ def cmd_do(ident: str, rest: list[str]) -> None:
 
 def cmd_shot(out: str) -> None:
     dst = Path(out).expanduser().resolve()
-    refuse_existing(dst)
+    guard_outputs([dst])
     if dst.suffix.lower() != ".png" or not dst.parent.is_dir():
         fail("shot needs OUT.png in an existing folder")
     try:

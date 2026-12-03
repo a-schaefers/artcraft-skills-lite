@@ -15,9 +15,10 @@ You texture models by writing a PLAN (a few short lines) and running the
 
 ## Rules
 
-1. Never overwrite the user's models. Always save to a new file or folder name. The tool refuses an OUT that
-   already exists; when you remake your own output after a fix (a preview, a draft), add
-   `--replace`.
+1. Never overwrite the user's models or pictures. Always save to a new file or folder name. The tool refuses
+   any file it would write (OUT, the textures in or beside it) that already exists; when you remake your own
+   output after a fix (a preview, a draft), add `--replace`. A file the plan reads (mesh, decal) is never
+   replaced, even with `--replace`: pick another OUT name or folder.
 2. Use only `texturecraft-lite`. Do not write your own Python or Blender code for textures.
 3. When `make` reports problems, fix those lines in the plan and run it again. Never
    write a program to repair a plan: rewrite the plan.

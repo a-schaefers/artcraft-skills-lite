@@ -138,6 +138,85 @@ class Headless(unittest.TestCase):
         self.assertIn("never overwritten", tc("make", f"mesh {box}\nfill color=#ffffff", box).stdout)
         self.assertIn("can't save .fbx", tc("make", "mesh cube\nfill color=#ffffff", self.tmp / "x.fbx").stdout)
 
+    def test_no_file_the_plan_reads_is_overwritten_even_with_replace(self):
+        """Every file a job writes (OUT, the textures in an OUT folder or beside a .obj/.usda, files a
+        step saves) is checked against every file the plan reads (mesh, decals, step paths) first."""
+        logo = self.tmp / "logo.png"
+        shutil.copy(FIGURE, logo)
+        before = logo.read_bytes()
+        r = tc("make", f"mesh cube resolution=512\ndecal {logo} at=front", logo, "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{logo} is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        tex = self.tmp / "tex"  # a decal where the export writes crate_Crate_albedo.png
+        tex.mkdir()
+        inside = tex / "crate_Crate_albedo.png"
+        shutil.copy(FIGURE, inside)
+        r = tc("make", f"mesh crate resolution=512\ndecal {inside} at=front\nsize 256", tex, "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("is one of the input files", r.stdout)
+        side = self.tmp / "out_Default_Height.png"  # a .obj writes OUT_<set>_*.png and OUT.mtl beside it
+        shutil.copy(FIGURE, side)
+        box = self.tmp / "box.obj"
+        box_obj(box)
+        r = tc("make", f"mesh {box} resolution=512\ndecal {side} at=front", self.tmp / "out.obj", "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{side} is one of the input files", r.stdout)
+        self.assertIn("OUT writes out_Default_* files beside it", r.stdout)
+        normal = self.tmp / "out_Default_Normal.png"  # one it surely writes
+        shutil.copy(FIGURE, normal)
+        r = tc("make", f"mesh {box}\ndecal {normal} at=front", self.tmp / "out.obj", "--replace")
+        self.assertIn(f"{normal} is one of the input files", r.stdout)
+        r = tc("make", f"mesh cube\nfill color=#ffffff\nstep resource.import path={logo}", logo, "--replace")
+        self.assertIn("is one of the input files", r.stdout)
+        kept = self.tmp / "kept.tcmat"  # a file a step saves is an output: an existing one needs --replace
+        kept.write_text("mine")
+        r = tc("make", f"mesh cube\nfill color=#ffffff\nstep material.save path={kept}", self.tmp / "p.png")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{kept} already exists", r.stdout)
+        self.assertEqual(kept.read_text(), "mine")
+        self.assertEqual(logo.read_bytes(), before)
+        self.assertEqual(inside.read_bytes(), FIGURE.read_bytes())
+        self.assertEqual(side.read_bytes(), FIGURE.read_bytes())
+        self.assertFalse((self.tmp / "out.obj").exists())
+        self.assertFalse((self.tmp / "p.png").exists())
+
+    def test_a_udim_model_names_its_textures_too(self):
+        """A UV-tiled set's planned names carry the tile (`udim_plane_Plane_BaseColor.1001.png`), yet a
+        .usda writes untiled `udim_plane_Plane_BaseColor.png` beside it: both are guarded."""
+        side = self.tmp / "udim_plane_Plane_BaseColor.png"
+        shutil.copy(FIGURE, side)
+        r = tc("make", f"mesh udim_plane resolution=512\ndecal {side} at=top", self.tmp / "out.usda", "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{side} is one of the input files", r.stdout)
+        r = tc("make", "mesh udim_plane resolution=512", self.tmp / "out.usda")  # an existing one needs --replace
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{side} already exists", r.stdout)
+        tex = self.tmp / "tex"  # a map export.plan leaves out (emission) still starts like the set's files
+        tex.mkdir()
+        inside = tex / "udim_plane_Plane_emission.1001.png"
+        shutil.copy(FIGURE, inside)
+        r = tc("make", f"mesh udim_plane resolution=512\nstep textureSet.channel.add channel=Emissive\n"
+                       f"decal {inside} at=top", tex, "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{inside} is one of the input files, and OUT writes udim_plane_Plane_* files", r.stdout)
+        self.assertEqual(side.read_bytes(), FIGURE.read_bytes())
+        self.assertEqual(inside.read_bytes(), FIGURE.read_bytes())
+        self.assertFalse((self.tmp / "out.usda").exists())
+
+    def test_odd_step_paths_are_reported_not_crashed_on(self):
+        r = tc("check", "mesh cube\nstep textureSet.meshMap.import files=5")
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        r = tc("check", 'mesh cube\nstep resource.import {"path": "a\\u0000b"}')
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("line 2: can't use the file name", r.stdout)
+        self.assertIn("NUL", r.stdout)
+        plan = self.tmp / "plan.txt"  # a plan file can hold one where a command line can't
+        plan.write_text("mesh cube\ndecal a\0b.png at=front\n")
+        r = tc("check", plan)
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        self.assertIn("line 2: decal: can't use the file name", r.stdout)
+
     def test_lookups(self):
         self.assertIn("steel_painted_rust", tc("materials", "steel").stdout)
         self.assertIn("edge_wear", tc("masks").stdout)

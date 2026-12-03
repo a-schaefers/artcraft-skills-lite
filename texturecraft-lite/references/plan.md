@@ -27,5 +27,7 @@ earlier one.
 | `step ID key=value` / `step ID {json}` | any TextureCraft command; parameter names are checked (TextureCraft itself ignores wrong names). Acts on the active set (the last one a word touched) |
 
 OUT: a folder name → textures; `.glb` `.obj` `.usda` `.usdc` `.usdz` → a textured model;
-`.png` → a preview render (960x720); `.tcraft` → a project. Not allowed as steps:
+`.png` → a preview render (960x720); `.tcraft` → a project. A `.obj` also writes `OUT.mtl` and
+`OUT_<set>_*.png` beside it, a `.usda`/`.usdc` `<model>_<set>_*.png`: keep your pictures out of that folder
+(the tool refuses to write over a file the plan reads, even with `--replace`). Not allowed as steps:
 `file.exportTextures`, `file.exportMesh`, `file.save*` (OUT decides).

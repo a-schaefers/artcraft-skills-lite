@@ -23,3 +23,7 @@
 9. **edge_wear on a smooth model covers everything.** On the built-in sphere a magenta
     `wear edge_wear` turned the whole ball magenta; `grunge` gave patches and `scratches`
     lines. Corner and cavity masks are for models with edges (crate, cube, real models).
+10. **A .usda beside a UDIM model's pictures**: a textures folder names each tile
+    (`udim_plane_Plane_BaseColor.1001.png`), but a `.usda`/`.usdc` OUT writes untiled
+    `udim_plane_Plane_BaseColor.png` (and Metallic, Normal, Roughness) next to it, over any file of
+    that name. A model turns UDIM by itself when its UVs leave tile 1001.
