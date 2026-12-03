@@ -13,7 +13,8 @@
    `bad color "teal"`. The tool turns 20 common names and `#abc` into `#rrggbb` first.
 4. **A missing font is drawn in Source Sans 3 with only a warning** (`fonts that aren't
    available are drawn in the fallback font, Source Sans 3: Comic Sans`). The tool checks
-   `font=` and `style=` against `fonts` before drawing.
+   `font=` and `style=` against `fonts` before drawing. Which fonts exist depends on the
+   install: the Flatpak sees only its own; a native VectorCraft sees your system's too.
 5. **`recolor.apply` needs a selection** (`select artwork to recolour, or give a colour
    group`); the tool selects the named objects (or everything) first.
 6. **`type.createOutlines` takes no ids** (`unknown parameter ids; the command takes no
@@ -44,9 +45,9 @@
 14. **The control token must be 64 hex characters** (`vectorcraft: control token must
     contain exactly 64 hexadecimal characters`), and every connection must send `auth` first
     (`authentication required`). `start` makes one and passes it in the environment only.
-15. **Killing the wrong PID leaves the window open**: the flatpak launcher's PID was gone
+15. **Killing the wrong PID leaves the window open**: the Flatpak launcher's PID was gone
     while bwrap and the app ran on in its process group. `quit` kills the process group of
-    the app that `start` launched, nothing found by name.
+    the app that `start` launched, nothing found by name (natively that PID is the app itself).
 16. **Text on a path hides the path** (`on=`): the path becomes the baseline and loses its
     paint. Draw a second copy if the curve should show.
 17. **Traces keep the picture's background**: a trace came out as a full grey rectangle behind

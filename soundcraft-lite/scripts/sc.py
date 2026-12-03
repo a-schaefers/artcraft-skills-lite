@@ -646,7 +646,7 @@ class Engine:
 
     def __init__(self, port: int | None = None) -> None:
         args = ["mcp"] + (["--connect", str(port)] if port else [])
-        self.mcp = Mcp(APP.flatpak(*args, command=APP.cli_name), APP)
+        self.mcp = Mcp(APP.launch(*args), APP)
         self.scratch: list[Path] = []  # folders the app writes into, removed once it has stopped
 
     def run(self, ident: str, params: dict, where: str = ""):
@@ -1358,10 +1358,10 @@ def cmd_start(file: str | None, port: int, quiet: bool) -> None:
             fail(str(e))
     (STATE / "config").mkdir(parents=True, exist_ok=True)
     log = open(STATE / "app.log", "w")
-    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp",
-                             f"--env=SOUNDCRAFT_CONFIG_DIR={STATE / 'config'}", APP.id, "--control", str(port),
-                             *(["--no-audio"] if quiet else []), *extra],
-                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    run = APP.launch("--control", str(port), *(["--no-audio"] if quiet else []), *extra, gui=True,
+                     env={"SOUNDCRAFT_CONFIG_DIR": str(STATE / "config")})  # any install's window (2026-12-03)
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            start_new_session=True)
     for _ in range(90):
         try:
             socket.create_connection(("127.0.0.1", port), timeout=1).close()

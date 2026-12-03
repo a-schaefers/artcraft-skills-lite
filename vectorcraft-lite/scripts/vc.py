@@ -265,7 +265,7 @@ class Headless:
     """One `vectorcraft-cli mcp --headless` process for the whole job."""
 
     def __init__(self) -> None:
-        self.mcp = Mcp(APP.flatpak("mcp", "--headless", command=APP.cli_name), APP)
+        self.mcp = Mcp(APP.launch("mcp", "--headless"), APP)
 
     def run(self, ident: str, params: dict | None = None):
         try:
@@ -1765,7 +1765,8 @@ def is_input(dst: Path, inputs) -> bool:
 
 
 def out_targets(outs: list[str], inputs: list[Path]) -> list[Path]:
-    """Each OUT: a known ending, in an existing folder in the sandbox, never an input (not even a link to one)."""
+    """Each OUT: a known ending, in an existing folder the app can write (the Flatpak: home and /tmp only), never
+    an input (not even a link to one)."""
     dsts = []
     for out in outs:
         dst = Path(out).expanduser().resolve()
@@ -1774,7 +1775,7 @@ def out_targets(outs: list[str], inputs: list[Path]) -> list[Path]:
         if not dst.parent.is_dir():
             fail(f"no such folder: {dst.parent}")
         if not in_sandbox(dst.parent):
-            fail(f"{dst.parent} is outside your home folder and /tmp, where the app can't write")
+            fail(f"{dst.parent} is outside your home folder and /tmp, where the VectorCraft Flatpak can't write")
         if dst.suffix.lower() not in OUTS:
             fail(f"can't save {dst.suffix or 'a file without an ending'}: use {' '.join(OUTS)}")
         dsts.append(dst)
@@ -2227,10 +2228,12 @@ def cmd_start(f: str | None, port: int) -> None:
     token = secrets.token_hex(32)
     (STATE / "control.token").write_text(token)
     os.umask(old)
-    env = {**os.environ, "VECTORCRAFT_CONTROL_TOKEN": token, "VECTORCRAFT_CONFIG_DIR": str(STATE / "config")}
+    # any install (2026-12-03): the found one's window; the token only in the environment, never argv
+    run = APP.launch("--new-instance", "--control", str(port), *extra, gui=True,
+                     env={"VECTORCRAFT_CONFIG_DIR": str(STATE / "config")},
+                     secret_env={"VECTORCRAFT_CONTROL_TOKEN": token})
     log = open(STATE / "app.log", "w")
-    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp", APP.id, "--new-instance",
-                             "--control", str(port), *extra], env=env, stdout=log, stderr=subprocess.STDOUT,
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(90):
         try:

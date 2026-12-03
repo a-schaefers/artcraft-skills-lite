@@ -1,9 +1,9 @@
-"""Tests for soundcraft-lite's sc.py, against the real SoundCraft Flatpak.
+"""Tests for soundcraft-lite's sc.py, against the real SoundCraft, any install the tool finds.
 
     python3 -m unittest tests.test_sc                    headless tests (no window)
     SC_LIVE=1 python3 -m unittest tests.test_sc          also the live-app test (opens a window, no sound)
 
-Skipped entirely when the Flatpak ai.storyteller.soundcraft isn't installed.
+Skipped entirely when SoundCraft isn't installed (tests/installs.py: the tool's own finder).
 Fixtures: tone.mp3 is 8 s of 660 Hz; colors.mp4 is 4 s with a 440 Hz tone.
 Levels are read from the saved WAV by lite.wav_levels (peak/RMS in dBFS, per time slice).
 """
@@ -25,11 +25,10 @@ FIX = ROOT / "tests" / "fixtures"
 TONE, COLORS = FIX / "tone.mp3", FIX / "colors.mp4"
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from installs import have_app, needs_app  # noqa: E402
 
 
-def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.soundcraft"], capture_output=True).returncode == 0
 
 
 def sc(*args, env=None) -> subprocess.CompletedProcess:
@@ -52,7 +51,7 @@ def frequency(path: Path, start: float, end: float) -> float:
     return crossings / (end - start)
 
 
-@unittest.skipUnless(have_app(), "SoundCraft Flatpak not installed")
+@needs_app("soundcraft")
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="sc-test-"))
@@ -513,7 +512,7 @@ class Headless(unittest.TestCase):
         self.assertIn("midi.note_add", sc("params", "midi.note_add").stdout)
 
 
-@unittest.skipUnless(have_app() and os.environ.get("SC_LIVE"), "set SC_LIVE=1 to open SoundCraft")
+@unittest.skipUnless(have_app("soundcraft") and os.environ.get("SC_LIVE"), "set SC_LIVE=1 to open SoundCraft")
 class Live(unittest.TestCase):
     def test_start_show_save_quit(self):
         tmp = Path(tempfile.mkdtemp(prefix="sc-live-"))

@@ -1,10 +1,10 @@
-"""Tests for texturecraft-lite's tc.py, against the real TextureCraft Flatpak.
+"""Tests for texturecraft-lite's tc.py, against the real TextureCraft, any install the tool finds.
 
     python3 -m unittest tests.test_tc                    headless tests (no window; needs a GPU or software adapter)
     TC_LIVE=1 python3 -m unittest tests.test_tc          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.texturecraft isn't installed. Models are TextureCraft's
-built-ins (the crate has three texture sets: Crate, Lid, Handle) and a 12-triangle box.obj written here.
+Skipped entirely when TextureCraft isn't installed (tests/installs.py: the tool's own finder). Models
+are TextureCraft's built-ins (the crate has three texture sets: Crate, Lid, Handle) and a 12-triangle box.obj written here.
 """
 import os
 import shutil
@@ -20,11 +20,10 @@ TC = ROOT / "texturecraft-lite" / "scripts" / "tc.py"
 FIGURE = ROOT / "tests" / "fixtures" / "figure.png"
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from installs import have_app, needs_app  # noqa: E402
 
 
-def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.texturecraft"], capture_output=True).returncode == 0
 
 
 def tc(*args, env=None) -> subprocess.CompletedProcess:
@@ -50,7 +49,7 @@ def box_obj(path: Path) -> None:
     path.write_text("\n".join(lines) + "\n")
 
 
-@unittest.skipUnless(have_app(), "TextureCraft Flatpak not installed")
+@needs_app("texturecraft")
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="tc-test-"))
@@ -337,18 +336,21 @@ class Headless(unittest.TestCase):
 
     def test_start_refuses_a_busy_port(self):
         """Something already listens on the port: start must not launch TextureCraft there (it would take
-        the other program for the app and send it the token). A stand-in flatpak records a launch."""
+        the other program for the app and send it the token). A stand-in app (and flatpak) records a launch,
+        whichever install start would use."""
         fake = self.tmp / "bin"
         fake.mkdir()
-        (fake / "flatpak").write_text(f"#!/bin/sh\ntouch {self.tmp / 'launched'}\n")
-        (fake / "flatpak").chmod(0o755)
+        for name in ("flatpak", "texturecraft"):
+            (fake / name).write_text(f"#!/bin/sh\ntouch {self.tmp / 'launched'}\n")
+            (fake / name).chmod(0o755)
         busy = socket.socket()
         busy.bind(("127.0.0.1", 0))
         busy.listen(4)
         self.addCleanup(busy.close)
         port = busy.getsockname()[1]
         r = tc("start", "--port", port, env={"PATH": f"{fake}:{os.environ['PATH']}",
-                                             "TEXTURECRAFT_LITE_STATE": str(self.tmp / "state")})
+                                             "TEXTURECRAFT_LITE_STATE": str(self.tmp / "state"),
+                                             "TEXTURECRAFT_LITE_GUI": str(fake / "texturecraft")})
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn(f"port {port} is busy: pick another with --port N", r.stdout)
         self.assertFalse((self.tmp / "launched").exists())
@@ -363,7 +365,7 @@ class Headless(unittest.TestCase):
         self.assertIn("crate rendered: brightness", r.stdout)
 
 
-@unittest.skipUnless(have_app() and os.environ.get("TC_LIVE"), "set TC_LIVE=1 to open TextureCraft")
+@unittest.skipUnless(have_app("texturecraft") and os.environ.get("TC_LIVE"), "set TC_LIVE=1 to open TextureCraft")
 class Live(unittest.TestCase):
     def test_start_show_shot_quit(self):
         tmp = Path(tempfile.mkdtemp(prefix="tc-live-"))

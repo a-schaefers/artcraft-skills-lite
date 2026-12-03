@@ -1,11 +1,11 @@
-"""Tests for wordcraft-lite's wc.py, against the real WordCraft Flatpak.
+"""Tests for wordcraft-lite's wc.py, against the real WordCraft, any install the tool finds.
 
     python3 -m unittest tests.test_wc                    headless tests (no window)
     WC_LIVE=1 python3 -m unittest tests.test_wc          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.wordcraft isn't installed. Fixtures are read-only: every
-test copies figure.png (400x300, grey with a green face) into its own temp folder first, and the suite
-checks the fixtures' bytes are unchanged at the end.
+Skipped entirely when WordCraft isn't installed (tests/installs.py: the tool's own finder). Fixtures
+are read-only: every test copies figure.png (400x300, grey with a green face) into its own temp folder
+first, and the suite checks the fixtures' bytes are unchanged at the end.
 """
 import hashlib
 import json
@@ -22,14 +22,12 @@ WC = ROOT / "wordcraft-lite" / "scripts" / "wc.py"
 FIXTURES = ROOT / "tests" / "fixtures"
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from installs import found, have_app, needs_app  # noqa: E402
 
-CLI = ["flatpak", "run", "--die-with-parent", "--filesystem=home", "--filesystem=/tmp", "--command=wordcraft-cli",
-       "ai.storyteller.wordcraft"]
+INSTALL = found("wordcraft")  # whichever install wc.py runs: the Flatpak, a package, a .tar.gz or an AppImage
 
 
-def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.wordcraft"], capture_output=True).returncode == 0
 
 
 def wc(*args, env=None, cwd=None) -> subprocess.CompletedProcess:
@@ -38,7 +36,8 @@ def wc(*args, env=None, cwd=None) -> subprocess.CompletedProcess:
 
 
 def inspect(path: Path) -> dict:
-    out = subprocess.run(CLI + ["inspect", str(path)], capture_output=True, text=True, check=True).stdout
+    run = INSTALL.command("inspect", str(path))
+    out = subprocess.run(run.argv, env=run.env, capture_output=True, text=True, check=True).stdout
     return json.loads(out)
 
 
@@ -46,7 +45,7 @@ def digest() -> dict:
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(FIXTURES.iterdir()) if p.is_file()}
 
 
-@unittest.skipUnless(have_app(), "WordCraft Flatpak not installed")
+@needs_app("wordcraft")
 class Headless(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -389,7 +388,7 @@ class Headless(unittest.TestCase):
         self.assertIn("page 1: brightness", r.stdout)
 
 
-@unittest.skipUnless(have_app() and os.environ.get("WC_LIVE"), "set WC_LIVE=1 to open WordCraft")
+@unittest.skipUnless(have_app("wordcraft") and os.environ.get("WC_LIVE"), "set WC_LIVE=1 to open WordCraft")
 class Live(unittest.TestCase):
     def test_start_show_save_quit(self):
         tmp = Path(tempfile.mkdtemp(prefix="wc-live-"))

@@ -1,9 +1,9 @@
-"""Tests for vectorcraft-lite's vc.py, against the real VectorCraft Flatpak.
+"""Tests for vectorcraft-lite's vc.py, against the real VectorCraft, any install the tool finds.
 
     python3 -m unittest tests.test_vc                    headless tests (no window)
     VC_LIVE=1 python3 -m unittest tests.test_vc          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.vectorcraft isn't installed.
+Skipped entirely when VectorCraft isn't installed (tests/installs.py: the tool's own finder).
 figure.png (copied into a temp folder for each test, never handed to the app itself) is the 400x300 drawing on grey #e0e0e0 (a green face in the middle, #50963c).
 """
 import json
@@ -20,6 +20,8 @@ VC = ROOT / "vectorcraft-lite" / "scripts" / "vc.py"
 FIGURE = ROOT / "tests" / "fixtures" / "figure.png"
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from installs import have_app, needs_app  # noqa: E402
 
 LOGO = """canvas 400x200
 circle 100,100 80 fill=#ff6600 name=ring
@@ -29,9 +31,6 @@ text ACME size=60 font=Inter style=SemiBold color=#222222 at=290,100
 """
 
 
-def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.vectorcraft"], capture_output=True).returncode == 0
 
 
 def vc(*args, env=None, cwd=None) -> subprocess.CompletedProcess:
@@ -59,7 +58,7 @@ def near(c, hexcol, tol=40):
     return all(abs(a - b) <= tol for a, b in zip(c[:3], want)) and c[3] > 200
 
 
-@unittest.skipUnless(have_app(), "VectorCraft Flatpak not installed")
+@needs_app("vectorcraft")
 class Headless(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -356,7 +355,7 @@ class Headless(unittest.TestCase):
         self.assertIn("figure.png (400x300 PNG): brightness", vc("look", self.figure).stdout)
 
 
-@unittest.skipUnless(have_app() and os.environ.get("VC_LIVE"), "set VC_LIVE=1 to open VectorCraft")
+@unittest.skipUnless(have_app("vectorcraft") and os.environ.get("VC_LIVE"), "set VC_LIVE=1 to open VectorCraft")
 class Live(unittest.TestCase):
     def test_start_show_do_save_quit(self):
         tmp = Path(tempfile.mkdtemp(prefix="vc-live-"))

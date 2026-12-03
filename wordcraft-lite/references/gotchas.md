@@ -29,7 +29,9 @@
 - Table cells are plain text: `**bold**` markers in a `row` are dropped, not applied.
 - A font that isn't installed is drawn with a stand-in: Georgia shows as Caladea, whose
   lines break differently (`warning: font "Georgia" is not installed here: drawn as Caladea
-  ...`). Arial, Times New Roman and Courier New get metric-compatible Liberation fonts.
+  ...`). Arial, Times New Roman and Courier New get metric-compatible Liberation fonts. That is
+  the Flatpak's font set; a native WordCraft uses your system's fonts, so `fonts` and the
+  stand-ins are what your system has.
 
 ## Layout
 
