@@ -217,7 +217,7 @@ def report(chk: Problems, then: str = "saved") -> None:
 # ---------- plan lines ----------
 
 KV = re.compile(r'\s([A-Za-z_][\w.-]*)=("(?:[^"\\]|\\.)*"|\S+)\s*$')
-LOOSE = re.compile(r'\s([A-Za-z_][\w.-]*)=(\S.*)$')  # text=AMMO 42: a value with spaces and no quotes
+LOOSE = re.compile(r'^(.*)\s([A-Za-z_][\w.-]*)=(\S.*)$')  # the LAST key= takes the rest: text=AMMO 42
 
 
 def value(v: str):
@@ -239,8 +239,10 @@ def settings(s: str) -> tuple[dict, str]:
     while True:
         if m := KV.search(s):
             opts.setdefault(m.group(1), value(m.group(2)))
-        elif m := LOOSE.search(s):  # the rest of the line after key= is its value (quotes optional)
-            opts.setdefault(m.group(1), unquote(m.group(2)))
+        elif m := LOOSE.match(s):  # the rest of the line after the last key= is its value (quotes optional)
+            opts.setdefault(m.group(2), unquote(m.group(3)))
+            s = m.group(1)
+            continue
         else:
             return opts, s
         s = s[:m.start()]
@@ -537,9 +539,8 @@ class Control:
 
 # ---------- pictures without vision ----------
 
-def decode_png(data: bytes) -> tuple[int, int, list[tuple[int, int, int]]]:
-    """8-bit grey/grey+alpha/RGB/RGBA PNG, not interlaced -> (w, h, [(r, g, b)...]); alpha is dropped
-    over black. 16-bit and palette PNGs are refused: render to 8-bit RGB first."""
+def _png_rows(data: bytes):
+    """(w, h, chans, bytes per sample, unfiltered rows) of an 8/16-bit, non-interlaced PNG."""
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise Failed("not a PNG")
     pos, idat, w = 8, b"", 0
@@ -553,15 +554,17 @@ def decode_png(data: bytes) -> tuple[int, int, list[tuple[int, int, int]]]:
             idat += body
         pos += 12 + n
     chans = {0: 1, 2: 3, 4: 2, 6: 4}.get(ctype)
-    if not w or depth != 8 or interlace or not chans:
-        raise Failed("unsupported PNG (16-bit, palette or interlaced)")
-    raw, stride = zlib.decompress(idat), w * chans
-    prev, out = bytearray(stride), []
+    if not w or depth not in (8, 16) or interlace or not chans:
+        raise Failed("unsupported PNG (palette, interlaced or under 8 bits)")
+    size = depth // 8
+    bpp = chans * size
+    raw, stride = zlib.decompress(idat), w * bpp
+    prev, rows = bytearray(stride), []
     for y in range(h):
         f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
         for i in range(stride):
-            a = line[i - chans] if i >= chans else 0
-            b, c = prev[i], prev[i - chans] if i >= chans else 0
+            a = line[i - bpp] if i >= bpp else 0
+            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
             if f == 1:
                 line[i] = (line[i] + a) & 255
             elif f == 2:
@@ -572,6 +575,16 @@ def decode_png(data: bytes) -> tuple[int, int, list[tuple[int, int, int]]]:
                 pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
                 line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
         prev = line
+        rows.append(bytes(line[::size]) if size == 2 else bytes(line))  # 16-bit: keep the high byte
+    return w, h, chans, rows
+
+
+def decode_png(data: bytes) -> tuple[int, int, list[tuple[int, int, int]]]:
+    """8/16-bit grey/grey+alpha/RGB/RGBA PNG, not interlaced -> (w, h, [(r, g, b)...]); alpha is dropped
+    over black (16-bit samples keep their high byte). Palette PNGs are refused."""
+    w, h, chans, rows = _png_rows(data)
+    out = []
+    for line in rows:
         for x in range(w):
             p = line[x * chans:(x + 1) * chans]
             if chans < 3:
@@ -586,47 +599,11 @@ def decode_png(data: bytes) -> tuple[int, int, list[tuple[int, int, int]]]:
 
 def png_alpha(data: bytes) -> float | None:
     """Fraction of fully transparent pixels in an RGBA/grey+alpha PNG (None when it has no alpha)."""
-    pos, ctype = 8, None
-    while pos < len(data):
-        n = int.from_bytes(data[pos:pos + 4], "big")
-        if data[pos + 4:pos + 8] == b"IHDR":
-            ctype = data[pos + 8 + 9]
-            break
-        pos += 12 + n
-    if ctype not in (4, 6):
+    w, h, chans, rows = _png_rows(data)
+    if chans not in (2, 4):
         return None
-    # decode again keeping alpha: reuse decode by stripping colour, cheap enough for checks
-    w, h, _ = decode_png(data)
-    raw_alpha = _alphas(data, w, h, 2 if ctype == 4 else 4)
-    return sum(1 for a in raw_alpha if a == 0) / max(1, len(raw_alpha))
-
-
-def _alphas(data: bytes, w: int, h: int, chans: int) -> list[int]:
-    pos, idat = 8, b""
-    while pos < len(data):
-        n = int.from_bytes(data[pos:pos + 4], "big")
-        if data[pos + 4:pos + 8] == b"IDAT":
-            idat += data[pos + 8:pos + 8 + n]
-        pos += 12 + n
-    raw, stride = zlib.decompress(idat), w * chans
-    prev, out = bytearray(stride), []
-    for y in range(h):
-        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
-        for i in range(stride):
-            a = line[i - chans] if i >= chans else 0
-            b, c = prev[i], prev[i - chans] if i >= chans else 0
-            if f == 1:
-                line[i] = (line[i] + a) & 255
-            elif f == 2:
-                line[i] = (line[i] + b) & 255
-            elif f == 3:
-                line[i] = (line[i] + (a + b) // 2) & 255
-            elif f == 4:
-                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
-                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
-        prev = line
-        out.extend(line[chans - 1::chans])
-    return out
+    alphas = [a for line in rows for a in line[chans - 1::chans]]
+    return sum(1 for a in alphas if a == 0) / max(1, len(alphas))
 
 
 def encode_png(w: int, h: int, px: list) -> bytes:

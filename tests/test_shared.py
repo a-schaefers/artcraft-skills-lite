@@ -49,6 +49,16 @@ class Shared(unittest.TestCase):
         px = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (10, 20, 30)]
         self.assertEqual(lite.decode_png(lite.encode_png(2, 2, px)), (2, 2, px))
 
+    def test_16_bit_and_alpha_pngs(self):
+        import zlib
+        chunk = lambda k, d: len(d).to_bytes(4, "big") + k + d + zlib.crc32(k + d).to_bytes(4, "big")  # noqa: E731
+        row = b"\x00" + bytes([0xff, 0x01, 0x80, 0x02, 0x00, 0x00, 0xff, 0xff,   # 16-bit RGBA, 2 pixels
+                                0x10, 0x00, 0x20, 0x00, 0x30, 0x00, 0x00, 0x00])
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", (2).to_bytes(4, "big") + (1).to_bytes(4, "big") + bytes([16, 6, 0, 0, 0]))
+               + chunk(b"IDAT", zlib.compress(row)) + chunk(b"IEND", b""))
+        self.assertEqual(lite.decode_png(png), (2, 1, [(255, 128, 0), (0, 0, 0)]))
+        self.assertEqual(lite.png_alpha(png), 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
