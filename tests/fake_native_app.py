@@ -3,7 +3,8 @@ temp folder, named to the tools by <APP>_LITE_INSTALL=native and <APP>_LITE_CLI/
 listens on `--control PORT`, answers every JSON line (`app.quit` ends it, unless FAKE_IGNORE_QUIT=1),
 and writes what it was started with (argv, pid, the variables asked for) to FAKE_RECORD. With
 FAKE_TOKEN_DIR it makes its own token file there, `<app>-control-<port>.token`, and logs its path, as
-CADCraft does. Tests of the tools' native start and quit use it (2026-12-03: the tools run any install).
+CADCraft does (not with FAKE_TOKEN_QUIET=1). Tests of the tools' native start and quit use it
+(2026-12-03: the tools run any install).
 
     env = fake_native_app.install(tmp, "cadcraft")   # the environment to run the tool in
 """
@@ -29,7 +30,8 @@ if os.environ.get("FAKE_TOKEN_DIR"):
     with open(path, "w") as f:
         f.write(secrets.token_hex(32))
     os.umask(old)
-    print(f"control token in {path}", file=sys.stderr, flush=True)
+    if not os.environ.get("FAKE_TOKEN_QUIET"):
+        print(f"control token in {path}", file=sys.stderr, flush=True)
 def serve(conn):  # each connection on its own thread, as the apps do: a held one blocks no other
     for line in conn.makefile("r"):
         msg = json.loads(line)

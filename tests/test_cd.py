@@ -475,7 +475,7 @@ class NativeStart(unittest.TestCase):
         return env, tmp, rec, state
 
     def test_the_app_itself_is_started_with_its_settings_folder_and_its_token_is_found(self):
-        env, tmp, rec, state = self.start("run")  # $XDG_RUNTIME_DIR, where CADCraft writes it
+        env, tmp, rec, state = self.start("run", FAKE_TOKEN_QUIET="1")  # $XDG_RUNTIME_DIR, unlogged
         self.assertEqual(rec["argv"][1:3], ["--control", str(state["port"])])
         self.assertNotIn("flatpak", " ".join(rec["argv"]))
         self.assertEqual(rec["env"]["CADCRAFT_CONFIG_DIR"], str(tmp / "state" / "config"))
