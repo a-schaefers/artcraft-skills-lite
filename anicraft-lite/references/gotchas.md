@@ -1,0 +1,21 @@
+# anicraft-lite gotchas (met in testing, AniCraft 0.3.0)
+
+1. **AniCraft adds a 2 px dark stroke to every shape by default.** The tool draws with no
+   stroke unless you give `stroke=`.
+2. **A change before its first key used to start from the drawn value.** The tool pins a
+   property's starting value at frame 1, so `fade from=0 to=100 frames=8-14` stays
+   invisible until frame 8.
+3. **One ease per property per object.** A motion tween keeps one ease curve per property:
+   two `move` lines with different eases get the last one.
+4. **Text wider than the stage is cut off silently.** `make` prints a warning with a
+   `size=` that fits; split long text into two `text` lines.
+5. **Scaling a picture before it is a symbol scales it about the stage corner** (it flew
+   off the stage). The tool turns every object into a symbol first, then places and scales
+   it about its centre.
+6. **See-through PNGs read as black in `look`** (it says how much is transparent).
+7. **`name.png` sprite sheets write `name.json` beside them.** Saving a Lottie `name.json`
+   from the same name replaces that map.
+8. **With no document, the app opens its demo** (48 frames of tweens). `start` opens an
+   empty 640x480 document instead.
+9. **The open app only writes inside one folder per connection** ("outside the folder
+   automation may write to"); `save` asks for OUT's own folder.
