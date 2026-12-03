@@ -17,14 +17,14 @@ written, then music (so `fill` knows the end), ducking, effects, track lines, st
 | ` track=NAME` | another track (e.g. `voice`); each name is one track |
 | ` volume=dB` | the clip's gain (-60..24) |
 | ` fade-in=S fade-out=S` | linear fades of exactly that length (also `fadein=`/`fadeout=`); together they must fit in the clip |
-| ` loop=N` | the clip N times in a row |
+| ` loop=N` | the clip N times in a row; `fade-in` at its start, `fade-out` at its real end |
 | ` pitch=N` | semitones up/down (-24..24), same length |
 | ` reverse=true` | backwards |
-| `silence S` | a gap on the `clips` track |
+| `silence S [track=NAME]` | a gap: what follows starts S later on every track (or only on NAME) |
 | `music FILE` | its own track `music`, from 0 (`at=` moves it); same settings as clip, but `volume=` is the track's fader |
 | ` duck=-N` | N dB quieter wherever any other track plays (0.15 s margins); `make` prints the measured drop |
 | ` under=TRACK` | duck only under that track |
-| ` fill=true` | loop it to the end of the longest other track |
+| ` fill=true` | loop it to the end of the longest other track (fades go on the whole looped sound, as with `loop=`) |
 
 ## Made sounds
 
@@ -64,5 +64,6 @@ Tones and noises go one after another on track `sfx` unless `at=` is given.
 Without `bars`, the file ends after the last sound plus the reverb/echo tail of any
 reverb or delay effect (decay + pre-delay), so tails are not cut off.
 
-Not allowed in a plan: bounce/save steps (OUT's ending decides). Track names `main` and
+Not allowed in a plan: bounce/save steps (OUT's ending decides), and steps that write a file
+the tool can't check (`file.print_score` without `path=`; `file.export_midi path=X` is fine). Track names `main` and
 `master` belong to SoundCraft.

@@ -45,3 +45,23 @@
     audio into `Audio Files/` beside it and never replaces a file there (`voice_01.wav`).
     SoundCraft doesn't expand `~` in a step's path (`FAILED ... ~/dir/t.mid`); the tool now
     passes the full path.
+17. **A looped clip is copies, and each copy keeps the fades it had.** Fading before
+    `clip.loop` made every repeat fade (music `fill=true fade-out=1` under a 7 s voice dipped
+    to -24 dB every 2 s). The tool now loops first, then fades the first copy in and the last
+    copy out; a cut-short last copy (`fill=true`) shorter than the fade-out is first joined to
+    the copy before it (`edit.consolidate`, which a `.scraft` save keeps as
+    `Audio Files/<track>_consolidated.wav`).
+18. **Some writing commands pick their own file.** `file.print_score` and
+    `file.send_to_sibelius` without `path=` wrote `/tmp/Untitled.svg` and
+    `/tmp/Untitled.musicxml` (over any file of that name), and `session.save` without one
+    writes the open session's own file: the tool refuses them without `path=`, and refuses any
+    other step that would write a file it can't check. A `path=` that is not one file name
+    (`path=5`, `path=["x.svg"]`) counts as none: SoundCraft wrote `/tmp/Untitled.svg` while
+    the tool checked `x.svg`, so a writing step's `path=` must be plain text.
+19. **`silence` once moved only the `clips` track**, so `clip a track=voice`, `silence 2`,
+    `clip b track=voice` had no gap. Now everything after a `silence` starts that much later
+    on every track (`silence 2 track=voice`: only that track).
+20. **A stopped headless bounce still finishes.** After Ctrl-C (or a time limit's kill) the
+    app, given its usual few seconds to quit, completed the bounce and wrote the half-made
+    file beside OUT after the tool had cleaned up. The tool now bounces into its own cache
+    folder, stops the app at once when a job fails or is stopped, and only then cleans up.

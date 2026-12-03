@@ -53,7 +53,7 @@ loudness -16
 
 - `clip FILE`: played one after another on track `clips` (or `track=NAME`; `at=S` puts it
   at a time). `from=` `to=` trim, `volume=` dB, `fade-in=` `fade-out=` seconds, `loop=N`,
-  `pitch=` semitones, `reverse=true`. `silence S` leaves a gap.
+  `pitch=` semitones, `reverse=true`. `silence S` leaves a gap on every track (`track=NAME`: one).
 - `music FILE`: its own track from 0. `volume=` dB, `duck=-14` makes it that much quieter
   wherever other tracks play (`under=TRACK` for one), `fill=true` loops it to the end.
   `duck=` also works on a `synth` line or a `track NAME` line (a synth bed under a voice).

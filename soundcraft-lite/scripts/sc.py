@@ -24,9 +24,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (REPLACE, App, Failed, Mcp, Problems, check_steps, did_you_mean, fail, fmt,  # noqa: E402
-                  guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report, resolve, settings,
-                  wav_levels)
+from lite import (REPLACE, App, Failed, Mcp, Problems, check_steps, command_doc, did_you_mean, fail,  # noqa: E402
+                  fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report, resolve, settings,
+                  WAV_BLOCK, wav_levels)
+from lite import step_files as lite_step_files  # noqa: E402
 
 APP = App("ai.storyteller.soundcraft", "soundcraft-cli")
 STATE = Path(os.environ.get("SOUNDCRAFT_LITE_STATE") or Path.home() / ".cache" / "soundcraft-lite")
@@ -44,6 +45,7 @@ NOTE = re.compile(r"([A-G])([#b]?)([0-8])$")  # capital letter, # or b, octave 0
 LENGTH = re.compile(r"(\d+)(?:/(\d+))?([.t]?)$")  # 1/8, 1/4. dotted, 1/8t triplet, 1, 2
 DENOMINATORS = (1, 2, 4, 8, 16, 32, 64)
 RESERVED = ("main", "master")
+PLAN_REFUSE = ("file.bounce_mix", "file.bounce_stems", "session.save", "session.save_as", "file.export")
 # `step`/`do` commands that write or read files at their path params: what they write is guarded like OUT (never
 # an input, an existing file only with --replace), what they read counts as an input.
 STEP_WRITES = {"session.save": ("path",), "session.save_as": ("path",), "session.save_copy": ("path",),
@@ -52,6 +54,15 @@ STEP_WRITES = {"session.save": ("path",), "session.save_as": ("path",), "session
                "file.export_selected_tracks_as_session": ("path",), "file.export_sibelius": ("path",),
                "file.send_to_sibelius": ("path",), "file.print_score": ("path",), "file.export_clip_groups": ("path",),
                "track.save_preset": ("path",)}
+# writing commands whose path is optional, and where they write without one (measured): a file the guard can't see
+NO_PATH = {"file.print_score": "an .svg in /tmp named after the session",
+           "file.send_to_sibelius": "a .musicxml in /tmp named after the session",
+           "session.save": "the open session's own file"}
+STEP_EXT = {"session.save": ".scraft", "session.save_as": ".scraft", "session.save_copy": ".scraft",
+            "session.save_template": ".scraft", "file.bounce_mix": ".wav", "file.export_midi": ".mid",
+            "file.export_session_text": ".txt", "file.export_selected_tracks_as_session": ".scraft",
+            "file.export_sibelius": ".musicxml", "file.send_to_sibelius": ".musicxml", "file.print_score": ".svg",
+            "file.export_clip_groups": ".scgrp", "track.save_preset": ".json"}  # for the examples in messages
 STEP_READS = {"session.open": ("path",), "file.import_audio": ("path", "paths"), "file.import_midi": ("path",),
               "file.import_video": ("path",), "file.import_clip_groups": ("path",), "file.preview_aaf": ("path",),
               "track.load_preset": ("path",), "mix.sampler_load": ("path",), "file.import_session_data": ("path",)}
@@ -60,7 +71,7 @@ STEP_READS = {"session.open": ("path",), "file.import_audio": ("path", "paths"),
 SETTINGS = {
     "clip": {"from", "to", "at", "track", "volume", "fade-in", "fade-out", "loop", "pitch", "reverse"},
     "music": {"from", "to", "at", "track", "volume", "fade-in", "fade-out", "loop", "fill", "pitch", "duck", "under"},
-    "silence": set(), "tempo": set(), "rate": set(), "bits": set(), "normalize": set(), "loudness": set(),
+    "silence": {"track"}, "tempo": set(), "rate": set(), "bits": set(), "normalize": set(), "loudness": set(),
     "bars": set(),
     "tone": {"seconds", "wave", "level", "at", "track", "fade-in", "fade-out"},
     "noise": {"seconds", "color", "level", "at", "track", "fade-in", "fade-out"},
@@ -75,7 +86,7 @@ USAGE = {
             "[pitch=SEMITONES] [reverse=true]",
     "music": "music FILE [from=] [to=] [at=0] [volume=-12] [duck=-12] [under=TRACK] [loop=N | fill=true] "
              "[fade-in=] [fade-out=]",
-    "silence": "silence SECONDS   (a gap before the next clip)",
+    "silence": "silence SECONDS [track=NAME]   (a gap: what follows starts that much later on every track, or on NAME)",
     "tempo": "tempo BPM   (once, before notes/drums)",
     "rate": "rate 44100|48000|96000   (sample rate; default 48000)",
     "bits": "bits 16|24|32f   (the saved file's bit depth; default 16)",
@@ -336,7 +347,8 @@ def prepare(text: str, base: Path, chk: Problems, live: bool = False) -> dict:
         elif word == "silence":
             s = number(_num(arg), where, "silence", chk, 0.01, 3600)
             if s:
-                spec["items"].append({"kind": "silence", "where": where, "seconds": s, "track": "clips"})
+                spec["items"].append({"kind": "silence", "where": where, "seconds": s,
+                                      "track": str(opts["track"]) if opts.get("track") is not None else None})
         elif word in ("tone", "noise"):
             spec["items"].append(generator_item(word, where, arg, opts, chk))
         elif word == "synth":
@@ -370,10 +382,50 @@ def prepare(text: str, base: Path, chk: Problems, live: bool = False) -> dict:
             spec["tracks"].append(t)
             add_duck(spec, where, arg, opts, chk, t.get("volume"))
     check_layout(spec, chk, live)
-    check_steps(spec["steps"], catalog()["commands"], chk, refuse=("file.bounce_mix", "file.bounce_stems",
-                "session.save", "session.save_as", "file.export"),
-                refuse_msg="OUT's ending decides how it is saved", lookup="soundcraft-lite commands WORD")
+    check_steps(spec["steps"], catalog()["commands"], chk, refuse=PLAN_REFUSE,
+                refuse_msg="OUT's ending decides how it is saved", lookup="soundcraft-lite commands WORD",
+                refuse_writes=False)  # step_files() guards what a known writing step writes as an output
+    check_step_writes(spec["steps"], chk, plan_inputs(spec, steps=False), skip=PLAN_REFUSE)
     return spec
+
+
+def check_step_writes(steps: list[dict], chk: Problems, inputs: list[Path], skip=()) -> None:
+    """Steps that write a file the guard can't check: a known writing command (STEP_WRITES) without its path,
+    or any other command lite.step_files() says writes or changes a file (its name, its description, or a
+    path= it names). A known writing command with its path is guarded like OUT (guard)."""
+    cmds = catalog()["commands"]
+    for s in steps:
+        ident, where = s["id"], s["_where"]
+        if ident not in cmds or any(ident == r for r in skip):
+            continue  # reported by check_steps
+        params = s["params"] if isinstance(s["params"], dict) else {}
+        if ident in STEP_WRITES:
+            # only a file name can be guarded: SoundCraft treats any other value (5, [x.svg], {}) as no path at
+            # all and, for the NO_PATH commands, writes its default file instead (measured: /tmp/Untitled.svg)
+            bad = [k for k in STEP_WRITES[ident] if k in params and not file_name(params[k])]
+            if bad:
+                k = bad[0]
+                what = "folder" if k == "dir" else "file"
+                msg = (f"{k}= must be one {what} name, such as {k}=~/Music/out{STEP_EXT.get(ident, '')}, "
+                       f"not {json.dumps(params[k])}")
+                if ident in NO_PATH:
+                    msg += f": with anything else SoundCraft writes {NO_PATH[ident]}, a file the tool can't check"
+                chk.add(where, msg)
+            elif ident in NO_PATH and not any(file_name(params.get(k)) for k in STEP_WRITES[ident]):
+                chk.add(where, f'leave out "{ident}" or give it path=FILE: without one SoundCraft writes '
+                               f"{NO_PATH[ident]}, a file the tool can't check")
+            continue
+        if ident in STEP_READS:
+            continue
+        why = lite_step_files(ident, params, command_doc(cmds[ident]), inputs).writes
+        if why:
+            chk.add(where, f'leave out "{ident}": {why}; only OUT and the path= of a known writing step '
+                           "(soundcraft-lite gotchas: file.export_midi path=...) are written")
+
+
+def file_name(v) -> bool:
+    """A value a step's path param can be guarded as: a non-blank string."""
+    return isinstance(v, str) and bool(v.strip())
 
 
 def _num(s: str):
@@ -536,7 +588,7 @@ def check_layout(spec, chk, live=False):
     """Track names: no clash between kinds, no reserved names; duck/under/effect/track targets exist."""
     kinds = {}
     for it in spec["items"]:
-        if it["kind"] in ("notes", "drums"):
+        if it["kind"] in ("notes", "drums", "silence"):
             continue
         t = it["track"]
         if t.lower() in RESERVED:
@@ -546,6 +598,10 @@ def check_layout(spec, chk, live=False):
             chk.add(it["where"], f'track "{t}" is a synth: give this line another track=')
         kinds.setdefault(t, k)
     names = set(kinds) | set(spec["synths"])
+    for it in spec["items"]:
+        if it["kind"] == "silence" and it["track"] is not None and it["track"] not in names and not live:
+            chk.add(it["where"], f'silence: no track "{it["track"]}"{did_you_mean(it["track"], names)} '
+                                 f'(tracks: {", ".join(sorted(names)) or "none yet"})')
     for d in spec["ducks"]:
         if d["track"] not in names and not live:
             chk.add(d["where"], f'duck: no track "{d["track"]}"{did_you_mean(d["track"], names)}')
@@ -577,6 +633,7 @@ class Engine:
     def __init__(self, port: int | None = None) -> None:
         args = ["mcp"] + (["--connect", str(port)] if port else [])
         self.mcp = Mcp(APP.flatpak(*args, command=APP.cli_name), APP)
+        self.scratch: list[Path] = []  # folders the app writes into, removed once it has stopped
 
     def run(self, ident: str, params: dict, where: str = ""):
         try:
@@ -586,12 +643,20 @@ class Engine:
             print("nothing was saved; fix that line and run again.")
             sys.exit(1)
 
-    def close(self) -> None:
+    def close(self, kill: bool = False) -> None:
+        """End the server, then remove its scratch folders. kill=True (the job failed or was stopped) ends it
+        at once: given time, a headless app finishes the bounce it is in and writes the file after all."""
         try:
-            self.mcp.proc.stdin.close()
+            if kill:
+                self.mcp.proc.kill()
+            else:
+                self.mcp.proc.stdin.close()
             self.mcp.proc.wait(timeout=10)
         except (OSError, subprocess.TimeoutExpired):
             self.mcp.proc.kill()
+            self.mcp.proc.wait()
+        for d in self.scratch:
+            shutil.rmtree(d, True)
 
 
 class Build:
@@ -599,6 +664,7 @@ class Build:
         self.eng, self.spec, self.rate = eng, spec, spec["rate"]
         self.tracks: dict[str, int] = {}   # name -> id
         self.cursor: dict[str, float] = {}  # name -> end of the last thing placed (s)
+        self.floor = 0.0                    # where a track not used yet starts: the silence lines so far
         self.ranges: dict[str, list] = {}   # name -> [(start, end)] of audio placed
         self.slots: dict[str, int] = {}
         self.master: int | None = None
@@ -633,8 +699,21 @@ class Build:
             if instrument:
                 p["instrument"] = instrument
             self.tracks[name] = self.run("track.new", p, where)["tracks"][0]
-            self.cursor.setdefault(name, 0.0)
+            self.cursor.setdefault(name, self.floor)
         return self.tracks[name]
+
+    def start(self, name: str) -> float:
+        """Where the next unplaced thing on a track goes: after its last one (or the silences so far)."""
+        return self.cursor.get(name, self.floor)
+
+    def silence(self, it: dict) -> None:
+        """A gap: on the named track, or on every track (and on those not used yet)."""
+        if it["track"] is not None:
+            self.cursor[it["track"]] = self.start(it["track"]) + it["seconds"]
+            return
+        self.floor += it["seconds"]
+        for name in self.cursor:
+            self.cursor[name] += it["seconds"]
 
     def build(self) -> None:
         sp = self.spec
@@ -653,7 +732,7 @@ class Build:
             if it["kind"] in ("clip",):
                 self.media(it)
             elif it["kind"] == "silence":
-                self.cursor["clips"] = self.cursor.get("clips", 0.0) + it["seconds"]
+                self.silence(it)
             elif it["kind"] in ("tone", "noise"):
                 self.generate(it)
             elif it["kind"] in ("notes", "drums"):
@@ -673,7 +752,7 @@ class Build:
         """Where the saved file ends: exactly `bars` bars, or the last sound plus any reverb/echo tail."""
         if self.spec.get("bars"):
             return self.spec["bars"] * 4 * 60 / (self.spec.get("tempo") or 120)
-        return max([0.0] + list(self.cursor.values())) + self.tail()
+        return max([self.floor] + list(self.cursor.values())) + self.tail()
 
     def tail(self) -> float:
         plugs, t = catalog()["plugins"], 0.0
@@ -691,7 +770,7 @@ class Build:
     def media(self, it: dict) -> None:
         w = it["where"]
         tid = self.track(it["track"], "audio", w)
-        pos = it["at"] if it["at"] is not None else self.cursor.get(it["track"], 0.0)
+        pos = it["at"] if it["at"] is not None else self.start(it["track"])
         r = self.run("file.import_audio", {"path": it["path"], "track": tid, "new_tracks": False, "at": sec(pos)}, w)
         clip = r["imported"][0]["clip"]
         length = it["to"] - it["from"]
@@ -708,7 +787,6 @@ class Build:
             self.run("clip.gain", {"clips": [clip], "db": it["volume"]}, w)
         if it["kind"] == "music" and it["volume"] is not None:
             self.run("mix.volume", {"tracks": [tid], "db": it["volume"]}, w)
-        self.fades(clip, length, it, w)
         count = int(it["loop"] or 1)
         if it["fill"]:
             other = max([0.0] + [v for k, v in self.cursor.items() if k != it["track"]])
@@ -720,26 +798,55 @@ class Build:
             if count > 1:
                 self.run("clip.loop", {"clips": [clip], "count": count}, w)
             end = pos + length * count
+        if count > 1:
+            self.loop_fades(tid, pos, end, it, w)
+        else:
+            self.fades(clip, it, w)
         self.cursor[it["track"]] = max(self.cursor.get(it["track"], 0.0), end)
         self.ranges.setdefault(it["track"], []).append((pos, end))
 
-    def fades(self, clip, length, it, w):
-        for side, key in (("in", "fade_in"), ("out", "fade_out")):
+    def fades(self, clip, it, w, sides=("in", "out")):
+        for side in sides:
+            key = "fade_" + side
             if it.get(key):  # linear: the level falls evenly over the whole fade
                 self.run("edit.fades_create", {"clip": clip, "side": side, "length": int(it[key] * self.rate),
                                                "shape": "linear"}, w)
 
+    def pieces(self, tid: int, pos: float, end: float) -> list[dict]:
+        """The clips on a track between pos and end (s), in order: a looped clip is its copies, side by side."""
+        inspect = self.run("session.inspect", {"detail": "summary"}, "loop")
+        clips = next((t.get("clips") or [] for t in inspect.get("tracks", []) if t["id"] == tid), [])
+        lo, hi = round(pos * self.rate) - 1, round(end * self.rate) + 1
+        return sorted((c for c in clips if c["start"] >= lo and c["end"] <= hi), key=lambda c: c["start"])
+
+    def loop_fades(self, tid: int, pos: float, end: float, it: dict, w: str) -> None:
+        """Fades on a looped clip go on the whole sound, not on each repeat: the fade-in on the first copy,
+        the fade-out on the last. A last copy cut short (fill=true) and shorter than the fade-out is first
+        joined to the copy before it (edit.consolidate), so the fade runs its whole length."""
+        if not (it.get("fade_in") or it.get("fade_out")):
+            return
+        got = self.pieces(tid, pos, end)
+        if not got:
+            fail(f"{w}: the looped clip is not on its track (SoundCraft moved it?)")
+        last = got[-1]
+        if it.get("fade_out") and last["end"] - last["start"] < it["fade_out"] * self.rate and len(got) > 1:
+            self.run("edit.consolidate", {"tracks": [tid], "start": sec(got[-2]["start"] / self.rate),
+                                          "end": sec(last["end"] / self.rate)}, w)
+            got = self.pieces(tid, pos, end)
+        self.fades(got[0]["id"], it, w, ("in",))
+        self.fades(got[-1]["id"], it, w, ("out",))
+
     def generate(self, it: dict) -> None:
         w = it["where"]
         tid = self.track(it["track"], "audio", w)
-        pos = it["at"] if it["at"] is not None else self.cursor.get(it["track"], 0.0)
+        pos = it["at"] if it["at"] is not None else self.start(it["track"])
         r = self.run("audiosuite.process", {"process": "signal_generator", "tracks": [tid], "start": sec(pos),
                                             "end": sec(pos + it["seconds"]),
                                             "params": {"waveform": it["wave"], "freq": it["freq"],
                                                        "level": it["level"]}}, w)
         clips = r.get("clips") or []
         if clips:
-            self.fades(clips[0], it["seconds"], it, w)
+            self.fades(clips[0], it, w)
         self.cursor[it["track"]] = max(self.cursor.get(it["track"], 0.0), pos + it["seconds"])
         self.ranges.setdefault(it["track"], []).append((pos, pos + it["seconds"]))
 
@@ -748,7 +855,7 @@ class Build:
         tid = self.tracks[name]
         bpm = self.spec["tempo"] or 120
         tick = 60 / bpm / PPQ
-        pos = it["at"] if it["at"] is not None else self.cursor.get(name, 0.0)
+        pos = it["at"] if it["at"] is not None else self.start(name)
         total = it["ticks"] * it["repeat"]
         r = self.run("midi.new_clip", {"track": tid, "start": sec(pos), "length": sec(max(total, 1) * tick)}, w)
         clip = r["clip"]
@@ -849,22 +956,35 @@ def save_mix(build: Build, dst: Path, spec: dict) -> None:
     if dst.suffix.lower() in VIA_FFMPEG and not shutil.which("ffmpeg"):
         fail(f"SoundCraft saves .wav .flac .aif only, and ffmpeg (needed for {dst.suffix}) is not installed: "
              "save .wav or .flac instead")
+    # SoundCraft bounces only into a scratch folder of ours, never beside OUT: a bounce it is still writing
+    # when the job fails or is stopped (Ctrl-C, a time limit) can land only there. The finished file is moved
+    # (or ffmpeg writes) to a hidden name beside OUT, renamed to OUT on success and removed on every failure:
+    # nothing half-written is left in the user's folder.
     tmpdir = Path(tempfile.mkdtemp(dir=state_tmp()))
+    build.eng.scratch.append(tmpdir)
+    hidden = dst.with_name("." + dst.name + ".part" + dst.suffix)
     try:
-        wav = dst if dst.suffix.lower() in NATIVE else tmpdir / "mix.wav"
-        part = wav.with_name("." + wav.name + ".part" + wav.suffix)
+        native = dst.suffix.lower() in NATIVE
+        part = tmpdir / ("mix" + (dst.suffix if native else ".wav"))
         res = bounce(build, part, spec, spec["normalize"])
         if spec["loudness"] is not None:
             res = reach_loudness(build, part, spec, res)
         if not part.exists():
             fail(f"SoundCraft reported success but {part} is not there")
-        part.replace(wav)
-        if wav != dst:
-            r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), str(dst)], capture_output=True, text=True)
-            if r.returncode or not dst.exists():
+        if native:
+            try:
+                part.replace(hidden)
+            except OSError:  # another file system (the cache and OUT's folder): copy
+                shutil.copyfile(part, hidden)
+        else:
+            r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(part), str(hidden)], capture_output=True,
+                               text=True)
+            if r.returncode or not hidden.exists():
                 fail(f"ffmpeg could not write {dst.name}: {(r.stderr.strip().splitlines() or ['?'])[-1]}")
+        hidden.replace(dst)
     finally:
         shutil.rmtree(tmpdir, True)
+        hidden.unlink(missing_ok=True)
     loud = f"loudness {res['lufs']:.1f} LUFS" if res["lufs"] > -100 else "too short to measure loudness (normal for short sounds)"
     if dst.suffix.lower() in VIA_FFMPEG:
         loud += f", measured before {dst.suffix} encoding, which can move it a few tenths"
@@ -922,6 +1042,11 @@ def step_files(steps: list[dict]) -> tuple[list[Path], list[Path]]:
     reads, writes = [], []
     for s in steps:
         params = s.get("params") or {}
+        if s["id"] not in STEP_READS and s["id"] not in STEP_WRITES and isinstance(params, dict):
+            # any other command that reads files (lite.step_files): the existing ones it names are inputs too
+            doc = command_doc(catalog()["commands"].get(s["id"]))
+            reads.extend(f for f in lite_step_files(s["id"], params, doc).reads if f not in reads)
+            continue
         for table, into in ((STEP_READS, reads), (STEP_WRITES, writes)):
             for key in table.get(s["id"], ()):
                 v = params.get(key)
@@ -934,10 +1059,10 @@ def step_files(steps: list[dict]) -> tuple[list[Path], list[Path]]:
     return reads, writes
 
 
-def plan_inputs(spec: dict) -> list[Path]:
-    """Every file the plan reads: clips, music, sampler sounds, and what step lines import."""
+def plan_inputs(spec: dict, steps: bool = True) -> list[Path]:
+    """Every file the plan reads: clips, music, sampler sounds, and (steps=True) what step lines import."""
     return [Path(p) for p in spec["files"]] + [Path(s["file"]) for s in spec["synths"].values() if s["file"]] + \
-        step_files(spec["steps"])[0]
+        (step_files(spec["steps"])[0] if steps else [])
 
 
 def guard(targets: list, inputs: list[Path], steps: list[dict] = ()) -> None:
@@ -955,32 +1080,48 @@ def cmd_make(plan: str, out: str) -> None:
     spec = load(plan)
     guard([Path(out)], plan_inputs(spec), spec["steps"])
     dst = out_path(out, plan_inputs(spec), KINDS)
-    eng = Engine()
+    eng, done = Engine(), False
     try:
         eng.run("session.new", {"sample_rate": spec["rate"]}, "rate")
         b = Build(eng, spec)
         b.build()
         save_mix(b, dst, spec)
+        done = True
         for track, regions in b.ducked:
             duck_report(b, track, regions)
     finally:
-        eng.close()
+        eng.close(kill=not done)
 
 
 def span_db(path: Path, spans: list) -> float | None:
-    """RMS level (dBFS) of a 16-bit WAV over [(start, end)] seconds; None when the spans hold no samples."""
+    """RMS level (dBFS) of a 16-bit WAV over [(start, end)] seconds, every channel's samples counted; None when
+    the spans hold no samples. Only the spans are read, WAV_BLOCK frames at a time: a long mix costs little."""
+    import array
     import math
+    import operator
     import wave
+    total, count = 0, 0
     with wave.open(str(path), "rb") as f:
         rate, ch, width, n = f.getframerate(), f.getnchannels(), f.getsampwidth(), f.getnframes()
-        raw = f.readframes(n)
-    total, count, frame = 0.0, 0, ch * width
-    for a, b in spans:
-        lo, hi = max(0, int(a * rate)), min(n, int(b * rate))
-        for i in range(lo * frame, hi * frame, width):
-            v = int.from_bytes(raw[i:i + width], "little", signed=True)
-            total += v * v
-            count += 1
+        if width != 2:
+            raise Failed(f"{path.name}: the duck check reads 16-bit WAV, not {8 * width}-bit")
+        for a, b in spans:
+            lo, hi = max(0, int(a * rate)), min(n, int(b * rate))
+            if lo >= hi:
+                continue
+            f.setpos(lo)
+            left = hi - lo
+            while left > 0:
+                raw = f.readframes(min(left, WAV_BLOCK))
+                if not raw:
+                    break
+                got = array.array("h")
+                got.frombytes(raw[:len(raw) - len(raw) % 2])
+                if sys.byteorder == "big":
+                    got.byteswap()
+                total += sum(map(operator.mul, got, got))
+                count += len(got)
+                left -= len(raw) // (ch * width)
     if not count:
         return None
     r = math.sqrt(total / count) / 2 ** (8 * width - 1)
@@ -1242,7 +1383,8 @@ def cmd_do(ident: str, rest: list[str]) -> None:
     chk = Problems()
     s = parse_step("do", " ".join([ident, *rest]), chk)
     if s:
-        check_steps([s], catalog()["commands"], chk, lookup="soundcraft-lite commands WORD")
+        check_steps([s], catalog()["commands"], chk, lookup="soundcraft-lite commands WORD", refuse_writes=False)
+        check_step_writes([s], chk, opened())
     report(chk, then="run")
     guard([], opened(), [s])
     eng = live_engine()
@@ -1303,6 +1445,8 @@ def main(argv: list[str]) -> None:
         fail(f"{cmd} needs {need[cmd]} argument(s); run soundcraft-lite with no arguments for help")
     if cmd == "make":
         args = plan_and_out(args, plan_first=True)  # either order works
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # a time limit's kill runs the clean-ups, as Ctrl-C does
+        signal.signal(sig, stopped)
     try:
         if cmd == "levels":
             n = int(args[1]) if len(args) > 1 and args[1].isdigit() else 12
@@ -1316,6 +1460,13 @@ def main(argv: list[str]) -> None:
          "save": lambda: cmd_save(args[0]), "quit": cmd_quit}[cmd]()
     except Failed as e:
         fail(str(e))
+    except KeyboardInterrupt:
+        print(f"stopped before {cmd} finished" + (": nothing was saved" if cmd in ("make", "save") else ""))
+        sys.exit(1)
+
+
+def stopped(signum, frame) -> None:
+    raise KeyboardInterrupt
 
 
 if __name__ == "__main__":

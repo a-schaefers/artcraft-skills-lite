@@ -10,9 +10,11 @@ Levels are read from the saved WAV by lite.wav_levels (peak/RMS in dBFS, per tim
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import wave
 from pathlib import Path
@@ -80,13 +82,77 @@ class Headless(unittest.TestCase):
         self.assertAlmostEqual(frequency(out, 0.5, 2.5), 660, delta=15)
         self.assertAlmostEqual(frequency(out, 4.2, 5.8), 440, delta=15)
 
-    def test_fades_ramp_and_loop_repeats(self):
+    def test_a_looped_clip_fades_once_in_at_the_start_and_out_at_the_end(self):
         out = self.make(f"clip {TONE} to=2 loop=3 fade-in=1 fade-out=1")
         lv = lite.wav_levels(out, 12)
         self.assertAlmostEqual(lv["seconds"], 6, delta=0.05)
-        s = lv["slices_db"]
+        s = lv["slices_db"]  # 0.5 s each
         self.assertLess(s[0], s[1] - 3)  # 0-0.5 s quieter than 0.5-1 s: fading in
-        self.assertLess(s[3] - 0.5, s[2] + 10)
+        self.assertLess(max(s[2:10]) - min(s[2:10]), 1, s)  # 1-5 s level: no dip where a repeat starts (2 s, 4 s)
+        self.assertLess(s[11], s[9] - 6, s)  # the one fade-out, at the end
+
+    def test_filled_music_fades_out_at_the_real_end_only(self):
+        """fill=true under a 7 s voice: the 2 s music repeats 3.5 times; its fade-out (longer than the
+        cut-short last repeat) is at 5.5-7 s, and nowhere before."""
+        out = self.make(f"clip {TONE} to=7 track=voice\nmusic {TONE} to=2 fill=true fade-in=0.5 fade-out=1.5\n"
+                        "track voice mute=true")
+        lv = lite.wav_levels(out, 14)
+        self.assertAlmostEqual(lv["seconds"], 7, delta=0.05)
+        s = lv["slices_db"]  # 0.5 s each
+        self.assertLess(s[0], s[1] - 3, s)  # fading in
+        self.assertLess(max(s[1:11]) - min(s[1:11]), 1, s)  # 0.5-5.5 s level
+        self.assertTrue(s[10] > s[11] > s[12] > s[13], s)  # fading out to the end
+        self.assertLess(s[13], s[10] - 10, s)
+
+    def test_a_failed_save_leaves_no_part_file_behind(self):
+        out = self.tmp / "quiet.wav"
+        r = sc("make", "tone 440 seconds=1 level=-96\nloudness -14", out)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("the mix is silent", r.stdout)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), [])
+
+    def test_a_stopped_save_leaves_nothing_in_the_user_s_folder(self):
+        """Ctrl-C (SIGINT) or a time limit's SIGTERM in the middle of a 600 s bounce: the app is stopped, and
+        neither OUT, its hidden name nor the app's own temp file is left, then or a few seconds later (the app
+        used to finish the bounce after the tool's clean-up and write .long.wav.part.wav)."""
+        folder, state = self.tmp / "out", self.tmp / "state"
+        folder.mkdir()
+        plan = "tone 440 seconds=600\neffect room_reverb on=sfx\nloudness -14"
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            p = subprocess.Popen([sys.executable, str(SC), "make", plan, str(folder / "long.wav")], text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env={**os.environ, "SOUNDCRAFT_LITE_STATE": str(state)})
+            self.addCleanup(lambda p=p: p.poll() is None and (p.kill(), p.wait()))
+            t = time.time()
+            while time.time() - t < 120 and p.poll() is None and not any(
+                    f.is_file() for d in (folder, state / "tmp") if d.exists() for f in d.rglob("*")):
+                time.sleep(0.02)  # until the bounce is being written
+            time.sleep(0.3)
+            p.send_signal(sig)
+            out, err = p.communicate(timeout=60)
+            time.sleep(4)
+            self.assertEqual(sorted(f.name for f in folder.iterdir()), [], sig)
+            self.assertEqual(sorted(str(f) for f in (state / "tmp").rglob("*")), [], sig)
+            self.assertEqual(p.returncode, 1, out + err)
+            self.assertIn("stopped before make finished: nothing was saved", out)
+            self.assertEqual(err, "")
+
+    def test_silence_leaves_a_gap_on_every_track(self):
+        out = self.make(f"clip {TONE} to=1 track=voice\nsilence 2\nclip {TONE} to=1 track=voice")
+        lv = lite.wav_levels(out, 4)
+        self.assertAlmostEqual(lv["seconds"], 4, delta=0.05)
+        s = lv["slices_db"]
+        self.assertGreater(s[0], -40, s)
+        self.assertLess(max(s[1:3]), -80, s)  # 1-3 s: the gap
+        self.assertGreater(s[3], -40, s)
+        # silence track=NAME moves only that track: the second tone still follows the first at once (2 s in
+        # all), and the voice clip waits 1 s (0-1 s is the first tone alone)
+        out = self.make(f"tone 440 seconds=1\nsilence 1 track=voice\ntone 880 seconds=1\nclip {TONE} to=1 track=voice",
+                        "t.wav")
+        self.assertAlmostEqual(lite.wav_levels(out)["seconds"], 2, delta=0.05)
+        self.assertAlmostEqual(frequency(out, 0.1, 0.9), 440, delta=15)
+        r = sc("check", f"clip {TONE} to=1\nsilence 1 track=voise")
+        self.assertIn('silence: no track "voise"', r.stdout)
 
     def test_music_ducks_under_the_voice(self):
         out = self.make(f"clip {COLORS} at=2 to=2 track=voice\nmusic {TONE} volume=-6 duck=-20 under=voice")
@@ -229,6 +295,93 @@ class Headless(unittest.TestCase):
         self.assertEqual(mine.read_text(), "mine")
         self.assertFalse(out.exists())
 
+    def test_steps_that_write_where_the_tool_cant_check_are_refused(self):
+        """file.print_score without path= wrote /tmp/Untitled.svg (over any file of that name); a command with
+        no table entry is judged by lite.step_files; a normal raw step and a guarded export still run."""
+        r = sc("check", "synth s\nnotes s C4\nstep file.print_score\nstep file.send_to_sibelius tracks=[1]\n"
+                        "step setup.disk_allocation path=~/sc-lite-rec-x\nstep file.export_session_text")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAILED: 3 problem(s)", r.stdout)
+        self.assertIn('line 3: leave out "file.print_score" or give it path=FILE: without one SoundCraft writes '
+                      "an .svg in /tmp named after the session", r.stdout)
+        self.assertIn('line 4: leave out "file.send_to_sibelius" or give it path=FILE: without one SoundCraft '
+                      "writes a .musicxml in /tmp named after the session", r.stdout)
+        self.assertIn('line 5: leave out "setup.disk_allocation": path=~/sc-lite-rec-x names a file that doesn\'t '
+                      "exist yet, so the step would write it; only OUT and the path= of a known writing step "
+                      "(soundcraft-lite gotchas: file.export_midi path=...) are written", r.stdout)
+        out = self.make('tone 440 seconds=3 level=-6\nstep automation.write_range track=1 param=volume '
+                        'start={"seconds":1} end={"seconds":2} value=-40')
+        s = slices(out, 6)
+        self.assertLess(s[2], s[0] - 30, s)  # 1-1.5 s turned down by the step
+        mid = self.tmp / "t.mid"
+        self.make(f"synth s\nnotes s C4\nstep file.export_midi path={mid}", "m.wav")
+        self.assertTrue(mid.exists())
+
+    def test_a_writing_step_s_path_must_be_a_file_name(self):
+        """path=5 or path=[x.svg] is no path to SoundCraft: file.print_score then wrote /tmp/Untitled.svg (over
+        any file of that name) while the guard checked x.svg. Only a non-blank string passes."""
+        svg = self.tmp / "x.svg"
+        r = sc("check", f'synth s\nnotes s C4\nstep file.print_score path=5\nstep file.print_score path=["{svg}"]\n'
+                        'step file.send_to_sibelius path={"path":5}\nstep file.export_midi path=7\n'
+                        'step file.print_score path="  "\nstep file.export_session_text path=[1,2]')
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAILED: 6 problem(s)", r.stdout)
+        tail = ": with anything else SoundCraft writes an .svg in /tmp named after the session, a file the tool can't check"
+        self.assertIn(f"line 3: path= must be one file name, such as path=~/Music/out.svg, not 5{tail}", r.stdout)
+        self.assertIn(f'line 4: path= must be one file name, such as path=~/Music/out.svg, not ["{svg}"]{tail}',
+                      r.stdout)
+        self.assertIn('line 5: path= must be one file name, such as path=~/Music/out.musicxml, not {"path": 5}: '
+                      "with anything else SoundCraft writes a .musicxml in /tmp", r.stdout)
+        self.assertIn("line 6: path= must be one file name, such as path=~/Music/out.mid, not 7\n", r.stdout)
+        self.assertIn(f'line 7: path= must be one file name, such as path=~/Music/out.svg, not "  "{tail}', r.stdout)
+        self.assertIn("line 8: path= must be one file name, such as path=~/Music/out.txt, not [1, 2]", r.stdout)
+        # a file name still runs, and is written where the guard looked
+        self.make(f"synth s\nnotes s C4\nstep file.print_score path={svg}", "p.wav")
+        self.assertTrue(svg.read_text().lstrip().startswith("<"))
+
+    def test_a_reading_step_s_existing_files_count_as_inputs(self):
+        sys.path.insert(0, str(SC.parent))
+        import sc as scmod
+        steps = [{"id": "file.import_aaf", "params": {"plan": "{}", "media_dir": str(self.tmp), "selected": [0]}}]
+        reads, writes = scmod.step_files(steps)
+        self.assertEqual((reads, writes), ([self.tmp.resolve()], []))
+
+    def test_live_do_never_saves_over_the_open_session(self):
+        """No window: `do session.save` (no path) would write the open session's own file; it is refused before
+        any command reaches the app."""
+        state, sess = self.tmp / "state", self.tmp / "song.scraft"
+        state.mkdir()
+        sys.path.insert(0, str(SC.parent))
+        import sc as scmod
+        calls = []
+
+        class OpenApp:
+            def run(self, ident, params, where=""):
+                calls.append(ident)
+                return {"path": str(sess), "sources": [], "sample_rate": 48000, "tracks": []}
+
+            def close(self):
+                pass
+
+        old = scmod.STATE, scmod.live_engine
+        self.addCleanup(lambda: (setattr(scmod, "STATE", old[0]), setattr(scmod, "live_engine", old[1])))
+        scmod.STATE, scmod.live_engine = state, OpenApp
+        scmod.write_state(1, 0, [sess])
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+            scmod.cmd_do("session.save", [])
+        self.assertIn('leave out "session.save" or give it path=FILE: without one SoundCraft writes the open '
+                      "session's own file", buf.getvalue())
+        for value in ("5", '["x.scraft"]', "{}", "false"):  # not a file name: SoundCraft saves over the session
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+                scmod.cmd_do("session.save", [f"path={value}"])
+            self.assertIn("path= must be one file name, such as path=~/Music/out.scraft, not ", buf.getvalue())
+            self.assertIn("with anything else SoundCraft writes the open session's own file", buf.getvalue())
+        self.assertEqual(calls, [])
+
     def test_live_save_never_overwrites_what_the_open_session_reads(self):
         """No window: a state folder that says start opened FILE; save refuses FILE before any app is asked,
         and the open session's own file and sources count as inputs too."""
@@ -297,6 +450,33 @@ class Headless(unittest.TestCase):
         self.assertEqual(writes, [Path.home() / "sc-x" / "t.mid"])
         self.assertEqual(steps[0]["params"]["path"], str(Path.home() / "sc-x" / "t.mid"))
         self.assertEqual(steps[1]["params"]["paths"], [str(Path.cwd() / "rel.wav")])
+
+    def test_the_duck_check_reads_a_long_mix_in_blocks(self):
+        """span_db (make's duck report) on a 60 s mix: exact levels, without holding the file in memory
+        (it read all of it at once: 130 MB and 8 s for a 10-minute mix)."""
+        import array
+        import tracemalloc
+        sys.path.insert(0, str(SC.parent))
+        import sc as scmod
+        wav_path = self.tmp / "long.wav"
+        with wave.open(str(wav_path), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(48000)
+            loud = array.array("h", [8192, -8192] * 48000).tobytes()  # RMS 0.25 of full scale: -12.04 dB
+            for i in range(60):
+                w.writeframes(loud if i < 30 else bytes(len(loud)))
+        tracemalloc.start()
+        try:
+            got = [scmod.span_db(wav_path, sp) for sp in ([(1, 29)], [(31, 59)], [(0, 30), (30, 60)], [(70, 80)])]
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertAlmostEqual(got[0], 20 * math.log10(0.25), places=6)
+        self.assertEqual(got[1], -120.0)
+        self.assertAlmostEqual(got[2], 20 * math.log10(math.sqrt(0.0625 / 2)), places=6)
+        self.assertIsNone(got[3])  # past the end: no samples
+        self.assertLess(peak, 4 << 20)  # the file is 11.5 MB
 
     def test_lookups(self):
         self.assertIn("decay: 0.1 to 20", sc("effects", "room_reverb").stdout)
