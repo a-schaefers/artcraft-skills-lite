@@ -32,7 +32,7 @@ from pathlib import Path, PurePosixPath
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (REPLACE, App, Failed, Mcp, Problems, decode_png, did_you_mean, fail, guard_outputs,  # noqa: E402
-                  parse_step, plan_lines, read_plan_text, report, resolve, settings)
+                  parse_step, plan_lines, read_plan_text, report, resolve, settings, step_files)
 
 APP = App("ai.storyteller.craft-anything", "craft-anything-cli")
 STATE = Path(os.environ.get("CRAFT_ANYTHING_LITE_STATE") or Path.home() / ".cache" / "craft-anything-lite")
@@ -356,11 +356,26 @@ REFUSED = {
         "it installs engines or changes Craft Anything's settings: ask the user",
     ("core_report_write", "core_report_save", "core_evidence_export"):
         "OUT's ending decides what is saved (.md/.html report, .json evidence, a folder)",
+    ("core_archive_extract",):
+        "it leaves a copy of the archive in a temporary folder outside OUT: use the plan word extract FILE, "
+        "which puts the files in OUT",
 }
 RUNS = ("runtime_walkthrough_record", "runtime_ui_read", "runtime_ui_walkthrough_record", "native_window_capture")
 OUTPUT_KEYS = ("output_directory", "output", "output_dir", "folder")
+# A param the app describes as the place it writes ("Also save the UI tree ... here", "Where to write it"):
+# filled in like OUTPUT_KEYS, a name inside OUT.
+WRITES_HERE = re.compile(r"\b(?:save|write)\b[^.]*\bhere\b|\bwhere to (?:write|save)\b|\bto write (?:to|in|into)\b|"
+                         r"\b(?:is|are) written there\b|\b(?:file|path|folder) to write\b", re.I)
+# Tools lite.step_files' name rule reads as writers that only read: "package" and "exports" here are nouns.
+NOT_WRITERS = ("android_package_show", "js_exports_compare")
 PATH_KEYS = ("path", "left", "right", "input_path", "left_path", "right_path", "executable", "apk_path",
-             "source_path", "older_bundle", "newer_bundle", "manifest", "script_path", "source_map_path")
+             "source_path", "older_bundle", "newer_bundle", "manifest", "script_path", "source_map_path",
+             "program", "capture_path", "source_paths", "js_glue_files", "additional_paths", "roots",
+             "working_directory")
+# One call's wait. Extracting a big game pack or a first analysis of a big program runs long, and Craft
+# Anything was never cut off before lite.Mcp had a timeout; a call that names its own limit (run's seconds,
+# max_seconds, timeout_ms) gets that limit plus WAIT_MORE when it is longer.
+WAIT, WAIT_MORE = 4 * 3600, 600
 NEED_DEEP = ("{lines} read inside files ({words}), which needs Deep mode: put the line `deep` at the top of the "
              "plan, but only for files the user owns or has permission to inspect (ask them if unsure)")
 
@@ -407,16 +422,32 @@ def catalog() -> tuple[dict, set]:
             data = json.loads(cache.read_text())
         except (OSError, ValueError):
             data = {}
-            for mode in ("--deep", "--clean-room"):
+            for mode in ("--deep", "--clean-room"):  # tools/list only: no file is named or opened
                 m = Mcp(APP.flatpak(mode, "mcp", "--all-tools", command=APP.cli_name), APP)
-                data[mode] = m.tools()
-                m.proc.stdin.close()
-                m.proc.wait(30)
+                try:
+                    data[mode] = m.tools()
+                finally:
+                    m.close(30)
             STATE.mkdir(parents=True, exist_ok=True)
             cache.write_text(json.dumps(data))
         _TOOLS["all"] = {t["name"]: t for t in data["--deep"]}
         _TOOLS["clean"] = {t["name"] for t in data["--clean-room"]}
     return _TOOLS["all"], _TOOLS["clean"]
+
+
+def out_keys(props: dict) -> list[str]:
+    """The params a tool writes files at: OUTPUT_KEYS, and string params its schema says it writes there."""
+    return [k for k, p in props.items() if k in OUTPUT_KEYS or (
+        "string" in prop_info(p, {})[0] and WRITES_HERE.search(p.get("description") or ""))]
+
+
+def wait_for(args: dict) -> float:
+    """How long one call may take: WAIT, or the call's own limit plus WAIT_MORE when that is longer."""
+    def num(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+    own = max(num(args.get("max_seconds")), num(args.get("wait_secs")), num(args.get("timeout_ms")) / 1000,
+              num(args.get("duration_ms")) / 1000)
+    return max(WAIT, own + WAIT_MORE) if own else WAIT
 
 
 def tool_name(ident: str) -> str:
@@ -487,6 +518,7 @@ def compile_plan(text: str, base: Path, out_kind: str, chk: Problems) -> Plan:
                 item = check_step(s, tools, clean, base, out_kind, chk)
                 if item:
                     plan.items.append(item)
+                    plan.inputs += [f for f in item["files"] if f not in plan.inputs]
                     if item["deep"]:
                         deep_lines.append((where, item["tool"]))
                     if item["runs"]:
@@ -672,6 +704,12 @@ def check_step(s: dict, tools: dict, clean: set, base: Path, out_kind: str, chk:
         chk.add(where, "params must be key=value or one {...}")
         return None
     props, defs, required = schema_of(tool)
+    outs = out_keys(props)
+    # a tool that writes files somewhere this tool can't point inside OUT is never run (lite.step_files
+    # judges by the tool's name and description; Craft Anything 0.6.1 has none, this is for new ones)
+    if not outs and name not in NOT_WRITERS and (why := step_files(name, {}, tool.get("description")).writes):
+        chk.add(where, f'leave out "{name}": {why}; only OUT is saved, and no other file is changed')
+        return None
     item = {"_where": where, "word": "step", "tool": name, "params": dict(params), "files": [],
             "deep": name not in clean, "runs": name in RUNS}
     usage = f"(its parameters: {', '.join(sorted(props)) or 'none'})"
@@ -679,26 +717,41 @@ def check_step(s: dict, tools: dict, clean: set, base: Path, out_kind: str, chk:
         if k not in props:
             chk.add(where, f'{name} has no parameter "{k}"{did_you_mean(k, props)} {usage}')
             continue
-        if k in OUTPUT_KEYS:
+        if k in outs:
             if not inside_out(v):
                 chk.add(where, f"{k}= is a name inside OUT (e.g. {k}=textures), not a path: the files go in OUT")
             continue
-        if k in PATH_KEYS and isinstance(v, str):
-            try:
-                p = resolve(v, base, k)
-                item["params"][k] = str(p)
-                item["files"].append(p)
-            except Failed as e:
-                chk.add(where, str(e))
+        many = isinstance(v, list) and v and all(isinstance(x, str) for x in v)
+        if k in PATH_KEYS and (isinstance(v, str) or many):
+            found = []
+            for x in (v if many else [v]):
+                try:
+                    found.append(resolve(x, base, k))
+                except Failed as e:
+                    chk.add(where, str(e))
+            if len(found) == (len(v) if many else 1):
+                item["params"][k] = [str(p) for p in found] if many else str(found[0])
+                item["files"] += found
+            if many and (msg := check_value(k, item["params"][k], props[k], defs)):
+                chk.add(where, f"{name}: {msg}")
             continue
+        for x in (v if isinstance(v, list) else [v]):  # any other value naming a file is read: an input
+            if isinstance(x, str) and x.startswith(("/", "~")):
+                try:
+                    if (p := Path(os.path.expanduser(x))).exists():
+                        item["files"].append(p.resolve())
+                except (OSError, ValueError):
+                    pass
         if msg := check_value(k, v, props[k], defs):
             chk.add(where, f"{name}: {msg}")
     for k in required:
-        if k not in params and k not in OUTPUT_KEYS:
+        if k not in params and k not in outs:
             chk.add(where, f'{name} needs {k}=... {usage}')
-    outs = [k for k in OUTPUT_KEYS if k in props]
+    names = [str(params[k]) for k in outs if k in params]
+    if len(set(names)) < len(names):
+        chk.add(where, f"{' and '.join(k + '=' for k in outs if k in params)} name the same file: give each its own name")
     if outs:
-        item["writes"] = outs[0]
+        item["writes"] = outs
         if out_kind != "folder":
             chk.add(where, f"{name} writes files: make OUT a folder name with no ending (they go inside it)")
     return item
@@ -709,12 +762,13 @@ def check_step(s: dict, tools: dict, clean: set, base: Path, out_kind: str, chk:
 class Session:
     def __init__(self, deep: bool, allow_run: bool) -> None:
         flags = ["--deep" if deep else "--clean-room"] + (["--allow-run"] if allow_run else [])
-        self.mcp = Mcp(APP.flatpak(*flags, "mcp", "--all-tools", command=APP.cli_name), APP)
+        self.mcp = Mcp(APP.flatpak(*flags, "mcp", "--all-tools", command=APP.cli_name), APP, timeout=WAIT)
         self.docs: dict[Path, str] = {}
 
     def call(self, tool: str, args: dict) -> dict:
+        args = {k: v for k, v in args.items() if v is not None}
         try:
-            res = self.mcp.tool(tool, {k: v for k, v in args.items() if v is not None})
+            res = self.mcp.tool(tool, args, timeout=wait_for(args))
         except Failed as e:
             raise Failed(app_error(str(e))) from None
         try:
@@ -1328,20 +1382,24 @@ def picture_diff(w: str, title: str, a: Path, b: Path) -> Rec:
 
 def do_step(s: Session, item: dict, stage: Path | None) -> Rec:
     params = dict(item["params"])
-    key = item.get("writes")
-    if key:
-        name = params.get(key) or f"line-{item['_where'].split()[-1]}"
+    keys = item.get("writes") or []
+    props = schema_of(catalog()[0][item["tool"]])[0] if keys else {}
+    for n, key in enumerate(keys):
+        name = params.get(key) or f"line-{item['_where'].split()[-1]}" + (f"-{key}" if n else "")
         target = stage / name
-        if item["tool"] in ("game_unity_asset_export", "game_unreal_texture_export") and not target.suffix:
-            target = target.with_suffix(".png")
+        said = re.search(r"\b(PNG|JSON)\b", props.get(key, {}).get("description") or "")
+        if not target.suffix and (said or item["tool"] in ("game_unity_asset_export", "game_unreal_texture_export")):
+            target = target.with_suffix("." + (said.group(1).lower() if said else "png"))
         target.parent.mkdir(parents=True, exist_ok=True)
         params[key] = str(target)
     ev = s.call(item["tool"], params)
     rec = Rec(item["_where"], f"step {item['tool']}", ev, ev.get("summary") or "done")
     rec.facts = generic_facts(ev.get("result", {}))
-    if key:
-        written = [p for p in Path(params[key]).rglob("*") if p.is_file()] if Path(params[key]).is_dir() else \
-            [Path(params[key])] if Path(params[key]).exists() else []
+    if keys:
+        written = []
+        for key in keys:
+            t = Path(params[key])
+            written += [p for p in t.rglob("*") if p.is_file()] if t.is_dir() else [t] if t.exists() else []
         rec.moved = written
         rec.facts = [f"{p.relative_to(stage)}: {describe(p)}" for p in written] + rec.facts
         rec.summary = rec.summary.replace(str(stage), "OUT")
@@ -1579,7 +1637,7 @@ def cmd_params(ident: str) -> None:
         types, choices = prop_info(p, defs)
         kind = "|".join(map(str, choices)) if choices else "/".join(x for x in types if x != "null") or "any"
         dflt = f", default {json.dumps(p['default'])}" if p.get("default") not in (None, [], "") else ""
-        note = " (filled in by the tool: a name inside OUT)" if k in OUTPUT_KEYS else ""
+        note = " (filled in by the tool: a name inside OUT)" if k in out_keys(props) else ""
         print(f"  {k}{'' if k in required else '?'}: {kind}{dflt}{note} - {(p.get('description') or '')[:140]}")
 
 

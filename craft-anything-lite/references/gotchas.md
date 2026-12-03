@@ -18,7 +18,8 @@
 4. **Program words on other files fail** with "Couldn't read this as a program: the file is
    malformed (Unknown file magic)". The tool checks the kind first and says which word fits.
 5. **`core_archive_extract` picks its own folder** (`/tmp/craft-anything-extract-...`); the
-   tool moves the files into OUT and deletes it. `core_packed_files_unpack` needs an output
+   tool moves the files into OUT and deletes it (a raw `step core_archive_extract` would leave
+   the copy there, so it is refused). `core_packed_files_unpack` needs an output
    folder that doesn't exist yet and adds a `manifest.json` (dropped by `extract`, kept by a
    `step`). Archives keep their folders, so `into=textures` on an archive whose files sit in
    textures/ first gave `OUT/textures/textures/red.png`; the tool now drops the repeat.

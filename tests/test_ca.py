@@ -9,6 +9,7 @@ from C that differ in one function and one string (those tests skip without gcc)
 remote control, so there is no live test (CA_LIVE is not used).
 """
 import hashlib
+import importlib.util
 import math
 import os
 import shutil
@@ -44,6 +45,14 @@ def have_app() -> bool:
 def ca(*args, cwd=None) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(CA), *map(str, args)], capture_output=True, text=True,
                           timeout=600, cwd=cwd)
+
+
+def load_ca():
+    """ca.py as a module, for checks that need no app."""
+    spec = importlib.util.spec_from_file_location("ca_under_test", CA)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def godot_pack(files) -> bytes:
@@ -273,6 +282,106 @@ class Headless(unittest.TestCase):
         self.assertIn("a Godot pack (engine 4.2.0)", ca("look", self.d / "game.pck").stdout)
         self.assertIn("sqlite", ca("kinds").stdout)
         self.assertIn("no remote control", ca("start").stdout)
+
+    def test_a_file_a_step_reads_is_an_input(self):
+        d = self.out
+        (d / "notes.md").write_text("# mine\n")
+        (d / "glue.json").write_text('{"mine": 1}')
+        (d / "mod.wasm").write_bytes(b"\0asm\1\0\0\0")
+        r = ca("make", "deep\nstep core_text_read path=notes.md", d / "notes.md", "--replace", cwd=d)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("OUT is one of the input files", r.stdout)
+        # a param that isn't a known path one, naming a file: still read, still guarded
+        r = ca("make", f'deep\nstep formats_wasm_module_show path=mod.wasm js_glue_files=["{d / "glue.json"}"]',
+               d / "glue.json", "--replace", cwd=d)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("OUT is one of the input files", r.stdout)
+        self.assertEqual(((d / "notes.md").read_text(), (d / "glue.json").read_text()), ("# mine\n", '{"mine": 1}'))
+
+    def test_a_step_writes_only_inside_out(self):
+        prog = self.out / "prog"
+        shutil.copy("/bin/true", prog)
+        r = ca("check", f"allow-run\nstep native_window_capture program={prog} ui_tree={self.out / 'ui.json'}",
+               cwd=self.d)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("ui_tree= is a name inside OUT", r.stdout)
+        r = ca("check", "allow-run\nstep native_window_capture program=prog output=a ui_tree=a", cwd=self.out)
+        self.assertIn("output= and ui_tree= name the same file", r.stdout)
+        self.assertEqual(ca("check", "allow-run\nstep native_window_capture program=prog ui_tree=ui",
+                            cwd=self.out).returncode, 0)
+        r = ca("check", "deep\nstep core_archive_extract path=assets.zip", cwd=self.d)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('leave out "core_archive_extract": it leaves a copy of the archive in a temporary folder '
+                      "outside OUT: use the plan word extract FILE", r.stdout)
+        self.assertIn("ui_tree?: string (filled in by the tool: a name inside OUT)",
+                      ca("params", "native_window_capture").stdout)
+
+    def test_no_tool_a_step_can_reach_writes_outside_out(self):
+        """Every Craft Anything tool lite.step_files reads as a writer, and every param its schema says it
+        writes at, is refused or filled in inside OUT."""
+        mod = load_ca()
+        tools, _ = mod.catalog()
+        for name, tool in tools.items():
+            if any(name.startswith(p) for pre in mod.REFUSED for p in pre) or (
+                    tool.get("annotations", {}).get("openWorldHint") and name not in mod.RUNS):
+                continue
+            props = mod.schema_of(tool)[0]
+            outs = mod.out_keys(props)
+            if lite.step_files(name, {}, tool.get("description")).writes:
+                self.assertTrue(outs or name in mod.NOT_WRITERS, name)
+            for k, p in props.items():
+                if mod.WRITES_HERE.search(p.get("description") or "") and "string" in mod.prop_info(p, {})[0]:
+                    self.assertIn(k, outs, f"{name} {k}")
+
+
+class NoApp(unittest.TestCase):
+    """ca.py's own logic, with made-up tools and a stand-in for the app."""
+
+    def setUp(self):
+        self.ca = load_ca()
+        self.d = Path(tempfile.mkdtemp(prefix="ca-unit-"))
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def check(self, tool, params, out_kind="folder"):
+        chk = lite.Problems()
+        item = self.ca.check_step({"_where": "line 1", "id": tool["name"], "params": params},
+                                  {tool["name"]: tool}, {tool["name"]}, self.d, out_kind, chk)
+        return item, [m.split(": ", 1)[1] for m in chk.items]
+
+    def test_a_new_tool_that_writes_files_is_left_out(self):
+        dump = {"name": "evidence_dump", "description": "Dump every record.",
+                "inputSchema": {"properties": {"id": {"type": "string"}}}}
+        item, problems = self.check(dump, {"id": "x"})
+        self.assertIsNone(item)
+        self.assertEqual(problems, ['leave out "evidence_dump": it writes files (its name says "evidence_dump"); '
+                                    "only OUT is saved, and no other file is changed"])
+        logged = {"name": "trace_record", "description": "Record a trace.", "inputSchema": {"properties": {
+            "log": {"type": ["string", "null"], "description": "Also save the log here (an absolute path)."}}}}
+        item, problems = self.check(logged, {"log": str(self.d / "log.txt")})
+        self.assertEqual(problems, ["log= is a name inside OUT (e.g. log=textures), not a path: the files go in OUT"])
+        item, problems = self.check(logged, {"log": "trace.txt"})
+        self.assertEqual((problems, item["writes"]), ([], ["log"]))
+
+    def test_long_calls_are_not_cut_off(self):
+        seen = {}
+
+        class FakeMcp:
+            def __init__(self, cmd, app=None, timeout=900):
+                seen["session"] = timeout
+
+            def tool(self, name, args, timeout=None):
+                seen[name] = timeout or seen["session"]
+                return {"text": '{"summary": "ok", "result": {}}'}
+
+        self.ca.Mcp = FakeMcp
+        s = self.ca.Session(True, False)
+        self.assertGreaterEqual(seen["session"], 4 * 3600)
+        s.call("game_pak_extract", {"path": "/x.pak", "file": "Game/", "output": "/tmp/o"})
+        s.call("native_source_folder_write", {"folder": "/tmp/o", "max_seconds": 20000})
+        s.call("runtime_walkthrough_record", {"executable": "/x", "timeout_ms": 1000 * 30000})
+        self.assertGreaterEqual(seen["game_pak_extract"], 4 * 3600)
+        self.assertGreater(seen["native_source_folder_write"], 20000)
+        self.assertGreater(seen["runtime_walkthrough_record"], 30000)
 
 
 if __name__ == "__main__":

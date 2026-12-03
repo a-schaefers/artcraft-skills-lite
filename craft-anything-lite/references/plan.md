@@ -29,7 +29,7 @@ above. `craft-anything-lite check PLAN` reports every mistake without running.
 | `run PROGRAM [args=...] [seconds=10]` | runs it in a terminal: what it prints, exit code (needs allow-run) | runtime_walkthrough_record |
 | `question TEXT` | the report's question (brief) | core_brief_write |
 | `finding TEXT [confidence=observed\|derived\|inferred]` | your conclusion, citing the evidence of the lines since the previous finding. With finding lines, they are the report's findings; without, each line's summary is one | core_finding_record |
-| `step TOOL key=value` / `step TOOL {json}` | any tool (`commands WORD`, `params TOOL`); dashes or underscores. Names, param names, choices and types are checked; relative paths are made absolute. An output param (`output`, `output_directory`, `folder`) is a name inside OUT (default `line-N`), so OUT must be a folder | the tool |
+| `step TOOL key=value` / `step TOOL {json}` | any tool (`commands WORD`, `params TOOL`); dashes or underscores. Names, param names, choices and types are checked; relative paths are made absolute. An output param (`output`, `output_directory`, `folder`, or one the tool says it writes at, such as `ui_tree`) is a name inside OUT (default `line-N`), so OUT must be a folder; a file any other param names is an input, never OUT. `core_archive_extract` is left out: use `extract` | the tool |
 
 Words a model reaches for are accepted too: info/what (triage), contents/ls (list),
 unpack/unzip (extract), libraries (imports), summary/hardening (overview),
