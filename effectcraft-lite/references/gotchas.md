@@ -55,3 +55,12 @@
    judge expressions from rendered frames.
 18. **`style=Bold`** is the only heavier weight (Black and ExtraBold render the same as
    Bold); `bold=true` uses it and widens the width estimate by 8%.
+19. **EffectCraft names an imported item after its file**, so `ia/logo.png` and
+   `ib/logo.png` were one item and both layers showed the first picture. The tool imports
+   each file on its own and renames its item (`logo (2).png` for the second).
+20. **A raw step can write a file of its own**: `step file.exportLottie path=side.json`
+   wrote side.json even though the run then failed with "nothing was saved", and
+   `step file.collectFiles folder=coll` wrote coll/ with a copy of the project and its
+   footage. `make`, `show` and `do` refuse steps that write or change files (by name,
+   description, a file `path=`, any `folder=`/`outputDir=` name, scripts and installs);
+   `effectcraft-lite save OUT` is the live way to save.

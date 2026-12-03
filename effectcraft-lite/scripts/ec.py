@@ -23,10 +23,11 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lite  # noqa: E402
 from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
-                  fail, fmt, out_path, parse_step, plan_lines, png_alpha, read_plan_text, refuse_existing, report,
-                  resolve, settings, sheet)
+                  fail, fmt, guard_outputs, out_path, parse_step, plan_lines, png_alpha, read_plan_text,
+                  report, resolve, settings, sheet)
 
 APP = App("ai.storyteller.effectcraft", "effectcraft-cli")
 STATE = Path(os.environ.get("EFFECTCRAFT_LITE_STATE") or Path.home() / ".cache" / "effectcraft-lite")
@@ -63,6 +64,25 @@ BLENDS = ("Normal", "Multiply", "Screen", "Add", "Overlay", "SoftLight", "HardLi
 REFUSE = ("render", "renderQueue", "file.save", "file.saveAs", "file.saveCopy", "file.saveCopyAsXml",
           "file.newProject", "file.openDemoProject", "app.quit")
 RANGE = re.compile(r"^(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)$")
+# Raw steps lite.check_steps lets through that write files anyway (read from `commands`): a bare folder name
+# has no / or ending (file.collectFiles folder=coll wrote coll/ with the project and its footage), and a
+# script can save whatever it likes (file.runScript steps=[file.saveAs ...]).
+WRITES = {"script.run": "it runs a script, which can save or write files",
+          "file.runScript": "it runs a script, which can save or write files",
+          "file.executeFile": "it runs a script, which can save or write files",
+          "file.createProxy": "it renders a proxy file",
+          "file.watchFolder.poll": "it renders the projects in a folder and writes their outputs there",
+          "anim.savePreset": "it saves a preset file (path=)"}
+WRITES.update(dict.fromkeys(
+    ("effect.plugins.install", "file.installScript", "file.installScriptUIPanel", "file.uninstallScript",
+     "face.model.install", "face.model.download", "face.model.remove", "roto.model.install", "roto.model.download",
+     "roto.model.remove", "library.install", "library.update", "library.uninstall"),
+    "it adds or removes files in EffectCraft's own folders, which stay after this run"))
+FOLDER_KEY = re.compile(r"^(?:folders?|dirs?|directory)$|[a-z](?:Dir|Directory|Folder)$")
+SAVE_KEYS = {"projectPath"}  # templates.create projectPath=NAME saves the new project there, ending or not
+# EffectCraft's own file endings, on top of lite.MEDIA
+EC_ENDS = {"ecproj", "ecprojx", "ecpreset", "ectemplate", "aep", "aepx", "lottie", "jsx", "js", "jsonl", "py",
+           "fcpxml", "otio", "edl", "aaf", "omf", "wasm", "wat", "ofx", "tga"}
 
 USAGE = {
     "comp": "comp WxH [fps=30] [seconds=5] [background=#000000]",
@@ -187,6 +207,61 @@ def schemas() -> dict:
     return catalog()["commands"]
 
 
+def step_files_here(ident: str, params, base: Path) -> tuple[str | None, list[Path]]:
+    """What lite.step_files can't judge for EffectCraft: (why the step writes files, or None; existing files
+    a reading step names by a bare name). A non-reading step's folder=, outputDir=, footageDir=... writes
+    into that folder whatever it is called (project.move's folder is a folder of the project); a path=,
+    projectPath=, output=... value with a file ending (.ecproj, .png...) is a file it writes or changes."""
+    if ident in WRITES:
+        return WRITES[ident], []
+    p = params if isinstance(params, dict) else {}
+    doc = schemas().get(ident) if isinstance(schemas().get(ident), str) else ""
+    last = lite._words(re.split(r"[.:/]", ident)[-1])
+    reading = any(w in lite.READ_VERBS for w in last) or "import" in lite._words(ident) or \
+        bool(lite.READ_DOC.search(doc))
+    ends = EC_ENDS | set(lite.MEDIA)
+    reads: list[Path] = []
+    for key in sorted(p):
+        folder = bool(FOLDER_KEY.search(key)) and not re.search(rf"\b{re.escape(key)}\??: id\|name", doc)
+        if not (folder or lite.PATH_KEYS.search(key)):
+            continue
+        for v in (p[key] if isinstance(p[key], list) else [p[key]]):
+            if not isinstance(v, str) or not v.strip():
+                continue
+            end = re.search(r"(?<=[^.\s/])\.([A-Za-z][A-Za-z0-9]{0,11})/?$", v)
+            named = folder or key in SAVE_KEYS or bool(end and end.group(1).lower() in ends)
+            if not named:
+                continue
+            if not reading:
+                what = "a folder the step writes into" if folder else "a file the step would write or change"
+                return f"{key}={v} names {what}", []
+            for b in (base, Path.cwd()):  # the plan's folder, and the app's own (relative names are read there)
+                try:
+                    f = (b / Path(v).expanduser()).resolve()
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                if f.is_file() and f not in reads:
+                    reads.append(f)
+    return None, reads
+
+
+def check_raw_step(s: dict, chk: Problems, refuse_msg: str, inputs: list | None = None,
+                   base: Path | None = None) -> None:
+    """One `step` line or `do`: lite.check_steps (refused ids, unknown ids and params, steps that write
+    files), then what it can't see for EffectCraft (step_files_here). Existing files reading steps name
+    join inputs, which OUT may never be."""
+    before = len(chk.items)
+    check_steps([s], schemas(), chk, refuse=REFUSE, refuse_msg=refuse_msg, lookup="effectcraft-lite commands WORD",
+                inputs=inputs, refuse_writes=True, base=base)
+    if len(chk.items) > before or s["id"] not in schemas():
+        return
+    why, reads = step_files_here(s["id"], s["params"], base or Path.cwd())
+    if why:
+        chk.add(s["_where"], f'leave out "{s["id"]}": {why}; only OUT is saved, and no other file is changed')
+    elif inputs is not None:
+        inputs.extend(f for f in reads if f not in inputs)
+
+
 def key_of(name: str) -> str:
     """Bar Color, bar_color, barcolor -> barcolor (so control names need no spaces or quotes)."""
     return re.sub(r"[^a-z0-9]", "", str(name).lower())
@@ -251,6 +326,8 @@ class Plan:
         self.transparent = False
         self.still = None
         self.media: dict = {}    # path -> {"size": [w, h], "seconds": s, "type": ...}
+        self.item: dict = {}     # path -> its project item's name, unique (two logo.png files from two folders)
+        self.inputs: list[Path] = []  # every file the plan reads: media, and existing files reading steps name
         self.stack = 0           # layers in the comp so far (for under=true)
         self.video_under = False
         self.notes: list[str] = []  # warnings printed once the plan has no problems
@@ -361,27 +438,51 @@ class Plan:
                 if p.suffix.lower() not in MEDIA[word]:
                     self.chk.add(where, f"{p.name} is not a {word} EffectCraft reads ({' '.join(MEDIA[word])})")
                 self.media[str(p)] = None
+                if p not in self.inputs:
+                    self.inputs.append(p)
+        used: set = set()
+        for p in self.media:  # a project item per file, named after it; logo (2).png for a second logo.png
+            f, n, k = Path(p), Path(p).name, 2
+            while n.lower() in used:
+                n, k = f"{f.stem} ({k}){f.suffix}", k + 1
+            used.add(n.lower())
+            self.item[p] = n
         if self.media:
             self.probe_media()
+
+    def import_steps(self, where: str) -> list[dict]:
+        """Each file imported on its own and its item (selected by the import) renamed at once to its unique
+        name, so files that share a name stay apart (keyed by name, the second logo.png was the first)."""
+        steps = []
+        for p, name in self.item.items():
+            steps.append({"_where": where, "command": "file.import", "params": {"paths": [p]}})
+            steps.append({"_where": where, "command": "project.rename", "params": {"name": name}})
+        return steps
 
     def probe_media(self):
         """Import every file once, in a scratch project, to learn each one's size and length."""
         tmp = STATE / "tmp"
         tmp.mkdir(parents=True, exist_ok=True)
         proj = tmp / f"probe-{os.getpid()}.ecproj"
-        steps = json.dumps([{"command": "file.import", "params": {"paths": list(self.media)}}])
+        steps = "".join(json.dumps({"command": s["command"], "params": s["params"]}) + "\n"
+                        for s in self.import_steps("files"))
         try:
-            APP.cli("run", "--commands", "-", "--empty", "--save-as", str(proj), input=steps)
+            r = json.loads(APP.cli("run", "--commands", "-", "--empty", "--json", "--save-as", str(proj), input=steps))
             info = APP.json("info", str(proj), "--json")
-        except Failed as e:
+        except (Failed, ValueError) as e:
             self.chk.add("files", f"EffectCraft could not read the files: {e}")
             return
         finally:
             proj.unlink(missing_ok=True)
+        results = r.get("result") if isinstance(r, dict) else r
         by_name = {it["name"]: it for it in info["project"]["items"] if it.get("type") != "Composition"}
-        for p in self.media:
-            it = by_name.get(Path(p).name)
-            if it:
+        for i, p in enumerate(self.media):
+            got = results[2 * i].get("result") if isinstance(results, list) and len(results) > 2 * i else None
+            it = by_name.get(self.item[p])
+            if isinstance(got, dict) and not got.get("items"):
+                why = "; ".join(map(str, got.get("errors") or [])) or "it made no item"
+                self.chk.add("files", f"EffectCraft could not read {p}: {why}")
+            elif it:
                 self.media[p] = {"size": it.get("size") or [100, 100], "seconds": it.get("duration") or 0,
                                  "type": it.get("type")}
 
@@ -449,10 +550,8 @@ class Plan:
         if self.media:
             first = 1 if self.template is None else next(
                 (i + 1 for i, st in enumerate(self.steps) if st["command"] == "templates.create"), 0)
-            self.steps.insert(first, {"_where": "files", "command": "file.import",
-                                      "params": {"paths": list(self.media)}})
-        if self.still is not None:
-            total = self.comp["seconds"] or 5
+            self.steps[first:first] = self.import_steps("files")
+        if self.still is not None and total:  # the comp's real length: seconds=, else what the layers need
             if self.still >= total:
                 self.chk.add("still", f"still={fmt(self.still)} is past the end ({fmt(total)} s)")
         return self.steps
@@ -712,7 +811,7 @@ class Plan:
         w, h = sw * scale / 100, sh * scale / 100
         start, end = self.timing(where, opts, name)
         pos, _ = self.place(where, self.on_where(where, opts), kind, w, h)
-        item = Path(p).name
+        item = self.item[p]
         params = {"item": item, "time": start, "position": pos}
         if end:
             params["out"] = end
@@ -1012,8 +1111,9 @@ class Plan:
             self.chk.add(where, f'leave out "{s["id"]}": OUT\'s ending decides the format (.mp4, .mov, .webm, '
                                 f'.gif, .png, a folder or .ecproj), and make saves it')
             return
-        check_steps([s], schemas(), self.chk, refuse=REFUSE,
-                    refuse_msg="OUT's ending decides how it is saved", lookup="effectcraft-lite commands WORD")
+        # a step that writes or changes a file is refused (only OUT is saved); existing files a reading step
+        # names (file.import, anim.applyPreset...) join self.inputs, which OUT may never be
+        check_raw_step(s, self.chk, "OUT's ending decides how it is saved", self.inputs, self.base)
         self.steps.append({"_where": where, "command": s["id"], "params": s["params"]})
 
 
@@ -1095,19 +1195,21 @@ def render(proj: Path, dst: Path, transparent: bool, still: float | None, comp_w
 
 def choose_out(plan: "Plan", out: str) -> tuple[Path, bool]:
     """OUT checked before anything runs: never an input, inside home or /tmp, a known ending, see-through only
-    where it is kept, not an existing file unless --replace. Returns (path, is a folder of frames)."""
-    inputs = [Path(p) for p in plan.media]
+    where it is kept, not an existing file unless --replace. Returns (path, is a folder of frames).
+    Inputs are every file the plan reads (its media and the existing files its reading steps name), checked
+    first, by path and as the same file (a hard link), --replace or not."""
+    inputs = [Path(p) for p in plan.inputs]
     seq = out.endswith("/") or Path(out).expanduser().is_dir() or not Path(out).suffix  # a folder: PNG frames
     if seq:
         dst = Path(out).expanduser().resolve()
-        if dst in inputs:
-            fail("OUT is one of the input files: pick a new name, inputs are never overwritten")
         if not any(r == dst or r in dst.parents for r in (Path.home(), Path("/tmp"))):
             fail(f"{dst} is outside your home folder and /tmp, where EffectCraft can't write")
         if dst.is_dir() and any(p.name[:6] != "frame_" for p in dst.iterdir()):
             fail(f"{dst} has other files in it: PNG frames go into a new or empty folder")
-        refuse_existing(dst)
+        # the folder and the old frames render() deletes: never an input; then the folder needs --replace
+        guard_outputs([dst, *(dst.glob("frame_*.png") if dst.is_dir() else [])], inputs)
     else:
+        guard_outputs([out], inputs)
         dst = out_path(out, inputs, OUT_KINDS)
     if plan.transparent and not seq and dst.suffix.lower() in (".mp4", ".gif"):
         fail(f"transparent can't be kept in {dst.suffix}: save as .mov (ProRes 4444), .webm, .png, "
@@ -1411,8 +1513,10 @@ def cmd_show(plan_arg: str) -> None:
 def cmd_do(ident: str, rest: list[str]) -> None:
     chk = Problems()
     s = parse_step("do", " ".join([ident, *rest]), chk)
-    if s:
-        check_steps([s], schemas(), chk, lookup="effectcraft-lite commands WORD")
+    if s and s["id"] not in schemas() and re.search(r"export|render|save|output|encode|write", s["id"], re.I):
+        chk.add("do", f'leave out "{s["id"]}": effectcraft-lite save OUT renders or saves what the open app has')
+    elif s:  # as plan steps: nothing but save OUT writes a file
+        check_raw_step(s, chk, "effectcraft-lite save OUT renders or saves what the open app has (quit closes it)")
     report(chk, then="run")
     print(json.dumps(Live().run(s["id"], s["params"]))[:2000])
 

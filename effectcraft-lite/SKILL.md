@@ -94,7 +94,8 @@ pulse button amount=8 at=1
   value (`blurriness=40-0`) animates it over `at=`..`for=`. For a glow use `glow=true`,
   not the Glow effect (it washes pictures out to white).
 - `transparent` (no background; OUT `.mov`, `.webm`, `.png` or a folder), `still SECONDS`.
-- `step ID key=value`: any EffectCraft command (`commands WORD`, `params ID`).
+- `step ID key=value`: any EffectCraft command (`commands WORD`, `params ID`); steps that
+  save, render or export a file are refused (only OUT is saved).
 
 More: `references/plan.md` (every word), `references/recipes.md` (tested jobs),
 `references/gotchas.md` (traps).

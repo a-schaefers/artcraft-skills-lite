@@ -28,9 +28,9 @@ def have_app() -> bool:
         ["flatpak", "info", "ai.storyteller.effectcraft"], capture_output=True).returncode == 0
 
 
-def ec(*args, env=None) -> subprocess.CompletedProcess:
+def ec(*args, env=None, cwd=None) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(EC), *map(str, args)], capture_output=True, text=True,
-                          timeout=900, env={**os.environ, **(env or {})})
+                          timeout=900, env={**os.environ, **(env or {})}, cwd=cwd)
 
 
 def count(px, test) -> int:
@@ -255,6 +255,91 @@ class Headless(unittest.TestCase):
         self.assertIn("transparent can't be kept in .gif", r.stdout)
         self.assertIn("t.mov can be saved", ec("check", "comp 320x180 seconds=1\ntransparent\ntext hi",
                                               self.tmp / "t.mov").stdout)
+
+    def test_two_files_with_one_name_stay_apart(self):
+        (self.tmp / "ia").mkdir()
+        (self.tmp / "ib").mkdir()
+        shutil.copy(FIGURE, self.tmp / "ia" / "logo.png")  # 400x300 grey drawing
+        (self.tmp / "ib" / "logo.png").write_bytes(lite.encode_png(40, 30, [(255, 0, 0)] * 1200))  # red 40x30
+        proj = self.make(f"comp 400x200 seconds=1\nimage {self.tmp}/ia/logo.png size=40 where=left\n"
+                         f"image {self.tmp}/ib/logo.png size=40 where=right", "two.ecproj")
+        w, h, px = self.frame(proj, 0.5)
+        left = [p for i, p in enumerate(px) if i % w < w // 2]
+        right = [p for i, p in enumerate(px) if i % w >= w // 2]
+        grey = lambda p: all(215 < c < 230 for c in p)  # noqa: E731
+        self.assertGreater(count(left, grey), 10000)              # the drawing, 160 px wide, on the left
+        self.assertEqual(count(left, RED), 0)
+        self.assertAlmostEqual(count(right, RED), 160 * 120, delta=800)  # the red one, scaled 4x, on the right
+        self.assertEqual(count(right, grey), 0)
+
+    def test_still_is_checked_against_the_real_length(self):
+        r = ec("check", "comp 320x180\ntext HI for=8\nstill 7", self.tmp / "s.png")
+        self.assertEqual(r.returncode, 0, r.stdout)              # no seconds=: 8.5 s, as the text needs
+        r = ec("check", "comp 320x180\ntext HI for=8\nstill 9", self.tmp / "s.png")
+        self.assertIn("still=9 is past the end (8.5 s)", r.stdout)
+
+    def test_steps_that_write_files_are_refused_and_read_files_are_inputs(self):
+        side, preset = self.tmp / "side.json", self.tmp / "a.ecpreset"
+        out = self.tmp / "o.png"
+        r = ec("make", f"comp 320x180 seconds=1\ntext hi\nstep file.exportLottie path={side}\n"
+                       f"step anim.savePreset path={preset}\nstep file.incrementAndSave", out)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('line 3: leave out "file.exportLottie": it writes files (its name says "exportLottie"); '
+                      "only OUT is saved, and no other file is changed", r.stdout)
+        self.assertIn(f'line 4: leave out "anim.savePreset": path={preset} names a file that doesn\'t exist yet',
+                      r.stdout)
+        self.assertIn('line 5: leave out "file.incrementAndSave": it writes files', r.stdout)  # no doc: by its id
+        self.assertFalse(side.exists() or preset.exists() or out.exists())
+        r = ec("do", "comp.saveFrameAs", f"path={self.tmp / 'f.png'}",
+               env={"EFFECTCRAFT_LITE_STATE": str(self.tmp / "state")})  # refused before any app is asked
+        self.assertIn('leave out "comp.saveFrameAs": it writes files', r.stdout)
+        pic = self.tmp / "pic.png"                                # a file only a reading step names
+        shutil.copy(FIGURE, pic)
+        r = ec("make", f'comp 320x180 seconds=1\nstep file.import paths=["{pic}"]', pic, "--replace")
+        self.assertIn("is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(pic.read_bytes(), FIGURE.read_bytes())
+        proj = self.make("comp 320x180 seconds=1\nshape rect size=40x40 color=#ff0000 name=box\n"
+                         "step prop.set layer=box path=transform/rotation value=45", "rot.ecproj")
+        w, _, px = self.frame(proj, 0.5)                           # a raw step still works: turned 45 degrees
+        xs = [i % w for i, p in enumerate(px) if RED(p)]
+        self.assertGreater(max(xs) - min(xs), 52)                  # 40 * 1.41 = 56 wide, not 40
+
+    def test_steps_that_write_to_a_bare_name_are_refused(self):
+        # file.collectFiles folder=coll wrote coll/Untitled Project.ecproj and coll/(Footage)/ next to the plan
+        plan = self.tmp / "p.txt"
+        plan.write_text("comp 320x180 seconds=1\ntext hi\n"
+                        "step file.collectFiles folder=coll\n"
+                        "step contentFill.generate outputDir=fill\n"
+                        "step anim.savePreset path=look.ecpreset\n"
+                        "step templates.create id=x footageDir=feet\n"
+                        'step file.runScript steps=[{"command":"file.saveAs","params":{"path":"x.ecproj"}}]\n'
+                        "step script.run code=1\n"
+                        "step project.move folder=Bin\n")             # a folder of the project, not on disk
+        r = ec("check", plan, self.tmp / "o.png", cwd=self.tmp)
+        self.assertEqual(r.returncode, 1)
+        tail = "; only OUT is saved, and no other file is changed"
+        for line in ('line 3: leave out "file.collectFiles": folder=coll names a folder the step writes into',
+                     'line 4: leave out "contentFill.generate": outputDir=fill names a folder the step writes into',
+                     'line 5: leave out "anim.savePreset": path=look.ecpreset names a file that doesn\'t exist yet, '
+                     'so the step would write it',
+                     'line 6: leave out "templates.create": footageDir=feet names a folder the step writes into',
+                     'line 7: leave out "file.runScript": it runs a script, which can save or write files',
+                     'line 8: leave out "script.run": it runs a script, which can save or write files'):
+            self.assertIn(line + tail, r.stdout)
+        self.assertNotIn("line 9", r.stdout)
+        r = ec("make", "comp 320x180 seconds=1\nstep file.collectFiles folder=coll", self.tmp / "c.ecproj",
+               cwd=self.tmp)
+        self.assertIn('leave out "file.collectFiles": folder=coll names a folder', r.stdout)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["p.txt"])  # no coll/, no c.ecproj
+        r = ec("do", "file.collectFiles", "folder=coll", cwd=self.tmp,
+               env={"EFFECTCRAFT_LITE_STATE": str(self.tmp / "state")})  # refused before any app is asked
+        self.assertIn('leave out "file.collectFiles": folder=coll names a folder', r.stdout)
+        self.assertNotIn("not started", r.stdout)
+        (self.tmp / "a.ecproj").write_text("{}")                  # a project a reading step names, by a bare name
+        r = ec("make", "comp 320x180 seconds=1\nstep file.importProject path=a.ecproj", self.tmp / "a.ecproj",
+               "--replace", cwd=self.tmp)
+        self.assertIn("is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual((self.tmp / "a.ecproj").read_text(), "{}")
 
     def test_lookups_and_seeing(self):
         self.assertIn("bar_color=", ec("templates").stdout)
