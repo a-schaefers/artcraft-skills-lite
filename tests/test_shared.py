@@ -180,6 +180,226 @@ IN_APP_STEPS = {
     "pref.autoSave": ("{on?}", {"on": True}),
 }
 
+# The verifier's audit of step_files on the apps' real command lists (commands --json of LightCraft 0.22.0,
+# GridCraft 0.20.0, DeckCraft 0.20.0, SoundCraft 0.21.0, MaterialCraft 0.4.1, AniCraft 0.3.0, EffectCraft 0.26.0,
+# TextureCraft 0.6.1, FigCraft 0.19.0, VectorCraft 0.25.1, WordCraft 0.19.1, DesignCraft 0.22.0, CadCraft 0.21.0):
+# (app, id, params, "pass" or "refuse", its doc as the tool hands it to step_files). "{file}" and "{dir}" are an
+# existing file and folder (a "pass" step reads them); any other name does not exist. Passing: editing steps that
+# read an existing file or folder, and params that only look like files (an in-package or Library folder,
+# a cell, a property path, a direction, a handle, SVG path data). Refused: writers the id and doc rules miss,
+# found by their params (a bare path=/folder=/dir= name, outputDir=, previewPath=, "(write the PNG here)").
+REAL_STEPS = [
+    ('gr', 'pageLayout.background', {"path": "{file}"}, 'pass',
+     "{path? | clear?: bool} (sheet background picture)"),
+    ('tc', 'file.reimportMesh', {"path": "{file}"}, 'pass',
+     "Reimport mesh {path?, preserveStrokes?: bool (painted pixels follow the surface when the UVs "
+     "changed; default false)} → {preserved?: texels re-projected}"),
+    ('tc', 'bake.cage.set', {"path": "{file}"}, 'pass',
+     "Load cage mesh {path} — a mesh with the low poly's triangles"),
+    ('tc', 'bake.skew.set', {"path": "{file}"}, 'pass',
+     "Set Skew Correction {ts?, value?: 0..1 | path: grayscale image}"),
+    ('ec', 'file.setProxy', {"path": "{file}"}, 'pass',
+     "{path, items?|item?}"),
+    ('ec', 'mediaBrowser.go', {"path": "{dir}"}, 'pass',
+     "{path?: folder | \"..\", importableOnly?}"),
+    ('lc', 'photo.autoTagTracklog', {"path": "{file}"}, 'pass',
+     "{path?: GPX file | gpx?: GPX text, ids?, offset?: camera clock's UTC offset for photos whose "
+     "capture time has no zone (`+02:00`, or hours; default UTC), maxGap?: seconds (600), replace?: bool "
+     "(also photos that already have GPS), dryRun?: bool} → {tagged, interpolated, nearest, skipped: "
+     "{noTime, outside, hasGps}, assumedUtc, points, start, end, photos: [{id, gps, match}]} — positions "
+     "from the track log by capture time; one undo step"),
+    ('kc', 'transition.sound', {"path": "{file}"}, 'pass',
+     "{builtin?: chime|click|camera|whoosh|drumRoll|laser | path? | data: base64, name?, none?: true (No "
+     "Sound), stopPrevious?: true, loop?: bool (Loop Until Next Sound), index?} — the sound plays as the "
+     "slide comes in"),
+    ('kc', 'smartArt.picture', {"path": "{file}", "index": 0}, 'pass',
+     "{id?, index, data?: base64 | path?: string | reset?: bool} (the node's picture placeholder in "
+     "picture layouts)"),
+    ('gc', 'branch.archive', {}, 'pass',
+     "{id?}  set the branch aside without merging (it stays in the file and can still be opened) and "
+     "close its tab"),
+    ('gc', 'version.autosave', {}, 'pass',
+     "{}  save an automatic checkpoint when the document has unsaved changes since the last version (with "
+     "`pref.autoSave` on: changes made since it was opened); the app does this every 30 minutes; keeps "
+     "the newest 20 autosaves → {saved, version?}"),
+    ('gc', 'style.move', {"styles": ["S:1"], "folder": "Brand/Blog"}, 'pass',
+     "{styles [ids], before? (style id; default: the end), folder? (\"Brand/Blog\"; \"\" = no folder: the "
+     "styles are renamed into it)}"),
+    ('gc', 'collab.forgetFile', {"file": "f81d4fae"}, 'pass',
+     "{file, server?} → {forgotten, file, server, onServer}: drops the file from the list on this "
+     "computer only. The file stays on its server until it expires, and without its owner token it can't "
+     "be managed from here again (`collab.manageFile {action: \"remove\"}` takes it off the server instead)"),
+    ('gc', 'vector.create', {"path": "M0 0 L10 10"}, 'pass',
+     "{path (SVG path data) | points [[x,y],..], closed?, x?, y? (move the path's own origin: the layer's "
+     "left/top is x/y plus the box's unscaled offset), width?, height? (scale the path; one keeps its "
+     "proportion), parent?, index?, name?, props?, select? (default true)}"),
+    ('cd', 'dimstyle.saveas', {"name": "Mine"}, 'pass',
+     "{handle? (default: the first selected dimension), name} → {style, handle} (a new dimension style "
+     "with the dimension's settings, overrides included; the dimension takes it and its overrides are "
+     "cleared; the current style is unchanged)"),
+    ('cd', 'arraypath', {"path": "1A3"}, 'pass',
+     "{handles?, path (handle), count? (default 6) | spacing?, align?: bool (default true)}"),
+    ('vc', 'object.pattern.saveCopy', {"name": "Tile"}, 'pass',
+     "{name? (trimmed; blank: <pattern> copy)} while editing, save the current tile as a new pattern "
+     "swatch → {name}"),
+    ('mc', 'folder.rename', {"folder": "Textures", "name": "Maps"}, 'pass',
+     "{folder, name} renames a folder and updates local graph references"),
+    ('mc', 'file.new', {"folder": "Textures"}, 'pass',
+     "{name?, folder?, kind? (material|function), template? (see graph.templates), size? (px, power of "
+     "two)} adds a new graph to the package and opens it"),
+    ('lc', 'print.template.move', {"name": "Proof", "folder": "Mine"}, 'pass',
+     "{name, folder}: lists the template in another Template Browser folder (\"User Templates\" or one made "
+     "with print.template.folder.create); its name and settings stay → print.template.list + {moved: "
+     "false when it was already there}"),
+    ('ec', 'prop.set', {"path": "transform/position", "value": [1, 2]}, 'pass',
+     "{layer?, path|prop, value, time? (layer s by default), timeBase?: layer|comp, merge?, selected? "
+     "(also the other selected layers), offset? (them by the same change), proportional? (with offset: "
+     "Proportional Scrubbing, each layer by its share in selection order, the first none, the last all), "
+     "dims? (with selected, a typed value: the components edited, e.g. [2] for Z; the other layers keep "
+     "the rest of their own value), follow? (with dims: components that move on each other layer by the "
+     "change its first typed component takes), factor? (with selected, a typed `*` or `/`: the other "
+     "layers take their own value times it, in the dims components of a vector), addend? (the same for a "
+     "typed `+`: their own value plus it)}"),
+    ('ec', 'project.move', {"folder": "Comps"}, 'pass',
+     "{items?: [id|name] (default: selected), folder: id|name|null (root)}"),
+    ('wc', 'equation.move', {"dir": "left"}, 'pass',
+     "{\"dir\": \"left|right|up|down|home|end|next|prev\"}"),
+    ('dc', 'text.move', {"dir": "left"}, 'pass',
+     "{dir: left|right|up|down|lineStart|lineEnd|storyStart|storyEnd, extend?, word?}"),
+    ('sc', 'track.output', {"output": "main"}, 'pass',
+     "{tracks?, output: main|none|bus name}"),
+    ('sc', 'track.move_to_folder', {"folder": "Drums"}, 'pass',
+     "{tracks?, folder}"),
+    ('gr', 'data.textToColumns', {"destination": "B1"}, 'pass',
+     "{range?, delimiters?: [\",\", \"\\t\", \" \", \";\"], other?: \"|\", fixedWidths?: [5, 10], treatConsecutive?: "
+     "bool, textQualifier?: \"\\\"\", destination?: \"B1\"}"),
+    ('lc', 'develop.targeted', {"target": "curve", "x": 0.5, "y": 0.5, "delta": 3}, 'pass',
+     "{target: curve|hue|sat|lum, x, y (normalized image coords), delta (slider units; point curves: "
+     "output levels 0..255), channel?: parametric|master|red|green|blue (curve)} — adjusts the curve "
+     "region / colour-mixer bands under the point; returns the changed controls"),
+    ('wc', 'file.options', {"userTemplatesFolder": "{dir}"}, 'pass',
+     "{\"pane\": \"general|display|proofing|save|language|accessibility|advanced|agents\", \"author\": string, "
+     "\"initials\": string, \"units\": \"inches|centimeters|millimeters|points|picas|auto\" (auto: the "
+     "region's), \"region\": string (a locale tag like pl-PL, saved: the paper File › New starts on, the "
+     "default units and the decimal separator; auto: the system's), \"typingReplacesSelection\": bool, "
+     "\"insertKeyOvertype\": bool, \"overtype\": bool, \"marks\": {\"tabs\": bool, \"spaces\": bool, \"paragraphs\": "
+     "bool, \"hidden\": bool}, \"checkSpelling\": bool, \"markGrammar\": bool, \"ignoreUppercase\": bool, "
+     "\"ignoreNumbers\": bool, \"ignoreInternet\": bool, \"dictionariesFolder\": string (a folder of Hunspell "
+     ".aff/.dic files searched first, saved; auto: clear the configured folder), \"userTemplatesFolder\": "
+     "string (the folder File › New lists personal templates from, saved; auto: the app's own Templates "
+     "folder; not a network folder), \"addWords\": [string], \"removeWords\": [string]} — with any setting it "
+     "changes them and opens nothing; without, it opens File › Options (at `pane`). Returns the settings."),
+    ('wc', 'file.listTemplates', {"dir": "{dir}"}, 'pass',
+     "{\"dir\": string (the user templates folder; default: the one saved in File › Options)} → {\"dir\", "
+     "\"templates\": [{\"label\" (the file name without its extension), \"title\": string|null (dc:title), "
+     "\"path\", \"category\" (\"\" at the top level, else the subfolder's name), \"modified\": ISO-8601|null}] "
+     "(.dotx and .dotm, at most 500, by category then label), \"truncated\": bool}; a network folder is "
+     "refused"),
+    ('ac', 'swatch.import', {"path": "{file}"}, 'pass',
+     "{path: a swatch file (.json, from swatch.export) or a GIMP palette (.gpl), replace?: bool (default "
+     "false: added at the end)} → {imported, count}"),
+    ('ac', 'macro.import', {"folder": "{dir}", "path": "{file}"}, 'pass',
+     "{folder, path (a saved command's file), name? (default: the file's), confirm? (to replace one of "
+     "that name)} → {name, path, steps}: checks it and copies it in, last in the list"),
+    ('vc', 'svgInteractivity.addFile', {"file": "{file}"}, 'pass',
+     "{file: path or URL (written as given, without surrounding spaces)} link a JavaScript file to the "
+     "document, after the others: SVG export writes a <script xlink:href> for each linked file. A file "
+     "already linked (the same text) stays where it is; a document links at most 64 files → {files} (as "
+     "svgInteractivity.info gives them)"),
+    ('sc', 'track.save_preset', {"path": "mypreset"}, 'refuse',
+     "{path, track?} — writes the track's type, width, mixer, inserts, sends and instrument as JSON"),
+    ('ec', 'anim.savePreset', {"path": "fade"}, 'refuse',
+     "{path (.ecpreset), name?} — saves the selected properties/effects; a text animator with a selected "
+     "property is saved whole"),
+    ('ec', 'anim.savePreset', {"path": "{file}"}, 'refuse',
+     "{path (.ecpreset), name?} — saves the selected properties/effects; a text animator with a selected "
+     "property is saved whole"),
+    ('ec', 'templates.create', {"id": "lower-third", "projectPath": "newproj"}, 'refuse',
+     "{id (templates.list) | path (.ectemplate), projectPath? (save the new project there; embedded "
+     "footage goes to `<stem> Footage/` next to it), footageDir?} → an untitled copy (embedded footage "
+     "extracted: `footage` lists the files)"),
+    ('ac', 'macro.save', {"folder": "sub", "name": "m", "history": [0]}, 'refuse',
+     "{folder, name, history: [index, ..] (as macro.history lists them) | steps: [{cmd, params?, "
+     "label?}], confirm? (to replace a saved command of that name)} → {name, path, steps, rewritten}: "
+     "keeps the steps as <folder>/<name>.json, last in the list"),
+    ('ac', 'file.autosave', {"dir": "newthing"}, 'refuse',
+     "{dir, session? (default headless-<process id>)}"),
+    ('ec', 'file.autoSave', {}, 'refuse',
+     None),
+    ('vc', 'brush.saveLibrary', {"path": "mine"}, 'refuse',
+     "{path?, names?: [brush names] (default: all), name?: library name (default: the document's), user?: "
+     "false (save into the user library folder, listed under User Defined)} save the document's brushes, "
+     "with the resources their art uses, as a brush library: a .vectorcraft document holding only them → "
+     "{path, count, library?: id when saved to the user folder}; without path or user → {dataBase64: the "
+     "file's bytes, count}"),
+    ('vc', 'view.proofSetup.save', {"path": "{file}"}, 'refuse',
+     "{path?: file | name?: a setup in the Proof Setups folder next to the preferences (at most 100 "
+     "characters and no path characters; exactly one of the two), target?, intent?, simulatePaper?, "
+     "preserveNumbers?, simulateBlack? (as view.proofSetup; default: the current proof setup's)} write a "
+     "custom proof setup to a VectorCraft proof setup file (.vcproof, JSON) without changing the proof "
+     "view. The target must be a device: workingCmyk, cmyk:<profile> or rgb:<profile> → {path, target, "
+     "intent, simulatePaper, preserveNumbers, simulateBlack}"),
+    ('lc', 'merge.hdr', {"previewPath": "{file}"}, 'refuse',
+     "{ids?, align=true, deghost=none|low|medium|high, autoSettings=true, stack=false, preview=false, "
+     "showOverlay=false, previewPath?}"),
+    ('lc', 'slideshow.preview', {"path": "intro"}, 'refuse',
+     "{id?: photo (default: the active one) | title?: \"intro\"|\"ending\", template?: a template id "
+     "(slideshow.templates.list): compose with its settings instead of the library's, which don't change "
+     "(the Template Browser's hover preview), width?, height?: pixels (16–4096; one given: the other from "
+     "the aspect preview; neither: 1280 wide), path?: write the PNG here} — the photo's slide composed "
+     "with the slideshow layout and overlays → {id, width, height, cell: [x0,y0,x1,y1], photo: "
+     "[x0,y0,x1,y1] (the visible photo, slide pixels), overlays: [{kind: "
+     "identityPlate|ratingStars|textN|watermark, box: [x0,y0,x1,y1]}], path | png (base64 PNG)}; with "
+     "`title`, that title screen (`slideshow.titles`; drawn even while it is off) → {title, enabled, "
+     "width, height, plate: [x0,y0,x1,y1] | null (the plate or text), path | png}"),
+    ('ec', 'contentFill.generate', {"outputDir": "fills"}, 'refuse',
+     "{layer?, method?: object|surface|edgeBlend, range?: workArea|entire, alphaExpansion? (px), "
+     "lightingCorrection?: none|subtle|moderate|strong, referenceLayer?, referenceTime? (s), outputDir?, "
+     "wait?: bool}"),
+    ('gc', 'component.playground', {"path": "preview"}, 'refuse',
+     "{id? (an instance, a component or a component set; default the selection), properties? {name: "
+     "value} (variant, boolean, text and instance-swap properties, as instance.setProperties takes them), "
+     "language? css|html|react|leptos|vue|swiftui|compose|arkui|flutter|uno (default react), path? (write "
+     "the preview there as a PNG), scale? (the PNG's, default 2)} → {component, properties: [{name, type, "
+     "options?, value}], language, code, width, height, path?}  the component with those property values, "
+     "tried on a copy: its code and its look. Nothing in the document changes"),
+    ('gc', 'data.fill', {"id": "1:2", "rows": [], "dir": "{dir}"}, 'refuse',
+     "{id (the frame to repeat), rows: [{<layer name>: text | {text?, fill? (#rrggbb), visible?, fit? "
+     "(true or text.fit's {maxLines?, minSize?, orphans?}: size the text to its box)}, name? (the copy's "
+     "name)}] (every layer with that name in the copy; up to 500 rows), gap? (between copies, placed in a "
+     "row to the right; default 100), formats? ([{name?, width, height}]: each row once per size, the "
+     "copy resized so its auto layout reflows and named <name>-<format name>; e.g. feed 1080×1350, story "
+     "1080×1920, square 1080×1080), dir? (export each copy there as <name>.<format>), format? "
+     "(png|jpg|webp|svg|pdf; default png), scale? (default 1)}  one undo step  → {ids (the copies, in row "
+     "order), missing (keys no layer is named), files? (paths written, one per copy: same file names get "
+     "a numbered suffix), errors? ([{id, path, error}] for exports that failed; the copies stay)}"),
+    ('wc', 'mailings.finish', {"path": "merged"}, 'refuse',
+     "{\"path\": string (save the merged document), \"records\": \"all|current\" (current: the previewed "
+     "record; default all, or from/to), \"from\": n, \"to\": n (record numbers, 1 = the first)}"),
+    ('sc', 'file.print_score', {"path": "score"}, 'refuse',
+     "{path?, tracks?} — engraves the MIDI tracks as a printable SVG page"),
+    ('vc', 'document.compare', {"path": "{file}", "diffPath": "diff"}, 'refuse',
+     "{path: an image file (PNG, JPEG, WebP, TIFF or BMP), artboard?: index=0, background?: "
+     "\"#rrggbb\"=\"#ffffff\" (the render and the image are both flattened on it), threshold?: 0.08 (0–1), "
+     "diffPath?: a PNG to write (each pixel's absolute R, G and B differences)} render the artboard at "
+     "the image's size (the image's width in pixels over the artboard's width in points), drawn as "
+     "document.export draws a PNG (linked images and placed documents from their files), and compare it "
+     "with the image; an image whose height differs by more than a pixel from the artboard's height at "
+     "that scale is refused (not in the browser) → {width, height, rmse: the root mean square of the R, G "
+     "and B differences, 0–1 (6 decimals), over: the pixels with a channel that differs by more than "
+     "threshold, total: the pixels, threshold, diffPath?, warnings?: as a PNG export's (type that doesn't "
+     "fit its frame, an image that couldn't be decoded, type in a font or style that isn't available, "
+     "previews drawn because a linked file can't be read)}"),
+    ('cd', 'layout', {"option": "saveas", "path": "{file}"}, 'refuse',
+     "{option: new|copy|delete|rename|saveas|set|list, name?, to?, path? (saveas)} (typed LAYOUT / "
+     "-LAYOUT: option prompts)"),
+    ('ec', 'renderQueue.setOutput', {"path": "out"}, 'refuse',
+     "{item?|index?, module?: n, path: file path or template like [compName].[fileExtension]}"),
+    ('dc', 'library.new', {"path": "lib"}, 'refuse',
+     "{path?} — an empty Object Library (saved to `path` when given)"),
+]
+
+
 FAKE_MCP = r"""
 import json, sys, time
 sys.stderr.write(("log line, chatty " * 8 + "\n") * 1100)   # about 150 KB before the first answer
@@ -287,12 +507,14 @@ class Core(unittest.TestCase):
             # a missing file a reading command names is left for the app to report (reading it harms nothing)
             self.assertEqual(lite.step_files("keyword.import", {"path": str(Path(d) / "gone.txt")},
                                              LC_DOCS["keyword.import"]), (None, []))
-            # a command that is neither reads nor (by name or doc) writes: no file may be named, not even an input
-            self.assertIn("one of the input files", sw("mask.blend", {"path": str(pic), "amount": 2},
-                                                       LC_DOCS["mask.blend"], inputs=[pic]))
-            self.assertIn("doesn't read", sw("mask.blend", {"path": str(precious)}, LC_DOCS["mask.blend"], inputs=[pic]))
+            # a command whose id and doc don't say it writes reads the existing files it names (they are inputs)...
+            self.assertEqual(lite.step_files("mask.blend", {"path": str(pic), "amount": 2}, LC_DOCS["mask.blend"],
+                                             inputs=[pic]), (None, [pic.resolve()]))
+            self.assertEqual(lite.step_files("mask.blend", {"path": str(precious)}, LC_DOCS["mask.blend"]),
+                             (None, [precious.resolve()]))
+            # ...and would create a missing one
             self.assertIn("doesn't exist", sw("mask.blend", {"path": str(new)}, LC_DOCS["mask.blend"], inputs=[pic]))
-            self.assertIsNone(sw("mask.blend", {"path": "1.50"}, LC_DOCS["mask.blend"]))  # not a path
+            self.assertIsNone(sw("mask.blend", {"path": lite.value("1.50")}, LC_DOCS["mask.blend"]))  # a number
             self.assertIn("not a usable file name", sw("mask.blend", {"path": "a\0b.png"}, None))
             # relative paths are read from base (the plan's folder)
             self.assertEqual(lite.step_files("keyword.import", {"path": "words.txt"}, None, base=Path(d)).reads,
@@ -476,6 +698,145 @@ class Core(unittest.TestCase):
             cmd.symlink_to("/old/clone/photocraft-lite/scripts/pc.py")  # a link from an older clone is ours too
             run()
             self.assertEqual(Path(os.readlink(cmd)), ours)
+
+    def test_mcp_times_out_while_the_app_keeps_logging(self):
+        """The deadline is checked on every pass: a hung app whose log lines are always waiting in the queue
+        (so queue.get never times out) still has its call stopped after `timeout` seconds."""
+        import subprocess
+        import time
+        code = ("import collections, queue, lite\n"
+                "class Busy(queue.Queue):  # a log line is always there\n"
+                "    def get(self, block=True, timeout=None):\n"
+                "        return 'still loading...'\n"
+                "class Proc:\n"
+                "    def kill(self): print('killed')\n"
+                "m = lite.Mcp.__new__(lite.Mcp)\n"
+                "m.app, m.timeout, m.n, m.eof, m.proc, m.lines = None, 1, 0, False, Proc(), Busy()\n"
+                "m.noise, m.send = collections.deque(maxlen=50), lambda msg: None\n"
+                "m.tool('flood', {})\n")
+        t0 = time.monotonic()
+        try:
+            r = self.run_py(code, timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail("Mcp.rpc never timed out while the app kept writing log lines")
+        self.assertLess(time.monotonic() - t0, 15)
+        self.assertEqual((r.returncode, r.stdout.splitlines()[0]), (1, "killed"), r.stdout + r.stderr)
+        self.assertIn("error: tools/call flood got no answer in 1 s", r.stdout)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_spelt_numbers_copy_and_pickle_and_huge_ones_are_shown_as_written(self):
+        import copy
+        import pickle
+        n, i = lite.value("2.50"), lite.value("-0")
+        for x, kind, spelt in ((n, lite.Num, "2.50"), (i, lite.Int, "-0")):
+            for got in (copy.copy(x), copy.deepcopy(x), *(pickle.loads(pickle.dumps(x, proto)) for proto in range(6))):
+                self.assertIs(type(got), kind)
+                self.assertEqual((str(got), got), (spelt, x))
+        self.assertEqual(copy.deepcopy(lite.settings(" x r=2.50")[0])["r"].raw, "2.50")
+        chk = lite.Problems()
+        for bad in ("1e400", "-1e400"):
+            self.assertIsNone(chk.number({"n": bad}, "n", "line 1"))
+        self.assertEqual(chk.items, ['line 1: n must be a number, not "1e400"',
+                                     'line 1: n must be a number, not "-1e400"'])
+
+    def test_step_files_on_the_apps_real_command_lists(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            f, folder = Path(d) / "logo.png", Path(d) / "Videos"
+            f.write_bytes(b"x")
+            folder.mkdir()
+            fill = {"{file}": str(f), "{dir}": str(folder)}
+            for app, ident, params, expect, doc in REAL_STEPS:
+                p = {k: fill.get(v, v) if isinstance(v, str) else v for k, v in params.items()}
+                got = lite.step_files(ident, p, doc, base=Path(d))
+                if expect == "refuse":
+                    self.assertIsNotNone(got.writes, f"{app} {ident} {params}")
+                else:
+                    self.assertIsNone(got.writes, f"{app} {ident} {params}")
+                    named = [Path(fill[v]).resolve() for k, v in sorted(params.items())
+                             if isinstance(v, str) and v in fill]
+                    self.assertEqual(got.reads, named, f"{app} {ident} {params}")
+            # a bare name: what the step would make, called a folder when it is one
+            self.assertEqual(lite.step_writes("tool.store", {"dir": "newthing"}, "{dir}", base=Path(d)),
+                             "dir=newthing names a folder the step writes into")
+            self.assertEqual(lite.step_writes("tool.store", {"path": "mypreset"}, "{path}", base=Path(d)),
+                             "path=mypreset names a file that doesn't exist yet, so the step would write it")
+            # where a step saves or puts its results, existing or not
+            self.assertEqual(lite.step_writes("track.save_preset", {"path": "mypreset"}, None, base=Path(d)),
+                             "path=mypreset names a file that doesn't exist yet, so the step would write it")
+            self.assertEqual(lite.step_writes("anim.savePreset", {"path": str(f)}, "{path (.ecpreset), name?}"),
+                             f"path={f} names a file the step writes over")
+            self.assertEqual(lite.step_writes("merge.hdr", {"previewPath": str(f)}, "{ids?, previewPath?}"),
+                             f"previewPath={f} names a file the step writes over")
+            self.assertEqual(lite.step_writes("contentFill.generate", {"outputDir": "fill"}, "{layer?, outputDir?}",
+                                              base=Path(d)), "outputDir=fill names a folder the step writes into")
+            # a writer by its name that writes into an existing folder names it
+            self.assertEqual(lite.step_writes("file.autosave", {"dir": str(folder)}, "{dir, session?}"),
+                             f'dir={folder} names a folder the step writes into (its name says "autosave")')
+            # lowercase compounds read as their camelCase
+            for ident in ("file.autosave", "file.autoSave", "file.saveas", "file.savecopy"):
+                self.assertIsNotNone(lite.step_writes(ident, {}, "{path?}"), ident)
+            self.assertEqual(lite._words("autosave"), ["auto", "save"])
+            self.assertIsNone(lite.step_writes("pref.autosave", {"on": True}, "{on?}"))
+
+    def test_every_tool_compares_paths_with_a_symlinked_home(self):
+        """lite.in_sandbox (and fc.py's own ROOTS) know home in its real place; no tool compares a resolved path
+        with the unresolved Path.home() any more."""
+        import os
+        import tempfile
+        bad = re.compile(r'\(Path\.home\(\), Path\("/tmp"\)\)|is_relative_to\((?:HOME|Path\.home\(\))\)|'
+                         r'(?:HOME|Path\.home\(\)) in \w|ROOTS = \((?:HOME|Path\.home\(\)), Path\("/tmp"\)\)')
+        for tool in sorted(ROOT.glob("*-lite/scripts/*.py")):
+            if tool.name != "lite.py":
+                for n, line in enumerate(tool.read_text().splitlines(), 1):
+                    self.assertIsNone(bad.search(line), f"{tool.relative_to(ROOT)}:{n}: {line.strip()}")
+        with tempfile.TemporaryDirectory() as d:
+            real, link = Path(d) / "real-home", Path(d) / "home-link"
+            real.mkdir()
+            link.symlink_to(real)
+            (real / "pic.png").write_bytes(b"x")
+            not_tmp = ("from pathlib import Path\n"
+                       "tmp = {Path('/tmp'), Path('/tmp').resolve()}\n")
+            code = ("import sys, lite\n" + not_tmp +
+                    "lite.ROOTS = tuple(r for r in lite.ROOTS if r not in tmp)  # as if home were not under /tmp\n"
+                    "print(lite.in_sandbox(sys.argv[1]), lite.in_sandbox(sys.argv[1], home_only=True),\n"
+                    "      lite.in_sandbox('/tmp/x', home_only=True), lite.in_sandbox('/etc/passwd'))\n")
+            r = self.run_py(code, link / "pic.png", env={**os.environ, "HOME": str(link)})
+            self.assertEqual(r.stdout.split(), ["True", "True", "False", "False"], r.stdout + r.stderr)
+            fc = ("import sys; sys.path.insert(0, sys.argv[2])\nimport fc\n" + not_tmp +
+                  "fc.ROOTS = tuple(r for r in fc.ROOTS if r not in tmp)\n"
+                  "print(fc.resolve(sys.argv[1], Path.cwd(), 'clip'))\n")
+            r = self.run_py(fc, link / "pic.png", ROOT / "filmcraft-lite" / "scripts",
+                            env={**os.environ, "HOME": str(link)})
+            self.assertEqual(r.stdout.split(), [str(real / "pic.png")], r.stdout + r.stderr)
+
+    def test_install_never_links_inside_a_folder_and_leaves_the_clone_clean(self):
+        import os
+        import subprocess
+        import tempfile
+        tools = [ROOT / name / "scripts" / script for name, _, script in
+                 (ln.split(":") for ln in re.search(r'all_skills="([^"]+)"', (ROOT / "install.sh").read_text())
+                  .group(1).splitlines())]
+        for t in tools:  # executable in the clone, so git records 100755 and install's chmod changes nothing
+            self.assertTrue(os.access(t, os.X_OK), f"{t.relative_to(ROOT)} is not executable: chmod 755 it")
+        modes = {t: t.stat().st_mode for t in tools}
+        with tempfile.TemporaryDirectory() as home:
+            cmd = Path(home) / ".local" / "bin" / "photocraft-lite"
+            (cmd / "notes").mkdir(parents=True)  # a folder of the user's where the command goes
+            env = {**os.environ, "HOME": home}
+            run = lambda *a: subprocess.run(["bash", str(ROOT / "install.sh"), "--skip-app", "--claude", *a,  # noqa: E731
+                                             "photocraft-lite"], env=env, capture_output=True, text=True)
+            r = run()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f"skip {cmd}: something else is there", r.stderr)
+            self.assertNotIn("command:", r.stdout)
+            self.assertTrue(cmd.is_dir() and not cmd.is_symlink() and (cmd / "notes").is_dir())
+            r = run("--force")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f"command: {cmd}", r.stdout)
+            self.assertTrue(cmd.is_symlink())
+            self.assertEqual(Path(os.readlink(cmd)), ROOT / "photocraft-lite" / "scripts" / "pc.py")
+        self.assertEqual({t: t.stat().st_mode for t in tools}, modes)
 
 
 if __name__ == "__main__":

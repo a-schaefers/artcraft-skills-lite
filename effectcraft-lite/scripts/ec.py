@@ -28,6 +28,7 @@ from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
                   fail, fmt, guard_outputs, out_path, parse_step, plan_lines, png_alpha, read_plan_text,
                   report, resolve, settings, sheet)
+from lite import in_sandbox  # noqa: E402
 
 APP = App("ai.storyteller.effectcraft", "effectcraft-cli")
 STATE = Path(os.environ.get("EFFECTCRAFT_LITE_STATE") or Path.home() / ".cache" / "effectcraft-lite")
@@ -99,7 +100,7 @@ WRITES.update(dict.fromkeys(  # headless keeps them for the run; the open app wr
      "window.saveWorkspace", "window.saveWorkspaceAs", "window.editWorkspaces", "window.assignWorkspaceShortcut",
      "mediaBrowser.addFavorite", "mediaBrowser.removeFavorite", "file.clearRecent", "file.clearRecentFootage",
      "anim.clearRecentPresets"), SETTINGS))
-PURGE_DISK = ("all", "memoryAndDisk", "disk")  # edit.purge what= that deletes the disk cache (all by default)
+PURGE_DISK = ("all", "memoryAndDisk", "disk")  # edit.purge what= that deletes the disk cache (and any non-string)
 FOLDER_KEY = re.compile(r"^(?:folders?|dirs?|directory)$|[a-z](?:Dir|Directory|Folder)$")
 SAVE_KEYS = {"projectPath"}  # templates.create projectPath=NAME saves the new project there, ending or not
 # EffectCraft's own file endings, on top of lite.MEDIA
@@ -266,9 +267,14 @@ def step_files_here(ident: str, params, base: Path) -> tuple[str | None, list[Pa
                     reads.append(f)
     if ident in WRITES:  # after the params, which name the file or folder more exactly
         return WRITES[ident], []
-    if ident == "edit.purge" and p.get("what", "all") in PURGE_DISK:
-        said = f"what={p['what']}" if "what" in p else "it also"
-        return f"{said} deletes EffectCraft's disk cache files (what=memory only empties memory)", []
+    if ident == "edit.purge":
+        # as the app reads it (checked headless): what= missing or not a string (null, 3, false, a list...)
+        # purges "all"; a string is used as given, and only all/memoryAndDisk/disk delete the disk cache files
+        what = p.get("what")
+        if not isinstance(what, str) or what in PURGE_DISK:
+            said = f"what={what}" if isinstance(what, str) else "it also" if "what" not in p else \
+                f"what={json.dumps(what)} is read as what=all: it also"
+            return f"{said} deletes EffectCraft's disk cache files (what=memory only empties memory)", []
     return None, reads
 
 
@@ -1229,7 +1235,7 @@ def choose_out(plan: "Plan", out: str) -> tuple[Path, bool]:
     seq = out.endswith("/") or Path(out).expanduser().is_dir() or not Path(out).suffix  # a folder: PNG frames
     if seq:
         dst = Path(out).expanduser().resolve()
-        if not any(r == dst or r in dst.parents for r in (Path.home(), Path("/tmp"))):
+        if not in_sandbox(dst):
             fail(f"{dst} is outside your home folder and /tmp, where EffectCraft can't write")
         if dst.is_dir() and any(p.name[:6] != "frame_" for p in dst.iterdir()):
             fail(f"{dst} has other files in it: PNG frames go into a new or empty folder")

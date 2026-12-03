@@ -37,7 +37,8 @@ TOKEN = STATE_DIR / "control.token"
 DEFAULT_PORT = 7879
 # The sandbox sees only these, so files outside them can't be opened or saved.
 SANDBOX = ["--filesystem=home", "--filesystem=/tmp"]
-ROOTS = (HOME, Path("/tmp"))
+# home and /tmp as spelt and as resolved: paths are resolved before they are compared (a symlinked $HOME)
+ROOTS = tuple(dict.fromkeys(p for r in (HOME, Path("/tmp")) for p in (r, r.resolve())))
 # `--replace` anywhere on the command line (main() takes it off) lets OUT replace an existing file.
 # Without it an existing OUT is refused; an input is refused even with it.
 REPLACE = False

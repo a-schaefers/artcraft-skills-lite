@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import (HOME, NUMBER, App, Control, Failed, Problems, check_steps, did_you_mean, fail,  # noqa: E402
                   Opts, guard_outputs, out_path, parse_step, parse_steps, plan_lines, raw_value, read_plan_text,
                   report, resolve, settings, step_files)
+from lite import in_sandbox  # noqa: E402
 
 APP = App("ai.storyteller.photocraft", "photocraft-cli")
 # PHOTOCRAFT_LITE_STATE moves the state folder (lite's <APP>_LITE_STATE), so a test runs its own
@@ -144,29 +145,7 @@ def load_image(path: str) -> tuple[int, int, list[tuple[int, int, int, int]]]:
 
 
 def parse_netpbm(data: bytes) -> tuple[int, int, list[tuple[int, int, int, int]]]:
-    if data[:2] == b"P7":
-        end = data.index(b"ENDHDR\n") + 7
-        head = dict(line.split(" ", 1) for line in data[3:end - 7].decode().split("\n") if " " in line)
-        w, h, depth = int(head["WIDTH"]), int(head["HEIGHT"]), int(head["DEPTH"])
-        maxval = int(head.get("MAXVAL", "255"))
-    elif data[:2] in (b"P6", b"P5"):
-        fields, i = [], 2
-        while len(fields) < 3:
-            while data[i:i + 1].isspace():
-                i += 1
-            if data[i:i + 1] == b"#":
-                i = data.index(b"\n", i)
-                continue
-            j = i
-            while not data[j:j + 1].isspace():
-                j += 1
-            fields.append(int(data[i:j]))
-            i = j
-        end = i + 1
-        w, h, maxval = fields
-        depth = 3 if data[:2] == b"P6" else 1
-    else:
-        fail("unexpected image data from photocraft-cli")
+    w, h, depth, maxval, end = netpbm_header(data)
     if maxval != 255:
         size = 2
         raw = data[end:]
@@ -685,7 +664,9 @@ class Words:
                 made = getattr(self, "w_" + ident)(where, word_text(args), params)
                 if len(self.chk.items) > before:  # a bad setting: reported, nothing made
                     continue
-                out += [{"_where": where, "id": i, "params": p, "_word": ident} for i, p in made or []]
+                # a redact's steps carry its area: run and save check the saved pixels there
+                area = {"_area": self.area} if ident == "redact" else {}
+                out += [{"_where": where, "id": i, "params": p, "_word": ident, **area} for i, p in made or []]
             else:
                 out.append(s)
                 if self.w is not None:
@@ -813,7 +794,7 @@ class Words:
         f = Path(args).expanduser().resolve()
         if not f.is_file():
             return self.chk.add(where, f"place: no such file: {f}")
-        if not (f.is_relative_to(HOME) or f.is_relative_to("/tmp")):
+        if not in_sandbox(f):
             return self.chk.add(where, f"place: PhotoCraft can read only your home folder and /tmp: copy {f} there")
         fs = picture_size(f) if self.size else (500, 500)
         if not fs:
@@ -870,6 +851,7 @@ class Words:
         x, y, w, h = (round(v) for v in nums)
         if w <= 0 or h <= 0 or (self.size and (x < 0 or y < 0 or x + w > self.w or y + h > self.h)):
             return self.chk.add(where, f"redact: the area {x},{y} {w}x{h} is not inside the {self.w}x{self.h} picture")
+        self.area = (x, y, w, h)
         hide = (("filter.pixelate.mosaic", {"cellSize": max(6, min(w, h) // 5)}) if style == "pixelate"
                 else ("filter.blur.gaussianBlur", {"radius": max(6, round(min(w, h) / 5))}))
         # Burned in: a pixelated copy on top left the face in the layers below of a .pcraft (review
@@ -900,13 +882,17 @@ class Words:
         return steps + [("filter.sharpen.unsharpMask", {"amount": 60, "radius": 1, "threshold": 2})]
 
 
-def load_steps(text: str, then: str, size=None, measure=None, inputs: list | None = None) -> list[dict]:
+def load_steps(text: str, then: str, size=None, measure=None, inputs: list | None = None,
+               redacted_before: bool = False, originals=()) -> list[dict]:
     """The steps in TEXT (read_steps gives it), words expanded, every problem reported at once.
-    INPUTS (a list) gets every existing file the steps read."""
+    INPUTS (a list) gets every existing file the steps read. After a redact (or all of them, when
+    REDACTED_BEFORE: the open picture was redacted), a step that can bring back what it hides is
+    refused, and so is one that reads one of ORIGINALS (the picture itself)."""
     chk = Problems()
     steps = Words(size, measure, chk).expand(parse(text, chk))
     found: list = []
     check(steps, chk, found)  # the lines that did parse: every problem in one report
+    after_redact(steps, chk, redacted_before, originals)
     if not steps and not chk.items:
         fail("there are no steps: write one command per line (see help)")
     report(chk, then)
@@ -952,7 +938,7 @@ def text_off_picture(src: Path, ran: list[dict], lines: list[str]) -> list[str]:
     """A warning for each text that runs off the picture. `ok` and a 3x3 colour grid can't
     show a caption cut off at both sides (2026-12-02: filmcraft-lite's trials met it), so read
     the bounds type.create reports against the picture's size at that step."""
-    size = picture_size(src)
+    size = picture_size(src) if any(s["id"].startswith("type.") for s in ran) else None
     if not size:
         return []
     w, h = size
@@ -1007,13 +993,59 @@ def redacted(steps: list[dict]) -> bool:
     return any(s.get("_word") == "redact" for s in steps)
 
 
+# Steps that bring back pixels from before a redact (verifier of the third fix: `history.selectState
+# state=0` or two `edit.undo` after `redact` saved the face, reported as a clean redaction). The
+# app's history, snapshots and clipboard all still hold the original, and so does what runs
+# other steps (an action, a script, a batch). Refused after a redact line.
+RESTORES = {"edit.undo", "edit.redo", "edit.fade", "edit.fillHistory", "edit.paste", "file.revert",
+            "file.newFromClipboard", "paint.historyBrush", "paint.artHistoryBrush", "actions.setHistory",
+            "layerComp.restoreLastDocumentState", "layer.videoLayers.restoreFrame",
+            "layer.videoLayers.restoreAllFrames", "actions.play", "actions.conditional", "actions.recordAgain",
+            "file.scripts.browse", "file.automate.batch", "image.applyDataSet"}
+RESTORE_PREFIXES = ("history.", "snapshot.", "edit.pasteSpecial.")
+
+
+def restores(ident: str, p: dict) -> bool:
+    """Whether step IDENT with params P can bring back pixels from an earlier state."""
+    if ident in RESTORES or ident.startswith(RESTORE_PREFIXES):
+        return True
+    if ident == "edit.fill" and p.get("contents") == "history":
+        return True
+    if ident == "path.stroke" and p.get("tool") in ("historyBrush", "artHistoryBrush"):
+        return True
+    paste = p.get("paste") if ident == "filter.vanishingPoint" else None  # no "layer": the clipboard
+    return isinstance(paste, list) and any(not isinstance(x, dict) or "layer" not in x for x in paste)
+
+
+def after_redact(steps: list[dict], chk: Problems, already: bool, originals) -> None:
+    """Each step after the first redact (every step, when ALREADY) that brings back what it
+    hides: history, the clipboard, what runs other steps, or reading the picture itself again."""
+    seen = already
+    originals = {Path(o) for o in originals}
+    for s in steps:
+        if s.get("_word") == "redact":
+            seen = True
+            continue
+        if not seen:
+            continue
+        ident, where = s["id"], s["_where"]
+        params = s["params"] if isinstance(s["params"], dict) else {}
+        if restores(ident, params):
+            chk.add(where, f'"{ident}" after a redact can bring back what it hides (history, snapshots and the '
+                           "clipboard still hold the original): put it before the redact, or leave it out")
+        elif reads := [f for f in step_inputs([s]) if f in originals]:
+            name = s["_word"] if s.get("_word") else ident
+            chk.add(where, f"{name} reads {reads[0].name} after a redact, which puts back what it hides: "
+                           "put it before the redact")
+
+
 METADATA_NOTE = "dropped the picture's metadata (EXIF, XMP): a camera's thumbnail in it shows what redact hides"
 # what a camera or editor hides a copy of the whole photo in: an EXIF block (its IFD1 thumbnail and
 # MakerNote previews) and an XMP packet (xmp:Thumbnails, base64 JPEG)
 METADATA_MARKS = (b"Exif\0\0", b"<x:xmpmeta", b"http://ns.adobe.com/xap/1.0/", b"xmpGImg:image", b"Thumbnails>")
 
 
-def scrub_redacted(pcraft: Path) -> list[str]:
+def scrub_redacted(pcraft: Path, suspect: set | None = None) -> list[str]:
     """A redacted picture must keep no copy of the original anywhere in the file. In the saved
     .pcraft (every redacted save goes through one): drop the document's EXIF and XMP (a camera's EXIF
     holds a thumbnail of the whole photo, its MakerNote previews; XMP can hold xmp:Thumbnails: the
@@ -1025,7 +1057,11 @@ def scrub_redacted(pcraft: Path) -> list[str]:
     brushes live in the app's library, layer comps and notes hold no pixels; whatever is left that
     still holds pixels (a tile or blob used by anything but a layer's own pixels, which redact merged
     and pixelated, or a file in the bundle the manifest doesn't name) refuses the save: fail(), and
-    nothing is written. Rewrites PCRAFT in place; returns a note per thing dropped."""
+    nothing is written. SUSPECT (suspect_stores of the picture as the redact left it), when given,
+    limits that to the stores from before the redact: a layer made after it (a caption, a placed
+    logo) has its own cache and source, and those hold no original pixels (verifier of the third
+    fix: they refused every caption after a redact). Rewrites PCRAFT in place; returns a note per
+    thing dropped."""
     try:
         with zipfile.ZipFile(pcraft) as z:
             entries = [(i, z.read(i.filename)) for i in z.infolist()]
@@ -1058,7 +1094,7 @@ def scrub_redacted(pcraft: Path) -> list[str]:
         notes.append(f"dropped {len(pats)} pattern(s) ({names}): a pattern can keep a copy of what redact hides")
         doc["patterns"] = []
     drop_psd_raw({k: v for k, v in doc.items() if k != "layers"})
-    left = kept_pixels(man, data)
+    left = kept_pixels(man, data, suspect)
     if left:
         fail(f"redact can't clear {left}: it can keep a copy of what redact hides, so nothing was saved "
              "(delete it before the redact, or save a flat copy first: pc.py export IN copy.png)")
@@ -1092,12 +1128,10 @@ def drop_psd_raw(v) -> None:
 KEPT_STORES = re.compile(r"layers\[\d+\]\.content\.surface\.tiles\[\d+\]\.hash|icc_profile")
 
 
-def kept_pixels(man: dict, data: dict) -> str | None:
-    """The first store in a .pcraft (manifest MAN, entries DATA by name) that can hold pixels
-    redact didn't hide: a tile or blob used outside a layer's own pixels, or an entry the manifest
-    doesn't name; None when there is none."""
+def store_uses(man: dict, data: dict) -> list[tuple[str, str]]:
+    """Every (place in the document, tile or blob name) of a .pcraft's manifest MAN, entries DATA."""
     stems = {n.split("/")[-1].split(".")[0] for n in data if n.startswith(("tiles/", "blobs/"))}
-    found: list[str] = []
+    found: list[tuple[str, str]] = []
 
     def walk(v, where: str) -> None:
         if isinstance(v, dict):
@@ -1106,9 +1140,34 @@ def kept_pixels(man: dict, data: dict) -> str | None:
         elif isinstance(v, list):
             for i, x in enumerate(v):
                 walk(x, f"{where}[{i}]")
-        elif isinstance(v, str) and v in stems and not KEPT_STORES.fullmatch(where):
-            found.append(where)
+        elif isinstance(v, str) and v in stems:
+            found.append((where, v))
     walk(man.get("document"), "")
+    return found
+
+
+def suspect_stores(pcraft: Path) -> set | None:
+    """The tiles and blobs (content hashes) of the picture as a redact left it that are not its
+    merged, redacted pixels: patterns, channels, metadata, anything from before the redact. A later
+    store with one of these hashes is a copy of it. None when the file can't be read (then every
+    store outside the layers' own pixels counts)."""
+    try:
+        with zipfile.ZipFile(pcraft) as z:
+            data = {n: b"" for n in z.namelist()}
+            man = json.loads(z.read("manifest.json"))
+    except (OSError, KeyError, ValueError, TypeError, zipfile.BadZipFile):
+        return None
+    uses = store_uses(man, data)
+    kept = {h for where, h in uses if KEPT_STORES.fullmatch(where)}
+    return {h for where, h in uses if not KEPT_STORES.fullmatch(where)} - kept
+
+
+def kept_pixels(man: dict, data: dict, suspect: set | None = None) -> str | None:
+    """The first store in a .pcraft (manifest MAN, entries DATA by name) that can hold pixels
+    redact didn't hide: a tile or blob used outside a layer's own pixels (only one of SUSPECT's,
+    when given), or an entry the manifest doesn't name; None when there is none."""
+    found = [where for where, h in store_uses(man, data)
+             if not KEPT_STORES.fullmatch(where) and (suspect is None or h in suspect)]
     if found:
         return f"the document's {found[0]}"
     named = {v for k, v in man.items() if k != "document" and isinstance(v, str)}
@@ -1119,11 +1178,16 @@ def kept_pixels(man: dict, data: dict) -> str | None:
     return None
 
 
-def save_redacted(stage: Path, dst: Path) -> list[str]:
-    """STAGE, a redacted .pcraft, scrubbed (scrub_redacted) and saved as DST in DST's format: written
-    under a hidden .part name, its bytes read back (one that still holds an EXIF block or an XMP
-    packet is deleted), then renamed to DST, so a refused save leaves DST as it was."""
-    notes = scrub_redacted(stage)
+def save_redacted(stage: Path, dst: Path, suspect: set | None = None, redacts=(), source: Path | None = None
+                  ) -> list[str]:
+    """STAGE, a redacted .pcraft, scrubbed (scrub_redacted, SUSPECT) and saved as DST in DST's format:
+    its redacted areas checked against SOURCE (shown_again), written under a hidden .part name,
+    its bytes read back (one that still holds an EXIF block or an XMP packet is deleted), then
+    renamed to DST, so a refused save leaves DST as it was."""
+    notes = scrub_redacted(stage, suspect)
+    if source and redacts and (area := shown_again(source, stage, redacts)):
+        fail(f"the redacted area {area} shows the original picture again after the redact, so nothing was "
+             "saved (a step after the redact brought it back: leave it out, or put it before the redact)")
     part = dst.with_name(f".{dst.name}.part")
     try:
         if dst.suffix.lower() == ".pcraft":
@@ -1146,6 +1210,70 @@ def save_redacted(stage: Path, dst: Path) -> list[str]:
     return notes
 
 
+def netpbm_header(data: bytes) -> tuple[int, int, int, int, int]:
+    """A PAM/PPM/PGM's width, height, samples per pixel, maxval and where its pixels start."""
+    if data[:2] == b"P7":
+        end = data.index(b"ENDHDR\n") + 7
+        head = dict(line.split(" ", 1) for line in data[3:end - 7].decode().split("\n") if " " in line)
+        return int(head["WIDTH"]), int(head["HEIGHT"]), int(head["DEPTH"]), int(head.get("MAXVAL", "255")), end
+    if data[:2] in (b"P6", b"P5"):
+        fields, i = [], 2
+        while len(fields) < 3:
+            while data[i:i + 1].isspace():
+                i += 1
+            if data[i:i + 1] == b"#":
+                i = data.index(b"\n", i)
+                continue
+            j = i
+            while not data[j:j + 1].isspace():
+                j += 1
+            fields.append(int(data[i:j]))
+            i = j
+        return fields[0], fields[1], 3 if data[:2] == b"P6" else 1, fields[2], i + 1
+    fail("unexpected image data from photocraft-cli")
+
+
+def area_pixels(data: bytes, x: int, y: int, w: int, h: int) -> tuple[tuple[int, int], list[tuple]]:
+    """A PAM's size, and the RGBA of each pixel in the area X Y W H (clipped to the picture)."""
+    width, height, depth, maxval, end = netpbm_header(data)
+    size = 2 if maxval > 255 else 1
+    px = []
+    for yy in range(max(0, y), min(height, y + h)):
+        for xx in range(max(0, x), min(width, x + w)):
+            at = end + (yy * width + xx) * depth * size
+            v = [int.from_bytes(data[at + k * size:at + (k + 1) * size], "big") * 255 // maxval
+                 for k in range(depth)]
+            px.append((v[0], v[0], v[0], v[1] if depth == 2 else 255) if depth < 3
+                      else (*v[:3], v[3] if depth > 3 else 255))
+    return (width, height), px
+
+
+def shown_again(source: Path, final: Path, redacts) -> str | None:
+    """The first redacted area (REDACTS: (x, y, w, h) and the .pcraft as that redact left it) where
+    FINAL shows SOURCE's pixels again: of the pixels the redact changed and a later step changed
+    again, most back as they were (a caption's outline can match a few, by colour). Areas whose
+    picture changed size are not compared (nothing lines up)."""
+    with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as tmp:
+        flat: dict = {}
+
+        def pam(path: Path) -> bytes:
+            if path not in flat:
+                out = Path(tmp) / f"{len(flat)}.pam"
+                APP.cli("convert", str(path), str(out))
+                flat[path] = out.read_bytes()
+            return flat[path]
+        for (x, y, w, h), at in redacts:
+            (s_size, src), (a_size, hid), (f_size, now) = (area_pixels(pam(p), x, y, w, h)
+                                                          for p in (source, at, final))
+            if not s_size == a_size == f_size:
+                continue
+            again = [i for i, (a, b, c) in enumerate(zip(src, hid, now)) if a != b and c != b]
+            back = sum(1 for i in again if now[i] == src[i])
+            if back >= 16 and back * 2 > len(again):
+                return f"{x},{y} {w}x{h}"
+    return None
+
+
 OUT_SUFFIXES = (".pcraft", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".psd", ".gif", ".bmp")
 
 
@@ -1156,31 +1284,66 @@ def cmd_run(src: str, dst: str, steps_path: str) -> None:
         out_path(dst, [src_p], OUT_SUFFIXES)
     size = picture_size(src_p) or fail(f"PhotoCraft can't open {src_p}")
     read: list = []
-    steps = load_steps(read_steps(steps_path), "saved", size, headless_measure(src_p), read)
+    steps = load_steps(read_steps(steps_path), "saved", size, headless_measure(src_p), read, originals=[src_p])
     # never IN nor a picture the steps read (named first: --replace can't help), then an existing OUT
     guard_outputs([dst_p], [src_p, *read])
     out_path(dst, [src_p], OUT_SUFFIXES)
-    args = ["run", str(src_p)]
+    if not redacted(steps):
+        run_part(src_p, steps, dst_p)
+        print(f"saved {dst_p}")
+        return
+    # A redacted picture is made in parts, each in its own photocraft-cli: up to and including the
+    # redact lines, then the rest. Each part that ends in a redact is saved as a .pcraft and scrubbed
+    # of every copy of the original (metadata thumbnails, saved channels, patterns, stores the
+    # redact couldn't clear) before the next part opens it, so no step after a redact can reach the
+    # original: the history, snapshots and clipboard that held it went with the process. Then the
+    # areas are checked against IN and the last part is written as OUT (save_redacted).
+    stage_dir = Path(tempfile.mkdtemp(prefix="pc-", dir="/tmp"))
+    try:
+        cur, suspect, redacts, notes = src_p, set(), [], []
+        for k, part in enumerate(redact_parts(steps)):
+            if k and all(s["id"].startswith(("ui.", "app.")) for s in part):
+                print(f"note: skipped {len(part)} ui./app. step(s): they only work in the open app")
+                continue
+            out = stage_dir / f"part{k}.pcraft"
+            run_part(cur, part, out)
+            cur = out
+            if part[-1].get("_word") == "redact":
+                found = suspect_stores(out)
+                suspect = None if found is None or suspect is None else suspect | found
+                notes += scrub_redacted(out)  # all of it is from before the redact
+                areas = {s["_where"]: s["_area"] for s in part if s.get("_area")}
+                redacts += [(area, out) for area in areas.values()]
+        # an area is checked when steps ran after its redact
+        notes += save_redacted(cur, dst_p, suspect, [r for r in redacts if r[1] != cur], src_p)
+        for note in dict.fromkeys(notes):
+            print("ok  " + note)
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+    print(f"saved {dst_p}")
+
+
+def redact_parts(steps: list[dict]) -> list[list[dict]]:
+    """STEPS cut after each run of redact lines: the parts run one after another."""
+    parts: list[list[dict]] = [[]]
+    for i, s in enumerate(steps):
+        parts[-1].append(s)
+        nxt = steps[i + 1] if i + 1 < len(steps) else None
+        if s.get("_word") == "redact" and nxt is not None and nxt.get("_word") != "redact":
+            parts.append([])
+    return parts
+
+
+def run_part(src: Path, steps: list[dict], out: Path) -> None:
+    """photocraft-cli runs STEPS (but ui./app. ones) on SRC and saves OUT; a failure exits."""
+    args = ["run", str(src)]
     ran = [s for s in steps if not s["id"].startswith(("ui.", "app."))]
     for s in ran:
         args += ["--cmd", s["id"], "--params", json.dumps(s["params"])]
-    # a redacted picture is saved as a .pcraft first, scrubbed of every copy of the original
-    # (metadata thumbnails, saved channels, patterns), then written as OUT (save_redacted)
-    hide = redacted(steps)
-    stage_dir = Path(tempfile.mkdtemp(prefix="pc-", dir="/tmp")) if hide else None
-    out = stage_dir / "redacted.pcraft" if hide else dst_p
-    try:
-        args += ["--out", str(out)]
-        proc = run_cli(*args)
-        report_run(src_p, steps, ran, proc)
-        if not out.exists():
-            fail(f"PhotoCraft reported success but {out} was not written")
-        for note in save_redacted(out, dst_p) if hide else ():
-            print("ok  " + note)
-    finally:
-        if stage_dir:
-            shutil.rmtree(stage_dir, ignore_errors=True)
-    print(f"saved {dst_p}")
+    proc = run_cli(*args, "--out", str(out))
+    report_run(src, steps, ran, proc)
+    if not out.exists():
+        fail(f"PhotoCraft reported success but {out} was not written")
 
 
 def report_run(src_p: Path, steps: list[dict], ran: list[dict], proc) -> None:
@@ -1262,7 +1425,7 @@ def cmd_start(port: int) -> None:
     running = CTL.port()
     if not (running and CTL.port_open(running)):  # a new app has read and redacted nothing yet
         inputs_file().unlink(missing_ok=True)
-        redacted_file().unlink(missing_ok=True)
+        forget_redacted()
     CTL.start(APP, lambda port: ["--control", str(port), "--automation-read-root", str(HOME),
                                  "--automation-read-root", "/tmp", "--automation-write-root", str(HOME)],
               None, port, token_arg=lambda path: ["--control-token-file", path])
@@ -1273,8 +1436,56 @@ def inputs_file() -> Path:
 
 
 def redacted_file() -> Path:
-    """There while the open app has run a redact: save then drops the picture's metadata."""
+    """There while the open app has run a redact: save then drops the picture's metadata. It holds
+    what the redacts left (read_redacted)."""
     return CTL.dir / "redacted"
+
+
+def forget_redacted() -> None:
+    redacted_file().unlink(missing_ok=True)
+    shutil.rmtree(stage_folder() / "redacts", ignore_errors=True)
+
+
+def read_redacted() -> dict:
+    """The open app's redacts: `suspect` (suspect_stores of the copies saved right after them;
+    None: unknown, so every store outside the layers counts), `redacts` ([[x, y, w, h], copy]) and
+    `source` (the picture the app had open)."""
+    try:
+        d = json.loads(redacted_file().read_text())
+        if isinstance(d, dict) and isinstance(d.get("redacts"), list):
+            return d
+    except (OSError, ValueError):
+        pass
+    return {"suspect": None, "redacts": [], "source": None}
+
+
+def stage_folder() -> Path:
+    """Where the app writes what the tool moves on: it writes only in home."""
+    return CTL.dir if in_sandbox(CTL.dir, home_only=True) else HOME / ".cache" / "photocraft-lite"
+
+
+def note_redaction(live, areas: list, source) -> None:
+    """Right after a live redact: a copy of the picture as it left it (file.saveACopy), whose
+    stores from before the redact are the only ones save then refuses, kept flat (no metadata) for
+    save to check the areas against. Without the copy every store outside the layers counts."""
+    d = read_redacted()
+    folder = stage_folder() / "redacts"
+    copy, flat = folder / f".redact-{os.getpid()}.pcraft", folder / f"redact-{len(d['redacts'])}.png"
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        live.step("file.saveACopy", {"path": str(copy)})
+    except Failed:
+        pass
+    found = suspect_stores(copy) if copy.exists() else None
+    if copy.exists():
+        run_cli("convert", str(copy), str(flat), "--format", "png", "--metadata", "none")
+        copy.unlink()  # it still holds what the redact hides (metadata, patterns ...)
+    old = d.get("suspect", [])
+    d["suspect"] = None if found is None or old is None else sorted(set(old) | found)
+    if flat.exists():
+        d["redacts"] += [[list(a), str(flat)] for a in areas]
+    d["source"] = d.get("source") or source
+    redacted_file().write_text(json.dumps(d))
 
 
 def remember_inputs(paths) -> None:
@@ -1333,6 +1544,7 @@ def cmd_do(args: list[str]) -> None:
     if not (isinstance(res, dict) and {"width", "height"} <= set(res)):
         fail("no picture is open: run photocraft-lite open FILE first")
     size = (res["width"], res["height"])
+    source = res.get("path") if isinstance(res.get("path"), str) and res.get("path") else None
 
     def measure(text: str, font: str):  # made in the app and undone at once
         try:
@@ -1342,16 +1554,24 @@ def cmd_do(args: list[str]) -> None:
         live.step("edit.undo", {})
         return bounds_at_100((r or {}).get("bounds"), 500)
     read: list = []
-    steps = load_steps(read_steps(" ".join(args)), "run", size, measure, read)
+    was = redacted_file().exists()
+    steps = load_steps(read_steps(" ".join(args)), "run", size, measure, read, redacted_before=was,
+                       originals=[Path(source)] if source else [])
     remember_inputs(read)
-    if redacted(steps):
+    if redacted(steps) and not was:
         CTL.dir.mkdir(parents=True, exist_ok=True)
-        redacted_file().touch()
+        redacted_file().write_text(json.dumps({"suspect": [], "redacts": [], "source": source}))
+    areas: dict = {}
     for i, s in enumerate(steps, 1):
         if not show(s["id"], lambda: live.step(s["id"], s["params"])):
-            print(f"FAILED at {s['_where']} ({i} of {len(steps)}); steps before it stay applied "
-                  "(undo: photocraft-lite do edit.undo)")
+            print(f"FAILED at {s['_where']} ({i} of {len(steps)}); steps before it stay applied"
+                  + ("" if was or redacted(steps[:i]) else " (undo: photocraft-lite do edit.undo)"))
             sys.exit(1)
+        if s.get("_area"):
+            areas[s["_where"]] = s["_area"]
+        if areas and (i == len(steps) or steps[i].get("_word") != "redact"):
+            note_redaction(live, list(areas.values()), source)
+            areas = {}
 
 
 def cmd_open(path: str) -> None:
@@ -1392,8 +1612,9 @@ def write_via_home(out: str, method: str, params: dict, label: str) -> None:
     except Failed:
         pass
     guard_outputs([dest], inputs)  # never a file the app read; an existing one only with --replace
-    inside = HOME in dest.parents
-    stage = CTL.dir if HOME in CTL.dir.parents else HOME / ".cache" / "photocraft-lite"  # the app writes only here
+    inside = in_sandbox(dest.parent, home_only=True)
+    # the app writes only in home
+    stage = stage_folder()
     # after a redact the app saves a .pcraft, scrubbed of every copy of the original, then saved as OUT
     hide = method == "app.save" and redacted_file().exists()
     target = stage / "out" / f".redacted-{os.getpid()}.pcraft" if hide else dest if inside else stage / "out" / dest.name
@@ -1402,7 +1623,10 @@ def write_via_home(out: str, method: str, params: dict, label: str) -> None:
         if not show(label, lambda: live.call(method, {**params, "path": str(target)})):
             sys.exit(1)
         if hide:
-            for note in save_redacted(target, dest):
+            d = read_redacted()
+            suspect = None if d.get("suspect") is None else set(d["suspect"])
+            redacts = [(tuple(a), Path(c)) for a, c in d["redacts"] if Path(c).exists()]
+            for note in save_redacted(target, dest, suspect, redacts, Path(d["source"]) if d.get("source") else None):
                 print("ok  " + note)
         elif not inside:
             shutil.move(str(target), str(dest))
@@ -1427,7 +1651,7 @@ def cmd_quit() -> None:
         pass
     CTL.forget()
     inputs_file().unlink(missing_ok=True)
-    redacted_file().unlink(missing_ok=True)
+    forget_redacted()
     print("PhotoCraft closed")
 
 

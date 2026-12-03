@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (App, Control, Failed, Problems, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
                   guard_outputs, parse_step, plan_lines, read_plan_text, report, resolve, settings, step_files)
+from lite import in_sandbox  # noqa: E402
 
 APP = App("ai.storyteller.texturecraft", "texturecraft-cli")
 STATE = Path(os.environ.get("TEXTURECRAFT_LITE_STATE") or Path.home() / ".cache" / "texturecraft-lite")
@@ -613,7 +614,7 @@ def load(plan_arg: str) -> tuple[Plan, dict, list[dict]]:
 
 def out_kind(out: str, plan: Plan) -> tuple[Path, str]:
     dst = Path(out).expanduser().resolve()
-    if not any(r in dst.parents for r in (Path.home(), Path("/tmp"))):
+    if not in_sandbox(dst.parent):
         fail(f"{dst.parent} is outside your home folder and /tmp, where TextureCraft can't write")
     suf = dst.suffix.lower()
     if suf == ".tcraft":

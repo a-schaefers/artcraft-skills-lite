@@ -28,6 +28,7 @@ from lite import plan_and_out  # noqa: E402
 from lite import (SANDBOX, App, Failed, Problems, check_steps, command_doc, decode_png, describe,  # noqa: E402
                   did_you_mean, encode_png, fail, fmt, guard_outputs, parse_step, plan_lines, png_alpha,
                   read_plan_text, refuse_existing, report, resolve, settings, sheet, step_files)
+from lite import in_sandbox  # noqa: E402
 
 APP = App("ai.storyteller.anicraft", "anicraft-cli")
 STATE = Path(os.environ.get("ANICRAFT_LITE_STATE") or Path.home() / ".cache" / "anicraft-lite")
@@ -883,7 +884,7 @@ def out_kind(out: str) -> tuple[Path, str]:
     dst = Path(out).expanduser()
     is_dir = out.endswith("/") or (dst.is_dir()) or not dst.suffix
     dst = dst.resolve()
-    if not any(r == dst or r in dst.parents for r in (Path.home(), Path("/tmp"))):
+    if not in_sandbox(dst):
         fail(f"{dst} is outside your home folder and /tmp, where AniCraft can't write")
     if is_dir:
         if dst.exists() and not dst.is_dir():

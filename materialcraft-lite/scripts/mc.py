@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
                   guard_outputs, parse_step, plan_lines, read_plan_text, report, resolve, settings)
+from lite import in_sandbox  # noqa: E402
 
 APP = App("ai.storyteller.materialcraft", "materialcraft-cli")
 STATE = Path(os.environ.get("MATERIALCRAFT_LITE_STATE") or Path.home() / ".cache" / "materialcraft-lite")
@@ -37,7 +38,6 @@ SCENES = ("material_ball", "sphere", "cube", "rounded_cube", "plane", "cylinder"
 SCENE_WORDS = {"ball": "material_ball", "rounded-cube": "rounded_cube", **{s: s for s in SCENES}}
 SCENE_NAMES = ("ball", "cube", "rounded-cube", "sphere", "plane", "cylinder", "torus")
 ENGINES = ("none", "godot", "unity", "unreal", "gltf")
-ROOTS = (Path.home(), Path("/tmp"))
 MANIFEST = ".materialcraft-lite.json"  # in a maps folder: the files this tool saved there (for --replace)
 # raw steps that write files somewhere the shared check can't tell from their wording
 OWN_REFUSALS = {"file.sendToTextureCraft": "it writes into TextureCraft's library folder "
@@ -974,7 +974,7 @@ def render(pkg: Path, out: Path, preview: dict, sets: list[str] = ()) -> None:
 
 
 def inside_sandbox(p: Path) -> bool:
-    return any(r == p or r in p.parents for r in ROOTS)
+    return in_sandbox(p)
 
 
 def own_files(dst: Path, names: list[str], extra: tuple[str, ...] = ()) -> list[Path]:

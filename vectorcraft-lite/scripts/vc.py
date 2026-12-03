@@ -30,6 +30,7 @@ from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Mcp, Problems, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
                   guard_outputs, parse_step, plan_lines, png_alphas, read_plan_text, report, resolve, settings,
                   step_files)
+from lite import in_sandbox  # noqa: E402
 from urllib.parse import unquote, urlparse  # noqa: E402
 
 APP = App("ai.storyteller.vectorcraft", "vectorcraft-cli")
@@ -1772,7 +1773,7 @@ def out_targets(outs: list[str], inputs: list[Path]) -> list[Path]:
             fail(f"{dst} is one of the input files: pick a new name, inputs are never overwritten")
         if not dst.parent.is_dir():
             fail(f"no such folder: {dst.parent}")
-        if not any(r in dst.parents for r in (Path.home(), Path("/tmp"))):
+        if not in_sandbox(dst.parent):
             fail(f"{dst.parent} is outside your home folder and /tmp, where the app can't write")
         if dst.suffix.lower() not in OUTS:
             fail(f"can't save {dst.suffix or 'a file without an ending'}: use {' '.join(OUTS)}")

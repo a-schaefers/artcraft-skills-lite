@@ -95,15 +95,21 @@ for name in "${wanted[@]}"; do
   fi
 
   # 3. The command, a link into this clone (a git pull updates it). Only our own link (into this
-  #    clone, or an older clone's $name/scripts/$script) is replaced, unless --force.
-  chmod 755 "$skill/scripts/$script"
+  #    clone, or an older clone's $name/scripts/$script) is replaced, unless --force. The scripts are
+  #    executable in git (100755); chmod only a copy that lost the bit, so the clone stays clean.
+  [ -x "$skill/scripts/$script" ] || chmod +x "$skill/scripts/$script"
   cmd="$HOME/.local/bin/$name"
   if { [ -e "$cmd" ] || [ -L "$cmd" ]; } && ! $force && \
      ! { [ -L "$cmd" ] && case "$(readlink "$cmd")" in */"$name/scripts/$script") true ;; *) false ;; esac; }; then
     echo "skip $cmd: something else is there (use --force to replace it)" >&2
   else
-    ln -sfn "$skill/scripts/$script" "$cmd"
-    echo "command: $cmd"
+    # a folder in the way (only replaced with --force): ln would put the link inside it
+    if [ -d "$cmd" ] && [ ! -L "$cmd" ]; then rm -rf -- "$cmd"; fi
+    if ln -sfnT "$skill/scripts/$script" "$cmd"; then
+      echo "command: $cmd"
+    else
+      echo "skip $cmd: could not link it there" >&2
+    fi
   fi
 
   # 4. The skill. Claude Code: a link into this clone. OpenCode: a copy (its scan of linked

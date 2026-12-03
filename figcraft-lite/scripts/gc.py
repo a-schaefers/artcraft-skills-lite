@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (REPLACE, App, Failed, Problems, check_steps, decode_png, describe, did_you_mean,  # noqa: E402
                   fail, fmt, guard_outputs, parse_step, read_plan_text, report, resolve, settings)
+from lite import in_sandbox  # noqa: E402
 
 APP = App("ai.storyteller.figcraft", "figcraft-cli")
 STATE = Path(os.environ.get("FIGCRAFT_LITE_STATE") or Path.home() / ".cache" / "figcraft-lite")
@@ -2194,7 +2195,7 @@ def out_targets(outs: list[str], inputs: list[Path]) -> list[tuple[str, Path]]:
         seen.add(dst)
         if not (dst.parent.is_dir() or (is_dir and dst.parent.is_dir())):
             fail(f"no such folder: {dst.parent}")
-        if not any(r == dst or r in dst.parents for r in (Path.home(), Path("/tmp"))):
+        if not in_sandbox(dst):
             fail(f"{dst.parent} is outside your home folder and /tmp, where FigCraft can't write")
         if is_dir:
             got.append(("dir", dst))

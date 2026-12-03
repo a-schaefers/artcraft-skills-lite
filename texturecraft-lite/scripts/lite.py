@@ -57,6 +57,17 @@ def _roots() -> tuple[Path, ...]:
 ROOTS = _roots()
 
 
+def in_sandbox(p, home_only: bool = False) -> bool:
+    """Is p (~ expanded, resolved here) your home folder or /tmp, or inside one, where the app can read and
+    write? A $HOME (or /tmp) that is a symlink counts in its real place too. home_only: home, not /tmp."""
+    try:
+        p = Path(os.path.expanduser(str(p))).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    roots = [r for r in ROOTS if r in (HOME, HOME.resolve())] if home_only else ROOTS
+    return any(r == p or r in p.parents for r in roots)
+
+
 class Failed(Exception):
     pass
 
@@ -128,7 +139,7 @@ def resolve(name: str, base: Path, what: str) -> Path:
     p = p.resolve()
     if not p.exists():
         raise Failed(f"{what}: no such file: {p}")
-    if not any(r == p or r in p.parents for r in ROOTS):
+    if not in_sandbox(p):
         raise Failed(f"{what}: {p} is outside your home folder and /tmp, which the app can't read: "
                      "copy it into your home folder")
     return p
@@ -185,7 +196,7 @@ def out_path(out: str, inputs: list[Path], kinds: tuple[str, ...] = ()) -> Path:
         fail("OUT is one of the input files: pick a new name, inputs are never overwritten")
     if not dst.parent.is_dir():
         fail(f"no such folder: {dst.parent}")
-    if not any(r in dst.parents for r in ROOTS):
+    if not in_sandbox(dst.parent):
         fail(f"{dst.parent} is outside your home folder and /tmp, where the app can't write")
     if kinds and dst.suffix.lower() not in kinds:
         fail(f"can't save {dst.suffix or 'a file without an ending'}: use {' '.join(kinds)}")
@@ -244,12 +255,13 @@ class Problems:
         v = d.get(key, default)
         if v is None:
             return None
+        written = v  # what the plan says, for the message (1e400 is "1e400", not Infinity)
         if isinstance(v, str) and re.fullmatch(r"\d+(:[0-5]?\d){1,2}(\.\d+)?", v):  # 1:05 or 1:02:03.5
             v = sum(float(x) * 60 ** k for k, x in enumerate(reversed(v.split(":"))))
         elif isinstance(v, str) and NUMBER.fullmatch(v.strip()):
             v = int(v) if re.fullmatch(r"\s*[+-]?\d+\s*", v) else float(v)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-            self.add(where, f"{key} must be a number, not {json.dumps(v)}")
+            self.add(where, f"{key} must be a number, not {json.dumps(written)}")
             return default
         if low is not None and v < low:
             self.add(where, f"{key} must be at least {fmt(low)}")
@@ -326,6 +338,9 @@ class Num(float):
         self.raw = raw
         return self
 
+    def __reduce__(self):  # copy, deepcopy and pickle rebuild it with its spelling
+        return (type(self), (float(self), self.raw))
+
     def __str__(self) -> str:
         return self.raw
 
@@ -340,6 +355,9 @@ class Int(int):
         self = super().__new__(cls, x)
         self.raw = raw
         return self
+
+    def __reduce__(self):
+        return (type(self), (int(self), self.raw))
 
     def __str__(self) -> str:
         return self.raw
@@ -533,11 +551,14 @@ def prose_params(doc: str) -> set[str] | None:
 # ---------- raw steps that write files ----------
 
 # Command ids are read word by word: parts split on . : /, each part on _ - and camelCase
-# (file.export.quickExportAsPng -> [file] [export] [quick export as png]). The verb is the first word
-# of the last part.
+# (file.export.quickExportAsPng -> [file] [export] [quick export as png]); a lowercase compound is split as
+# its camelCase spelling would be (file.autosave -> [file] [auto save], like file.autoSave). The verb is the
+# first word of the last part.
 STRONG_WRITES = {"export", "exports", "dump", "backup", "serialize"}       # anywhere in the last part
 VERB_WRITES = {"publish", "package"}                                       # as the verb only
 AMBIGUOUS = {"save", "bounce", "render", "print", "write"}                 # judged by context (see step_files)
+# lowercase compounds read as two words: autosave, quicksave, saveas, savecopy, saveall, exportall
+COMPOUND = re.compile(r"(auto|quick)(save|export|backup)|(save|export)(as|copy|all)")
 # after save/bounce/render/print in the same part: it surely makes a file
 TO_FILE = {"as", "copy", "a", "to", "bytes", "version", "frame", "frames", "all", "metadata", "template", "file",
            "files", "pdf", "png", "jpg", "jpeg", "image", "images", "movie", "video", "booklet",
@@ -567,20 +588,53 @@ READ_VERBS = {"import", "imports", "open", "load", "read", "place", "insert", "i
               "probe", "add", "link", "attach", "embed", "from", "replace", "change", "apply", "bind", "reuse",
               "get", "list", "describe", "show", "query", "find", "check", "estimate", "validate", "compare", "info"}
 # a doc sentence that says the command writes a file: "writes a .lccurve JSON file", "replaces an existing
-# output", "(writes the contents there)", "saves it to disk"
+# output", "(writes the contents there)", "saves it to disk", "keeps the steps as <folder>/<name>.json"
 WRITE_DOC = re.compile(
-    r"\b(?:writes|saves|exports|dumps|renders|bounces|overwrites)\s(?!\s*(?:nothing|no\b))"
+    r"\b(?:writes|saves|exports|dumps|renders|bounces|overwrites|engraves)\s(?!\s*(?:nothing|no\b))"
     r"[^.;→\n]{0,60}?"
     r"(?:\bfiles?\b(?!')|\bfolders?\b(?!')|\bsidecars?\b|\bdisk\b|\bthere\b|\bpath\b|(?<![\w.])\.[a-z][a-z0-9]{1,7}\b"
     r"|\b(?:PDF|PNG|JPE?G|TIFF?|DNG|JSON|CSV|SVG|MP4|WAV|ZIP|XML|HTML)\b)"
     r"|\breplaces? an existing (?:output|file)"
+    r"|\bkeeps\s[^.;→\n]{0,40}?\bas\s<[^>\s]+>/[^\s.]*\.[a-z][a-z0-9]{1,7}\b"
     r"|\b(?:creates?|moves?|renames?|deletes?|trash(?:es)?|removes?)\s[^.;→\n]{0,60}?(?<!stay )\bon disk\b(?!\s+stay)",
     re.I)
 READ_DOC = re.compile(r"\b(?:read|import|open|place|load|inspect|link|embed|relink)(?:s|ing|ed)?\b", re.I)
-# params that name a file or folder: path, paths, file, filename, out, output, dest, target, dir, xxxPath...
+# the first word of an earlier part that reads files (insert.picture, place.styles)
+READ_AREAS = {"import", "open", "load", "read", "place", "insert", "link", "attach", "embed", "relink", "browse"}
+# verbs that never make the file or folder they name: a missing one is left for the app to report
+NO_NEW_FILE = {"remove", "delete", "forget", "drop", "close", "discard", "unlink", "uninstall", "install", "run",
+               "execute", "go", "select", "recover", "use", "restore"}
+# verbs that make the file a path/file/dir param names (anim.savePreset path=, brush.saveLibrary path=), whether
+# it exists or not
+SAVERS = {"save", "bounce", "render", "write"}
+# params that may name a file or folder: path, paths, file, filename, out, output, dest, target, dir, xxxPath...
 PATH_KEYS = re.compile(r"(?:^|_)(?:paths?|files?|filenames?|out|outputs?|dest|destination|targets?|folders?|"
                        r"dirs?|directory)$|[a-z](?:Paths?|Files?|Filename|Dir|Directory|Folder|Output|Dest|Destination)$")
 FILE_KEYS = re.compile(r"(?:^|_)(?:files?|filenames?|out|outputs?|dest|destination)$|[a-z](?:Files?|Filename|Output)$")
+# params whose text is a file or folder name, whatever it looks like (mypreset, newproj), unless the doc says the
+# param is something else (path|prop, "path (SVG path data)", "file (its id)", "dir: 1|-1"). target, out, output,
+# dest and destination are not among them: in the apps' lists they are layers, fill|stroke, in/out points,
+# cells ("F2") and frames, so they count only when the doc calls them a path ("output?: path|template").
+NAME_KEYS = re.compile(r"(?:^|_)(?:paths?|files?|filenames?|dirs?|director(?:y|ies))$|[a-z](?:Paths?|Files?|Filenames?|"
+                       r"Dirs?|Directory)$")
+# folder params name a folder on disk only when the doc speaks of files: mostly they are a package's
+# Resources folder, a Library or template-browser folder, a track folder
+FOLDER_KEYS = re.compile(r"(?:^|_)folders?$|[a-z]Folders?$")
+FILEISH = re.compile(r"\b(?:paths?|files?|folders?|director(?:y|ies)|disk|absolute|filename|url)\b"
+                     r"|(?<![\w.])\.[a-z][a-z0-9]{1,7}\b"
+                     r"|\b(?:GPX|PNG|JPE?G|SVG|PDF|JSON|CSV|XML|WAV|MP4|DXF|DWG)\b", re.I)
+# the same, for a folder param: its doc saying "folder" proves nothing (a Library folder, a template-browser folder)
+DISKISH = re.compile(FILEISH.pattern.replace("folders?|", ""), re.I)
+NOT_FILEISH = re.compile(r"\bpath data\b|\bids?\b|\buid\b|\blayers?\b|\belements?\b|\bnodes?\b|\bcells?\b|\baction\b|"
+                         r"\bpropert(?:y|ies)\b|\bkeyframes?\b|\bdirection\b|\bbool\b|\bnumber\b|\bhandles?\b|"
+                         r"\btrue\b|\bfalse\b|^[:\s(]*-?\d", re.I)
+# a param note that says the step writes there: "(write the preview there as a PNG)", "(save the merged document)"
+WRITE_NOTE = re.compile(r"\b(?:write|writes|save|saves|saveas|export|exports|render|renders)\b(?!\.)", re.I)
+# a doc that says the folder a param names receives files: "use that folder instead (must ... accept writes)"
+WRITES_THERE = re.compile(r"\baccepts? writes\b|\bwhere (?:this|the) \w+ (?:keeps|stores|writes)\b", re.I)
+# a param whose name says it is where results go: outputDir, previewPath, savePath, out_file, exportFolder
+OUTPUT_KEYS = re.compile(r"(?:^|_)(?:out|output|dest|destination|save|export|render|preview)_?(?:paths?|files?|"
+                         r"filenames?|dirs?|directory|folders?)$", re.I)
 MEDIA = ("png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "psd", "svg", "pdf", "json", "txt", "md", "csv",
          "tsv", "xml", "html", "mp4", "mov", "mkv", "webm", "wav", "mp3", "flac", "ogg", "m4a", "aif", "aiff", "mid",
          "midi", "zip", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "glb", "gltf", "obj", "stl", "fbx",
@@ -589,14 +643,17 @@ MEDIA = ("png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "psd", "svg"
 
 class StepFiles(NamedTuple):
     writes: str | None   # why the step may write or change a file (None: it doesn't, as far as can be told)
-    reads: list          # existing files it reads, resolved Paths: guard them like inputs
+    reads: list          # existing files and folders it names, resolved Paths: guard them like inputs
 
 
 def _words(part: str) -> list[str]:
-    """quickExportAsPng -> [quick, export, as, png]; export_png -> [export, png]; PDFExport -> [pdf, export]."""
+    """quickExportAsPng -> [quick, export, as, png]; export_png -> [export, png]; PDFExport -> [pdf, export];
+    autosave -> [auto, save] (as autoSave)."""
     out = []
     for chunk in re.split(r"[_\-\s]+", part):
-        out += re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", chunk)
+        for w in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", chunk):
+            m = COMPOUND.fullmatch(w.lower())
+            out += [x for x in m.groups() if x] if m else [w]
     return [w.lower() for w in out]
 
 
@@ -623,11 +680,12 @@ def _writer_verb(ident: str, doc: str = "") -> str | None:
 
     def kept_in_app(area: list[str]) -> bool:
         """No file-ish word before the verb, a known parameter list with no file parameter, and a doc
-        that doesn't say it writes one: kept in the app (keyword.saveSet {name}, automation.write_range)."""
+        that doesn't say it writes one: kept in the app (keyword.saveSet {name}, automation.write_range,
+        dimstyle.saveas {handle?, name})."""
         return not any(x in FILE_AREAS for x in area) and names is not None and \
             not any(PATH_KEYS.search(n) for n in names) and not WRITE_DOC.search(doc)
 
-    # one lowercase word (CAD's saveas, qsave, exportpdf, tableexport, wblock)
+    # one lowercase word (CAD's qsave, exportpdf, tableexport, wblock)
     if len(last) == 1 and (m := re.search(r"export|saveas|savecopy|^q?save$|wblock$", last[0])) and \
             last[0] not in STRONG_WRITES | AMBIGUOUS and not kept_in_app(before):
         return raw[-1].lstrip("-")
@@ -638,10 +696,10 @@ def _writer_verb(ident: str, doc: str = "") -> str | None:
         area = before + last[:i]
         if any(x in PREFS for x in before):
             continue
-        if nxt in TO_FILE and nxt != "template" and w != "write":
-            return raw[-1]
         if kept_in_app(area):
             continue
+        if nxt in TO_FILE and nxt != "template" and w != "write":
+            return raw[-1]
         if nxt == "template":
             return raw[-1]
         if nxt in IN_APP or (nxt and w == "print"):
@@ -660,9 +718,68 @@ def _writer_verb(ident: str, doc: str = "") -> str | None:
     return None
 
 
+def _param_note(key: str, doc: str) -> tuple[str, set[str]] | None:
+    """What a prose signature says about one parameter: (the text after `key?:` / `key (` up to the next
+    top-level , ; or }, the names it is an alternative to: path|prop -> {"prop"}). None when the doc
+    doesn't name it."""
+    m = re.search(r'(?:^|[{,;|(]\s*)"?%s"?\??(?=\s*(?:[:(|,;}\])]|$))' % re.escape(key), doc)
+    if not m:
+        return None
+    alts: set[str] = set()
+    if before := re.search(r'(\w+)"?\??\s*\|\s*"?$', doc[:m.start() + m.group(0).find(key)]):
+        alts.add(before.group(1))
+    rest = doc[m.end():]
+    if a := re.match(r'\s*\|\s*"?(\w+)"?\??(?=\s*(?:[:(|,;}\])]|$))', rest):
+        alts.add(a.group(1))
+        rest = ""  # path|prop, path? | preset?: ...: no words of its own
+    depth, note = 0, ""
+    for ch in rest:
+        if ch in "{[(":
+            depth += 1
+        elif ch in "}])":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch in ",;" and depth == 0:
+            break
+        note += ch
+    return note.strip(), alts
+
+
+def _file_param(key: str, v, doc: str, base: Path) -> tuple[bool, bool, bool]:
+    """(Is this param value a file or folder name?, does the doc or the key say the step writes there?, is it
+    a folder: a folder/dir key, or a note that says so?)
+    A name when it looks like one (_looks_like_path), else by what the key and the doc say: path/file/dir/
+    xxxPath... keys (NAME_KEYS) take any text (mypreset, newproj); folder keys when the doc speaks of files
+    on disk; any path-like key when its doc note does ("output?: path|template"). Never when the doc says
+    the param is something else (path|prop, an id, SVG path data, a layer, a handle, "dir: 1|-1")."""
+    if not isinstance(v, str) or not v.strip() or "\n" in v:
+        return False, False, False
+    said = _param_note(key, doc) if doc else None
+    note, alts = said if said else ("", set())
+    folder = bool(re.search(r"(?i)folder|dir(?:ector(?:y|ies))?s?$", key) or re.search(r"\bfolder\b", note))
+    out = bool(OUTPUT_KEYS.search(key) or WRITE_NOTE.search(re.sub(r"\w+(?:\.\w+)+", " ", note)) or
+               (folder and WRITES_THERE.search(doc)))
+    if _looks_like_path(key, v, doc, base):
+        return True, out, folder
+    if alts & {"prop", "property", "props", "id", "ids", "layer", "points"} or NOT_FILEISH.search(note):
+        return False, False, False
+    if note.lstrip(":? ").startswith(("{", "[")) or (re.match(r'[:\s]*"?[\w-]+"?(?:\s*\|\s*"?[\w -]+"?)+\s*$', note)
+                                                    and not FILEISH.search(note)):
+        return False, False, False  # an object, a list, or one of a few words (dir: left|right, output: main|none)
+    if FOLDER_KEYS.search(key):
+        own = re.sub(r'(?<![\w.])[`"]?(?:%s)[`"]?\??(?=[\s`"]*(?:[:(|,;}\])]|$))' % "|".join(
+            map(re.escape, sorted((param_names(doc) or set()) | {key}, key=len, reverse=True))), " ", doc)
+        named = bool(DISKISH.search(own) or OUTPUT_KEYS.search(key))
+        return named, out and named, folder
+    if FILEISH.search(note) or NAME_KEYS.search(key) or OUTPUT_KEYS.search(key):
+        return True, out, folder
+    return False, False, False
+
+
 def _looks_like_path(key: str, v, doc: str, base: Path) -> bool:
-    """Is this param value a file name? A /, ~ or ./ start, a known file ending (.png, .json...), a/b whose
-    folder a exists, or (for file=, out=... keys, or when the doc speaks of files) any short ending.
+    """Does this param value look like a file name? A /, ~ or ./ start, a known file ending (.png, .json...),
+    a/b whose folder a exists, or (for file=, out=... keys, or when the doc speaks of files) any short ending.
     transform/position, Frame 1/Circle and layer.opacity are not."""
     if not isinstance(v, str) or not v.strip() or "\n" in v:
         return False
@@ -683,39 +800,53 @@ def _looks_like_path(key: str, v, doc: str, base: Path) -> bool:
 
 
 def step_files(ident: str, params, doc=None, inputs=(), base: Path | None = None) -> StepFiles:
-    """What a raw `step ID key=value` does to files, judged conservatively (a guess errs toward writes).
+    """What a raw `step ID key=value` does to files, judged from the app's own command list.
 
     ident: the command id. params: its params (a dict; anything else is not looked into). doc: the
     command's description or prose signature from the app's own command list (a str), or None.
-    inputs: the plan's input files (paths or str): only used to word the reason. base: the folder
+    inputs: the plan's input files (kept for callers; the judgement doesn't need them). base: the folder
     relative paths are read from (default: the current folder).
 
-    `writes` is a plain reason (no line number, no "leave out") when the step may write or change a file:
-    1. its id says so (words split on . _ - and camelCase; the verb is the first word of the last part):
+    `writes` is a plain reason (no line number, no "leave out") when the step writes a file:
+    1. its id says so (words split on . _ - and camelCase, lowercase compounds as their camelCase: autosave
+       = autoSave; the verb is the first word of the last part):
        - export/dump/backup/serialize anywhere in the last part (keyword.export, file.export_png,
-         layer.quickExportAsPng), or the verb write/publish/package/archive/bake;
+         layer.quickExportAsPng), or the verb publish/package;
        - export in an earlier part (file.export.artboardsToPdf), unless an in-app word follows it;
        - save/bounce/render (and print as the verb) followed by As/Copy/To/File/Pdf/Template/Mix...
          (saveAs, saveACopy, file.saveTemplate, printPdf, file.bounce_mix), or bare, unless an in-app word
          (preset(s), template(s), style, swatch, workspace, track, selection, view...) is its object:
          before it and after any file-ish word (brush.presets.save, document.presets.save,
-         print.template.save, track.bounce), or right after it (savePreset, saveSelection);
+         print.template.save, track.bounce), or right after it (savePreset, saveSelection); or unless the
+         command clearly keeps it in the app (no file-ish word before it, known params with no file param,
+         a doc that doesn't say it writes: dimstyle.saveas {handle?, name}, pattern.saveCopy {name?});
        - never when the last part asks or sets (get/list/set/describe..., or ends in status, settings,
-         options, formats, presets, path...: export.presets, file.export_formats, print.set);
-    2. else, for a command that doesn't read files, its doc says it writes, saves, exports, renders or
-       overwrites a file/folder/.ext/JSON/PDF/sidecar/path/"there", or "replaces an existing output";
-    3. else a path-like param (path, paths, file, filename, out, output, dest, destination, target(s),
-       folder, dir, directory, xxxPath, xxx_file...; the value must look like a file name: a / ~ or ./
-       start, a known file ending, a/b with an existing folder a, or any ending for file=/out=... keys)
-       names a file and the command is not a reading one: a missing file would be written, an existing
-       one (an input or not) might be changed. A reading command (a verb import/open/load/read/place/
-       insert/inspect/browse/relink/scan/probe/add/link/attach/embed/from, or a doc that says it reads/
-       imports/opens/places/loads/inspects/links/embeds) may name existing files: they come back in
-       `reads`, so the tool guards them as inputs; a missing one is left for the app to report.
+         options, formats, presets, path...: export.presets, file.export_formats, print.set), nor for an
+         in-app verb such as archive (a branch set aside) or bake (texture maps, keyframes);
+    2. else, for a command whose id doesn't read files, its doc says it writes, saves, exports, renders or
+       overwrites a file/folder/.ext/JSON/PDF/sidecar/path/"there", "replaces an existing output", or
+       "keeps ... as <folder>/<name>.json";
+    3. else a param names a file or folder (_names_a_file: one that looks like a path, or the text of a path/
+       file/dir/xxxPath key, a folder key when the doc speaks of files, any key the doc calls a path) that
+       doesn't exist, and the command is not a reading one (a verb import/open/load/read/place/insert/
+       inspect/browse/relink/scan/probe/add/link/attach/embed/from..., or a doc that says it reads/imports/
+       opens/places/loads/inspects/links/embeds): the step would create it.
+    Every existing file or folder a step names (once 1 and 2 pass) comes back in `reads`: the step reads it
+    (pageLayout.background path=logo.png, file.reimportMesh path=mesh.obj, mediaBrowser.go path=./Videos),
+    and the tool guards it as an input. A missing one a reading command names is left for the app to report.
     `writes` is None when nothing above holds. In-app preset/template saves with no file param pass."""
     p = params if isinstance(params, dict) else {}
     doc = doc if isinstance(doc, str) else ""
+    base = base or Path.cwd()
     if verb := _writer_verb(ident, doc):
+        for key in sorted(k for k in p if PATH_KEYS.search(k)):  # an existing folder it writes into: name it
+            named, _, folder = _file_param(key, p[key], doc, base)
+            try:
+                there = named and folder and (base / os.path.expanduser(p[key])).is_dir()
+            except (OSError, ValueError):
+                there = False
+            if there:
+                return StepFiles(f'{key}={p[key]} names a folder the step writes into (its name says "{verb}")', [])
         return StepFiles(f'it writes files (its name says "{verb}")', [])
     words = [w for x in re.split(r"[.:/]", ident) for w in _words(x)]
     last = _words(re.split(r"[.:/]", ident)[-1])
@@ -724,37 +855,34 @@ def step_files(ident: str, params, doc=None, inputs=(), base: Path | None = None
     if not reading and (m := WRITE_DOC.search(doc)):
         said = re.split(r"\s*(?:→|->|;|\n|\.\s)", doc[m.start():])[0].strip()[:100]
         return StepFiles(f'it writes files (its description: "{said}")', [])
-    reading = reading or bool(READ_DOC.search(doc))
-    base = base or Path.cwd()
-    ins = []
-    for i in inputs or ():
-        try:
-            ins.append(Path(os.path.expanduser(str(i))).resolve())
-        except (OSError, RuntimeError, ValueError):
-            pass
+    reading = reading or bool(READ_DOC.search(doc)) or any(x[:1] and x[0] in READ_AREAS for x in
+                                                           map(_words, re.split(r"[.:/]", ident)[:-1]))
+    saver = next((w for w in last if w in SAVERS), None)
     reads: list[Path] = []
     for key in sorted(p):
         if not PATH_KEYS.search(key):
             continue
         for v in (p[key] if isinstance(p[key], list) else [p[key]]):
-            if not _looks_like_path(key, v, doc, base):
+            named, out, folder = _file_param(key, v, doc, base)
+            if not named:
                 continue
+            out = out or bool(saver and NAME_KEYS.search(key))  # anim.savePreset path=, brush.saveLibrary path=
             try:
                 f = Path(os.path.expanduser(v))
                 f = (f if f.is_absolute() else base / f).resolve()
                 there = f.exists()
+                folder = folder or f.is_dir()
             except (ValueError, OSError, RuntimeError) as e:  # a NUL in the name, a symlink loop...
-                return StepFiles(f"{key}={v!r} is not a usable file name ({e})", [])
-            if reading:
-                if there and f not in reads:
+                return StepFiles(f"{key}={v!r} is not a usable {'folder' if folder else 'file'} name ({e})", [])
+            if folder and (out or not (there or reading or any(w in NO_NEW_FILE for w in last))):
+                return StepFiles(f"{key}={v} names a folder the step writes into", [])
+            if out and there:
+                return StepFiles(f"{key}={v} names a file the step writes over", [])
+            if there:
+                if f not in reads:
                     reads.append(f)
-            elif not there:
+            elif out or not (reading or any(w in NO_NEW_FILE for w in last)):
                 return StepFiles(f"{key}={v} names a file that doesn't exist yet, so the step would write it", [])
-            elif f in ins or any(i.exists() and os.path.samefile(f, i) for i in ins):
-                return StepFiles(f"{key}={v} is one of the input files, and this step (not one that reads files) "
-                                 "might change it", [])
-            else:
-                return StepFiles(f"{key}={v} is a file this plan doesn't read, and the step might change it", [])
     return StepFiles(None, reads)
 
 
@@ -881,8 +1009,12 @@ class Mcp:
         except (BrokenPipeError, OSError, ValueError):
             self.eof = True
         while not self.eof:
+            # checked on every pass: an app that keeps printing log lines never answers by printing them
+            left = deadline - time.monotonic()
             try:
-                line = self.lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                if left <= 0:
+                    raise queue.Empty
+                line = self.lines.get(timeout=left)
             except queue.Empty:
                 self.proc.kill()
                 self.eof = True
