@@ -34,7 +34,7 @@ Word and Excel files need LibreOffice, which this Flatpak doesn't have.
 | `reverse [pages=]` | back to front |
 | `duplicate 2 [at=N]` | copy pages (after the last of them, or to N) |
 | `crop POINTS [pages=]`, `crop left= top= right= bottom=` | cut margins off |
-| `split every=N` / `before=3,7` / `bookmarks=true` / `size=MB` | save OUT-1.pdf, OUT-2.pdf... (done when saving) |
+| `split every=N` / `before=3,7` / `bookmarks=true` / `size=MB` | save OUT-1.pdf, OUT-2.pdf... (done when saving; every part name is checked first; a `password` line protects each part, checked before saving; a protected IN needs `unlock` then `password` lines) |
 
 ## Marks
 
@@ -79,9 +79,9 @@ the lines that add, delete or move pages (the tool warns).
 | `sign NAME page=N [where=\|at=]` | a handwriting-font signature, baked into the page on save |
 | `sign image=FILE page=N [where=\|at=]` | a signature picture (PNG/JPG) |
 | `digital id=FILE.p12 password=PW [field=NAME \| page=N where=] [reason=] [location=] [certify=true]` | a digital signature, done last (make an ID: `pdfcraft-lite newid NAME OUT.p12 PASSWORD`) |
-| `redact TEXT [case=true] [whole=true]` | every match removed for good, black box drawn |
+| `redact TEXT [case=true] [whole=true] [page=N \| pages=2,5]` | every match (or only those on page N / those pages) removed for good, black box drawn |
 | `redact pattern=email\|phone\|ssn\|credit-card\|date\|iban` / `redact regex=RE` | by pattern (`regex` is Rust syntax) |
-| `redact page=N area=X0,Y0,X1,Y1`, `redact pages=4` | an area, whole pages; `overlay=TEXT`, `color=` for the box |
+| `redact page=N area=X0,Y0,X1,Y1`, `redact page=4`, `redact pages=4,6` | an area, whole pages; `overlay=TEXT`, `color=` for the box |
 | `sanitize [metadata,comments,form-fields,attachments,...]` | remove hidden information (all kinds when none named) |
 | `ocr [pages=] [force=true] [dpi=300] [clean=true]` | English text over scanned pages, so they can be searched and redacted |
 | `password OPEN [owner=PW] [printing=none\|low\|high] [copy=false] [changes=none\|...]` | encrypt (AES-256); restrictions need `owner=` |

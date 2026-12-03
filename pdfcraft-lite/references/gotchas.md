@@ -38,7 +38,14 @@
 15. **`compress` only shrinks pictures above the ppi it aims at**: a 72 ppi scan stayed the
     same size (`compress found nothing to make smaller`); a 150 ppi one went 22 KB -> 10 KB.
 16. **PdfCraft replaces existing outputs** (never its inputs); the tool refuses an existing OUT
-    unless `--replace`. Several outputs (pages as pictures, split) are OUT-1, OUT-2...
+    unless `--replace`. Several outputs (pages as pictures, split) are OUT-1, OUT-2...: every name
+    is checked before the first is saved (a left-over part-2.pdf once let part-1.pdf through, then
+    blocked the retry), and none may be an input, even with `--replace` (`edit doc-1.pdf doc.pdf
+    "split every=1"` once overwrote doc-1.pdf; so did a picture OUT named like `watermark image=`).
 17. **The open and owner passwords must differ**: PdfCraft refused `password hunter22
     owner=hunter22` (`the open password and the permissions password must be different`);
     the tool now says so before running. Pick a second password and tell the user both.
+18. **PdfCraft's split writes the parts without the password**, from a `password` line and from
+    a protected IN alike: the parts opened with no password. The tool protects each part again and
+    checks it won't open without the password before saving; a protected IN with no `unlock` +
+    `password` lines is refused (its owner restrictions can't be copied).

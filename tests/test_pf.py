@@ -156,6 +156,67 @@ class Headless(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("12,000 dollars", (self.tmp / "r.md").read_text())
 
+    def test_split_parts_keep_the_password(self):
+        r = pf("edit", self.report, self.tmp / "sp.pdf", "password samplekey\nsplit every=2")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("sp-1.pdf (2 page(s), ", r.stdout)
+        self.assertEqual(r.stdout.count("password-protected"), 2, r.stdout)
+        for part in ("sp-1.pdf", "sp-2.pdf"):
+            self.assertIn("is password-protected: add --password PW", pf("text", self.tmp / part).stdout)
+        self.assertTrue(pages_text(self.tmp / "sp-1.pdf", "samplekey")[0].startswith("Quarterly Report"))
+        locked = self.tmp / "locked.pdf"
+        self.assertEqual(pf("edit", self.report, locked, "password samplekey").returncode, 0)
+        r = pf("edit", locked, self.tmp / "lp.pdf", "split every=1", "--password", "samplekey")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("split can't keep the file's password on the parts", r.stdout)
+        self.assertEqual(list(self.tmp.glob("lp*")), [])
+
+    def test_redact_page_takes_only_that_page(self):
+        two = self.tmp / "two.pdf"
+        (self.tmp / "two.txt").write_text("Repeated word on page one.\fRepeated word on page two.")
+        self.assertEqual(pf("make", two, f"open {self.tmp / 'two.txt'}").returncode, 0)
+        out = self.tmp / "r.pdf"
+        r = pf("edit", two, out, "redact Repeated page=1")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("redaction audit clean", r.stdout)
+        self.assertEqual(pages_text(out), ["word on page one.", "Repeated word on page two."])
+        r = pf("edit", two, self.tmp / "w.pdf", "redact page=2")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(pages_text(self.tmp / "w.pdf"), ["Repeated word on page one.", "(no text on this page)"])
+        r = pf("check", f"open {two}\nredact Repeated page=1 pages=1-2\nredact pattern=email page=3")
+        self.assertIn("give page= or pages=, not both", r.stdout)
+        self.assertIn("page: page 3 is past the end", r.stdout)
+
+    def test_every_part_is_checked_before_the_first_is_saved(self):
+        (self.tmp / "part-2.pdf").write_text("mine")
+        r = pf("edit", self.report, self.tmp / "part.pdf", "split every=1")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("part-2.pdf already exists: pick a new name (or add --replace", r.stdout)
+        self.assertFalse((self.tmp / "part-1.pdf").exists())
+        (self.tmp / "pg-3.png").write_text("mine")
+        r = pf("edit", self.report, self.tmp / "pg.png", "dpi 18")
+        self.assertIn("pg-3.png already exists", r.stdout)
+        self.assertEqual(sorted(p.name for p in self.tmp.glob("pg*")), ["pg-3.png"])
+        self.assertEqual((self.tmp / "pg-3.png").read_text(), "mine")
+
+    def test_split_parts_and_pictures_never_overwrite_inputs(self):
+        doc1, logo = self.tmp / "doc-1.pdf", self.tmp / "logo.png"
+        shutil.copy(self.report, doc1)
+        shutil.copy(FIGURE, logo)
+        shutil.copy(FIGURE, self.tmp / "p-2.png")
+        before = {p: p.read_bytes() for p in (doc1, logo, self.tmp / "p-2.png")}
+        for args in (("edit", doc1, self.tmp / "doc.pdf", "split every=1"),
+                     ("make", logo, f"open {self.report}\nkeep 1\nwatermark image={logo}"),
+                     ("make", logo, f"open {self.report}\nkeep 1\nbackground image={logo}"),
+                     ("make", logo, f"open {self.report}\nkeep 1\nstamp image={logo} page=1"),
+                     ("make", logo, f"open {self.report}\nkeep 1\nsign image={logo} page=1"),
+                     ("make", self.tmp / "p.png", f"open {self.report}\nimage {self.tmp / 'p-2.png'} page=1")):
+            r = pf(*args, "--replace")
+            self.assertEqual(r.returncode, 1, (args, r.stdout))
+            self.assertIn("inputs are never overwritten", r.stdout)
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+        self.assertFalse((self.tmp / "doc-2.pdf").exists() or (self.tmp / "p-1.png").exists())
+
     def test_pictures_become_pages_fitted_to_a4(self):
         out = self.tmp / "photos.pdf"
         r = pf("make", out, "open figure.png fit=a4\nadd figure.png", cwd=self.dir)

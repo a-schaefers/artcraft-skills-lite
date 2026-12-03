@@ -15,7 +15,8 @@ tool in the shell. It prints a few plain lines and exits 0 on success, 1 on fail
 ## Rules
 
 1. Never overwrite the user's files. Always save to a new file name. The tool refuses an OUT that
-   already exists; when you remake your own output after a fix, add `--replace`.
+   already exists (every OUT-1, OUT-2... too); when you remake your own output after a fix, add
+   `--replace`. No output may have an input's name, even with `--replace`.
 2. Use only `pdfcraft-lite`. Do not write Python, qpdf, ghostscript or pdftk code.
 3. Read before you plan: `info FILE` (pages, sizes, form fields, password) and `text FILE`.
 4. When the tool reports problems, fix those lines in the plan and run it again. Never write
@@ -63,7 +64,8 @@ watermark DRAFT
   (at the end, or `at=N`), `blank [count=] [size=a4]`. Pictures: `fit=a4|letter`.
 - Pages: `keep 3,1,2,4-last` (only these, in this order), `delete 2,5`, `move 5 to=1`,
   `rotate 90|180|left|right [pages=]`, `reverse`, `duplicate 2`, `crop 36`,
-  `split every=1|before=4,9|bookmarks=true` (saves OUT-1.pdf, OUT-2.pdf...).
+  `split every=1|before=4,9|bookmarks=true` (saves OUT-1.pdf, OUT-2.pdf...; a `password` line
+  protects every part).
 - Marks: `watermark TEXT [opacity=0.3] [color=]`, `header TEXT [where=left|center|right]`,
   `footer TEXT`, `numbers [where=] [format="Page {page} of {pages}"]`, `bates ACME- [start=]`,
   `stamp approved [page=] [where=]`, `background #fff6d0`, `labels 1-4 style=lower-roman`.
@@ -77,8 +79,8 @@ watermark DRAFT
   image=sig.png page=3 where=...`; `digital id=me.p12 password=PW field=NAME` (or `page=N
   where=`): a real digital signature, always done last.
 - Privacy: `redact TEXT`, `redact pattern=email|phone|ssn|credit-card|date|iban`, `redact
-  regex=RE`, `redact page=N area=X0,Y0,X1,Y1`, `redact pages=4` (removed for good, then
-  audited), `sanitize` (hidden data). Scans have no text: put `ocr` above redact lines, and
+  regex=RE`, `redact page=N area=X0,Y0,X1,Y1`, `redact pages=4`; `page=N`/`pages=` on a TEXT or
+  pattern line redacts only there (removed for good, then audited), `sanitize` (hidden data). Scans have no text: put `ocr` above redact lines, and
   redact the exact words too (OCR can split an email: `ann @example.com`).
 - `ocr [force=true]` (English scans become searchable), `password OPEN [owner=PW
   printing=none copy=false]` (owner must be a different password: tell the user both), `unlock` (open with `password=PW`), `title`/`author TEXT`,
