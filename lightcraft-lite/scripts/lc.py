@@ -40,6 +40,19 @@ CONTROL_WORDS = {
 LOOKS = {"warm": "lc.warm-glow", "cool": "lc.cool-morning", "vintage": "lc.instant-70s", "fade": "lc.faded-matte",
          "bw": "lc.bw-high-contrast", "noir": "lc.bw-high-contrast", "sepia": "lc.bw-sepia", "vivid": "lc.vivid-pop",
          "teal-orange": "lc.teal-orange", "cinematic": "lc.cinematic", "moody": "lc.moody"}
+HINTS = {  # words models reach for -> what to write instead
+    "brightness": "use exposure (in stops: exposure 0.5 is brighter, exposure -0.5 darker)",
+    "brighten": "use exposure 0.5 (or area ... exposure=0.5 for one part)",
+    "darken": "use exposure -0.5 (or area ... exposure=-0.5 for one part)",
+    "warmth": "use temp (kelvin: temp 8000 is warmer, temp 5000 cooler) or look warm",
+    "warm": "use look warm, or temp 8000", "cool": "use look cool, or temp 5000",
+    "sat": "use saturation", "blur": "LightCraft has no blur word; try step lensBlur... (commands lensBlur)",
+    "resize": "use size N (long edge) or size WxH", "scale": "use size percent=50",
+    "save": "saving is the edit command's OUT, not a plan line", "export": "saving is the edit command's OUT",
+    "text": "use watermark TEXT (LightCraft has no other text)", "caption": "use watermark TEXT",
+    "blackandwhite": "use bw", "monochrome": "use bw", "grayscale": "use bw", "greyscale": "use bw",
+    "vignette-": "use vignette -30", "sharpness": "use sharpen 40", "denoise": "use noise 30",
+}
 ASPECTS = ("1x1", "4x5", "5x4", "8.5x11", "5x7", "7x5", "2x3", "3x2", "4x3", "3x4", "16x9", "9x16", "16x10",
            "original", "free")
 WB = ("asShot", "auto", "daylight", "cloudy", "shade", "tungsten", "fluorescent", "flash")
@@ -238,21 +251,29 @@ def compile_plan(text: str, chk: Problems) -> tuple[list[dict], dict]:
                     if "angle" in opts and (a := num(opts["angle"], where, "angle", chk, -45, 45)) is not None:
                         p["angle"] = a
                     add(where, "crop.set", **p)
+                    seen.add("rect")
             elif re.fullmatch(r"\d+(\.\d+)?x\d+(\.\d+)?", arg):  # as written: 4x5 is portrait, 16x9 wide
                 w, h = (float(v) for v in arg.split("x"))
                 add(where, "crop.aspect", aspect=[w, h])
             elif arg in ("original", "free"):
                 add(where, "crop.aspect", aspect=arg)
+            elif "," in arg and " " not in arg:
+                chk.add(where, f"crop X0,Y0,X1,Y1 needs 4 numbers, not {len(arg.split(','))}: {USAGE['crop']}")
+            elif " " in arg:
+                chk.add(where, f'crop takes one shape or one X0,Y0,X1,Y1, not "{arg}" (drop the extra word); '
+                               f"usage: {USAGE['crop']}")
             else:
                 chk.add(where, f'crop "{arg}"? usage: {USAGE["crop"]}{did_you_mean(arg, ASPECTS)}')
         elif word == "straighten":
             no_opts()
+            seen.add("turn")
             if arg == "auto":
                 add(where, "crop.autoStraighten")
             elif (a := num(arg, where, "straighten", chk, -45, 45)) is not None:
                 add(where, "crop.straighten", angle=a)
         elif word == "rotate":
             no_opts()
+            seen.add("turn")
             if arg not in ("left", "right"):
                 chk.add(where, f"usage: {USAGE['rotate']}  (for a small tilt: straighten DEGREES)")
             else:
@@ -349,16 +370,46 @@ def compile_plan(text: str, chk: Problems) -> tuple[list[dict], dict]:
             c = cat["controls"][cid]
             if (v := num(arg, where, head, chk, c["min"], c["max"])) is not None:
                 add(where, "develop.set", control=cid, value=v)
+        elif word in HINTS:
+            chk.add(where, f'"{head}" is not a plan word: {HINTS[word]}')
         else:
             words = list(USAGE) + list(CONTROL_WORDS)
             hint = did_you_mean(head, words + list(cat["controls"]))
             chk.add(where, f'"{head}" is not a plan word{hint}. Words: {", ".join(w for w in USAGE if w != "control")}, '
                            f"or a control such as exposure/contrast/saturation (lightcraft-lite controls)")
-    if "_exact" in export and "crop" not in seen:
-        w, h, where = export["_exact"]
-        steps.append({"_where": where, "command": "crop.aspect", "params": {"aspect": [w, h]}})
-    export.pop("_exact", None)
+    if "_exact" in export and seen & {"rect", "turn"}:
+        export.pop("_exact")  # the plan crops exactly or turns the picture: size only fits it in the box
+    elif "_exact" in export:  # size WxH decides the shape: a crop shape line would only round it off
+        steps = [s for s in steps if s["command"] != "crop.aspect"]
     return steps, export
+
+
+def finish(steps: list[dict], export: dict, src: Path, dst: Path) -> list[dict]:
+    """The steps for one picture: an exact-size crop worked out in whole pixels (so 1080x1350 comes
+    out 1080x1350, not 1078x1350), a warning when the picture is enlarged a lot, and the export."""
+    export = dict(export)
+    exact = export.pop("_exact", None)
+    sw, sh = picture_dims(src)
+    steps = list(steps)
+    if exact:
+        w, h, where = exact
+        from math import gcd
+        g = gcd(w, h)
+        rw, rh = w // g, h // g
+        k = min(sw // rw, sh // rh)
+        if k >= 1:
+            cw, ch = rw * k, rh * k
+            x0, y0 = (sw - cw) // 2, (sh - ch) // 2
+            steps.append({"_where": where, "command": "crop.set",
+                          "params": {"rect": [x0 / sw, y0 / sh, (x0 + cw) / sw, (y0 + ch) / sh]}})
+            sw, sh = cw, ch
+        else:
+            steps.append({"_where": where, "command": "crop.aspect", "params": {"aspect": [w, h]}})
+    target = max(export.get("width", 0), export.get("height", 0), export.get("longEdge", 0))
+    if target and target > 2 * max(sw, sh):
+        print(f"warning: {src.name} is only {sw}x{sh}{' after cropping' if exact else ''}; making it {target} px enlarges it "
+              f"{target / max(sw, sh):.1f} times, so it will look soft")
+    return steps + [export_step(dst, export)]
 
 
 def area(where, arg, opts, chk, add):
@@ -435,7 +486,7 @@ def cmd_edit(src: str, out: str, plan: str) -> None:
         fail(str(e))
     dst = out_path(out, [inp], KINDS)
     steps, export = load_plan(plan)
-    res = run_steps(["--import", str(inp)], steps + [export_step(dst, export)])
+    res = run_steps(["--import", str(inp)], finish(steps, export, inp, dst))
     done = res[-1]["result"]
     if not dst.exists():
         fail(f"LightCraft reported success but {dst} is not there")
@@ -462,7 +513,7 @@ def cmd_batch(folder: str, outdir: str, plan: str, ext: str) -> None:
         if target.exists():
             skipped += 1
             continue
-        res = run_steps(["--import", str(f)], steps + [export_step(target, export)])
+        res = run_steps(["--import", str(f)], finish(steps, export, f, target))
         r = res[-1]["result"]
         print(f"saved {target} ({r['width']}x{r['height']})")
         made += 1
@@ -490,6 +541,15 @@ def cmd_look(files: list[str]) -> None:
             except Failed as e:
                 fail(str(e))
             describe(f"{p.name} ({info})", w, h, px)
+
+
+def picture_dims(p: Path) -> tuple[int, int]:
+    out = APP.cli("run", "--import", str(p), "catalog.query")
+    for ln in out.splitlines():
+        if ln.startswith("{"):
+            ph = json.loads(ln)["result"]["photos"][0]
+            return int(ph["width"]), int(ph["height"])
+    raise Failed(f"LightCraft could not read {p.name}")
 
 
 def picture_size(p: Path) -> str:

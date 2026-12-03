@@ -59,20 +59,40 @@ watermark @ann where=bottom-right
   (fractions 0-1 from the top left). `straighten 3` or `straighten auto`. `rotate left|right`,
   `flip horizontal|vertical`.
 - `area center|top|bottom|left|right|X,Y,R exposure= saturation= ...`: change part of the
-  picture (a soft circle, or a gradient from that edge). `invert=true` changes the rest.
+  picture: a soft circle, or a gradient from that edge. X,Y is the circle's middle (0-1
+  from the top left: 0.7,0.4 is right of centre, a bit high), R its radius (0.3 = 30% of
+  the long side). `invert=true` changes everything outside instead.
 - `heal X,Y [size=0.03]` removes a spot; `dust` heals sensor dust.
 - `grade shadows|midtones|highlights HUE SAT`, `curve master 0,0 0.25,0.2 0.75,0.85 1,1`.
-- Saving: `size 1080` (long edge), `size 1080x1350` (exact; crops to that shape),
+- Saving: `size 1080` (long edge), `size 1080x1350` (exactly that many pixels; crops to
+  that shape, so no crop line is needed; small pictures are enlarged and look soft),
   `quality 85`, `watermark TEXT [where=] [size=] [opacity=]`, `metadata none`.
 - `step ID key=value`: any LightCraft command (`commands WORD`, `params ID`).
+
+Tested combinations:
+
+```
+# spotlight the subject (aim X,Y at it), darker edges
+area 0.5,0.45,0.3 exposure=0.7
+vignette -40
+
+# punchy black and white
+bw
+contrast 40
+clarity 25
+```
+
+A look too faint? Raise it: `look warm strength=180`. Words that are not plan words
+(brightness, warmth, resize, text...) get an error saying what to write instead.
 
 More: `references/plan.md` (every word), `references/recipes.md` (tested jobs),
 `references/gotchas.md` (traps).
 
 ## A job, start to finish
 
-1. `lightcraft-lite look IN` (size and colours). To choose a look:
-   `lightcraft-lite looks IN /tmp/looks.png` and pick from the printed rows.
+1. `lightcraft-lite look IN` (size and colours). To choose a look, compare a few:
+   `lightcraft-lite looks IN /tmp/looks.png moody cinematic golden-hour bw-soft` (or all
+   41 with no names), then pick from the printed rows.
 2. Write the plan, then `lightcraft-lite edit IN OUT PLAN`.
 3. `lightcraft-lite look OUT`: it must print OUT's size. Compare its colours with IN's.
    If it says "no such file", the job failed: read the error and fix the plan.

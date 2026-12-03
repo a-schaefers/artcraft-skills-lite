@@ -22,18 +22,18 @@ vibrance 25
 area top exposure=-0.8 size=0.4
 ```
 
-Spotlight the subject (darken everything around the middle):
+Spotlight the subject (aim X,Y at it; measured: middle brighter, corners darker):
 ```
-area center exposure=-1 size=0.4 invert=true
-vignette -30
+area 0.5,0.45,0.3 exposure=0.7
+vignette -40
 ```
 
 Black and white with punch:
 ```
 bw
-contrast 30
-clarity 20
-curve master 0,0 0.25,0.18 0.75,0.85 1,1
+contrast 40
+clarity 25
+vignette -30
 ```
 
 Teal-and-orange by hand:
