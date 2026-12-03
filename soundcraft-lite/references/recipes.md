@@ -56,10 +56,33 @@ tone 440 seconds=0.15 wave=saw level=-10 fade-out=0.15
 effect mod_delay on=sfx
 ```
 ```
-# explosion / thud
-noise seconds=0.8 color=pink level=-6 fade-out=0.7
-effect eq_1band on=sfx type="Low Pass" freq=600
+# explosion / thud: loud, low, with its reverb tail kept
+noise seconds=1.2 color=pink level=-3 fade-out=1.1
+effect eq_1band on=sfx type="Low Pass" freq=500
 effect room_reverb on=sfx mix=35 decay=1.5
+normalize
+```
+(2.7 s: the sound plus the reverb tail, peak -0.1 dB.)
+
+A synth bed under a voice (the chords drop 12 dB while the voice talks):
+```
+tempo 90
+synth bed osc1_wave=triangle amp_attack=300 amp_release=1500 volume=-6 duck=-12 under=voice
+notes bed C3+G3+E4:1 A2+E3+C4:1 F2+C3+A3:1 G2+D3+B3:1
+clip voice.mp4 at=2 track=voice
+loudness -16
+```
+`make` prints `bed ducked at 1.85-6.15 s: bed alone is -21.5 dB outside, -33.1 dB inside`.
+
+A seamless 4-bar game loop (exactly 4 x 4 x 60 / 100 = 9.6 s):
+```
+tempo 100
+synth kit instrument=drums
+drums kit kick=x...x...x...x... snare=....x.......x... hat=x.x.x.x.x.x.x.x. repeat=4
+synth bass osc1_wave=square cutoff=700
+notes bass C2:1/4 C2:1/4 Eb2:1/4 G1:1/4 repeat=4
+bars 4
+loudness -14
 ```
 
 A lo-fi loop, saved as .ogg (needs ffmpeg):

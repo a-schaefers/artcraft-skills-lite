@@ -24,3 +24,14 @@
     and moves each clip itself, so clips stay back to back.
 11. **There is no noise-reduction plug-in.** For hiss and room noise use
     `effect expander_gate` (threshold just above the noise) and an `eq_1band` high pass.
+12. **Fades are linear and exact.** An earlier version halved long fades (a 1.1 s fade on
+    1.2 s showed only at the end); now fades longer than the sound are refused and a linear
+    fade runs its whole length (the level in dB falls slowly first, then faster).
+13. **Bouncing to the last sound cut off reverb tails**: without `bars`, the file now runs on
+    by the reverb's decay (or the echo's length); with `bars N` it stops at the bar line.
+14. **Ducking any track**: the automation level is that track's own volume (its `volume=`,
+    or a `track NAME volume=` line) plus `duck`. `make` solos the ducked track afterwards
+    and prints its level inside and outside the duck regions.
+15. **Notes**: capital letters only (`c4` is refused: `b` is also the flat sign), octaves
+    0-8; `Cb4` is B3 and `B#3` is C4. Lengths must be 1/1 to 1/64 (dotted `.`, triplet `t`):
+    `1/3` is refused, use `1/8t`.

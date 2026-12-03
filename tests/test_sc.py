@@ -101,6 +101,35 @@ class Headless(unittest.TestCase):
         self.assertLess(m[2], m[0] - 15)
         self.assertLess(m[3], m[6] - 15)
 
+    def test_a_synth_bed_ducks_and_make_reports_by_how_much(self):
+        self.make(f"tempo 120\nsynth bed osc1_wave=sine osc2_wave=sine volume=-6 duck=-18 under=voice\n"
+                  f"notes bed C4:1 C4:1 C4:1 C4:1\nclip {COLORS} at=2 to=2 track=voice")
+        line = [ln for ln in self.last.stdout.splitlines() if "bed ducked at 1.85-4.15 s" in ln]
+        self.assertTrue(line, self.last.stdout)
+        down = float(line[0].split("(")[1].split(" dB down")[0])
+        self.assertAlmostEqual(down, 18, delta=1.5)
+
+    def test_a_track_line_ducks_too(self):
+        self.make(f"clip {COLORS} at=2 to=2 track=voice\nclip {TONE} track=bed\ntrack bed volume=-3 duck=-12")
+        self.assertIn("bed ducked at 1.85-4.15 s", self.last.stdout)
+        self.assertIn("(12.0 dB down)", self.last.stdout.replace("(11.9", "(12.0").replace("(12.1", "(12.0"))
+
+    def test_a_long_fade_is_linear_over_its_whole_length(self):
+        out = self.make("tone 440 seconds=1.2 level=-6 fade-out=1.1")
+        s = slices(out, 12)  # 0.1 s each
+        self.assertLess(s[1], s[0] - 0.2)  # already falling at 0.1-0.2 s
+        self.assertTrue(all(b < a for a, b in zip(s[1:], s[2:])), s)  # falling all the way
+        self.assertLess(s[11], s[0] - 20)
+
+    def test_bars_make_an_exact_loop_and_reverb_tails_are_kept(self):
+        out = self.make("tempo 100\nsynth kit instrument=drums\ndrums kit kick=x...x...x...x... repeat=2\n"
+                        "effect room_reverb on=kit decay=2\nbars 2")
+        self.assertEqual(lite.wav_levels(out)["seconds"], 4.8)
+        tail = self.make("noise seconds=1.2 color=pink level=-3 fade-out=1.1\neffect room_reverb on=sfx decay=1.5", "t.wav")
+        lv = lite.wav_levels(tail, 9)
+        self.assertGreater(lv["seconds"], 2.5)  # 1.2 s of sound + the 1.5 s reverb tail
+        self.assertLess(lv["slices_db"][-1], -60)  # and the tail dies away inside the file
+
     def test_synth_notes_drums_and_tones_land_where_written(self):
         out = self.make("tempo 120\nsynth lead osc1_wave=sine osc2_wave=sine\nnotes lead A4 - - - - - - - A5 length=1/8\n"
                         "synth kit instrument=drums\ndrums kit kick=x... at=2\n"
@@ -140,12 +169,27 @@ class Headless(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("FAILED: 13 problem(s)", r.stdout)
         for text in ("tempo must be a number", 'did you mean "volume"', "to= must be after from=",
-                     'did you mean "Square"', 'did you mean "cutoff"', '"H4" is not a note', "add a line `synth bass`",
+                     'did you mean "Square"', 'did you mean "cutoff"', 'H4: not a note', "add a line `synth bass`",
                      'did you mean "room_reverb"', "ratio must be from 1 to 100", "on=nowhere: no such track",
                      'leave out "file.bounce_mix"', 'did you mean "tracks"', '"wobble" is not a plan word',
                      "nothing was saved"):
             self.assertIn(text, r.stdout)
         self.assertFalse(out.exists())
+
+    def test_notes_lengths_and_fades_are_checked(self):
+        r = sc("check", f"synth lead\nnotes lead E9 c4 Cb4 B#3 G4:1/8t 128 C4:1/3\nnotes lead C4 volume=3\n"
+                        f"clip {TONE} to=2 fade-in=1.5 fade-out=1\ntone 440 seconds=0.5 fade-out=0.6\n"
+                        "effect compressor on=lead ratio=300 threshold=-90 makeup=99")
+        self.assertEqual(r.returncode, 1)
+        out = r.stdout
+        for text in ("E9: octaves go 0 to 8", "c4: write the note letter as a capital (C4)", "128: MIDI numbers go 0-127",
+                     'note length "1/3"?', "fades (1.5 s in + 1 s out) are longer than the sound (2 s)",
+                     "longer than the sound (0.5 s)", "ratio must be from 1 to 100", "threshold must be from -60",
+                     "makeup must be from 0 to 40"):
+            self.assertIn(text, out)
+        self.assertNotIn("Cb4", out)  # Cb4 (= B3), B#3 (= C4) and triplets are fine
+        self.assertEqual(out.count('unknown setting "volume"'), 1)
+        self.assertIn("FAILED: 8 problem(s)", out)
 
     def test_inputs_never_overwritten_and_unknown_endings_refused(self):
         self.assertIn("never overwritten", sc("make", f"clip {TONE}", TONE).stdout)

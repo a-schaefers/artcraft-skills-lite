@@ -24,14 +24,15 @@ tool in the shell. It prints a few plain lines and exits 0 on success, 1 on fail
 soundcraft-lite make PLAN OUT        build the plan, save OUT
 soundcraft-lite check PLAN           report every mistake without running
 soundcraft-lite info FILE            length, sample rate, channels
-soundcraft-lite levels FILE [N]      loudness (LUFS), peak, level in N time slices
+soundcraft-lite levels FILE [N]      loudness (LUFS), peak, level in N time slices (default 12)
 soundcraft-lite effects [NAME]       effect names; a NAME lists its settings and ranges
 soundcraft-lite instruments          synth/drums/sampler settings, drum names, note names
 soundcraft-lite commands [WORD] | params ID   SoundCraft commands, for step lines
 ```
 
 OUT's ending decides the file: `.wav` `.flac` `.aif`, `.scraft` (a session the user can
-open in SoundCraft); `.mp3` `.ogg` `.m4a` only when ffmpeg is installed.
+open in SoundCraft); `.mp3` `.ogg` `.m4a` only when ffmpeg is installed (their loudness
+can end a few tenths off the target).
 
 ## The plan
 
@@ -50,15 +51,23 @@ loudness -16
   `pitch=` semitones, `reverse=true`. `silence S` leaves a gap.
 - `music FILE`: its own track from 0. `volume=` dB, `duck=-14` makes it that much quieter
   wherever other tracks play (`under=TRACK` for one), `fill=true` loops it to the end.
+  `duck=` also works on a `synth` line or a `track NAME` line (a synth bed under a voice).
+  `make` then prints how many dB the ducked track drops: that line is your proof.
 - `tempo BPM`, `synth NAME [instrument=synth|drums|sampler] [SETTING=...]`, then
   `notes NAME C4 E4 G4:1/4 - C4+E4+G4 [length=1/8] [repeat=N] [at=S]` (- is a rest,
   + a chord, :1/4 a length) and `drums NAME kick=x...x... snare=....x... hat=x.x.x.x.`
-  (x hit, X loud, o soft, . rest; one character per 1/16; `repeat=N`).
+  (x hit, X loud, o soft, . rest; one character per 1/16; `repeat=N`). Notes are C0-B8
+  with a capital letter (`Bb2`, `F#3`); lengths 1, 1/2, 1/4, 1/8, 1/16, 1/32, dotted
+  `1/4.`, triplet `1/8t`. `bars N` makes the file exactly N bars (4 beats each): a seamless
+  loop, cut at the bar line even if a reverb rings on (otherwise reverb tails are kept).
 - `tone HZ seconds=S [wave=sine|square|saw|triangle] [level=-12]`, `noise seconds=S
-  [color=white|pink]`: game sounds, one after another on track `sfx`.
+  [color=white|pink]`: game sounds, one after another on track `sfx`. For sounds under
+  0.4 s, "too short to measure loudness" is normal: judge them by peak and slices.
 - `effect NAME on=TRACK|all|master SETTING=VALUE`: reverb, EQ, compressor, gate, delay,
-  bit crusher... (`effects`, `effects NAME`). `track NAME volume=dB pan=-1..1 mute=true`.
+  bit crusher... (`effects`, `effects NAME`). Clips without `track=` are on track `clips`,
+  tones/noises on `sfx`, music on `music`, a synth on its own name. `track NAME volume=dB pan=-1..1 mute=true`.
 - `loudness -14` (streaming; -16 podcasts) or `normalize` (peak -0.1 dB) when saving;
+  fades are straight (linear) and must fit inside the sound;
   `bits 24`, `rate 44100`.
 - `step ID key=value`: any SoundCraft command (`commands WORD`, `params ID`).
 

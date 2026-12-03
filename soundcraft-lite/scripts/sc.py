@@ -36,8 +36,9 @@ NOISES = {"white": 4, "pink": 5}
 INSTRUMENTS = {"synth": "subtractive_synth", "drums": "drum_synth", "sampler": "sampler"}
 DRUMS = {"kick": 36, "rim": 37, "snare": 38, "clap": 39, "hat": 42, "pedalhat": 44, "openhat": 46, "lowtom": 41,
          "tom": 45, "hightom": 50, "crash": 49, "ride": 51}
-NOTE = re.compile(r"([A-Ga-g])([#b]?)(-?\d)$")
-LENGTH = re.compile(r"(\d+)(?:/(\d+))?(\.?)$")  # 1/8, 1/4., 1, 2
+NOTE = re.compile(r"([A-G])([#b]?)([0-8])$")  # capital letter, # or b, octave 0-8 (C4 = middle C)
+LENGTH = re.compile(r"(\d+)(?:/(\d+))?([.t]?)$")  # 1/8, 1/4. dotted, 1/8t triplet, 1, 2
+DENOMINATORS = (1, 2, 4, 8, 16, 32, 64)
 RESERVED = ("main", "master")
 
 # Settings each line word takes (anything else is reported with the word's usage).
@@ -45,13 +46,14 @@ SETTINGS = {
     "clip": {"from", "to", "at", "track", "volume", "fade-in", "fade-out", "loop", "pitch", "reverse"},
     "music": {"from", "to", "at", "track", "volume", "fade-in", "fade-out", "loop", "fill", "pitch", "duck", "under"},
     "silence": set(), "tempo": set(), "rate": set(), "bits": set(), "normalize": set(), "loudness": set(),
+    "bars": set(),
     "tone": {"seconds", "wave", "level", "at", "track", "fade-in", "fade-out"},
     "noise": {"seconds", "color", "level", "at", "track", "fade-in", "fade-out"},
-    "synth": {"instrument", "volume", "file"},  # plus the instrument's own settings
+    "synth": {"instrument", "volume", "file", "duck", "under"},  # plus the instrument's own settings
     "notes": {"length", "at", "velocity", "repeat"},
     "drums": {"step", "at", "repeat"},  # plus kick= snare= hat= ...
     "effect": {"on"},  # plus the effect's own settings
-    "track": {"volume", "pan", "mute"},
+    "track": {"volume", "pan", "mute", "duck", "under"},
 }
 USAGE = {
     "clip": "clip FILE [from=S] [to=S] [at=S] [track=NAME] [volume=dB] [fade-in=S] [fade-out=S] [loop=N] "
@@ -66,11 +68,14 @@ USAGE = {
     "loudness": "loudness LUFS   (e.g. loudness -14 for streaming, -16 podcasts)",
     "tone": "tone HZ seconds=S [wave=sine|square|saw|triangle] [level=-12] [at=S] [track=sfx]",
     "noise": "noise seconds=S [color=white|pink] [level=-18] [at=S] [track=sfx]",
-    "synth": "synth NAME [instrument=synth|drums|sampler] [file=SAMPLE] [volume=dB] [SETTING=VALUE ...]",
-    "notes": "notes NAME C4 E4 G4:1/4 - C5+E5 ... [length=1/8] [at=S] [velocity=100] [repeat=N]",
+    "synth": "synth NAME [instrument=synth|drums|sampler] [file=SAMPLE] [volume=dB] [duck=-N under=TRACK] "
+             "[SETTING=VALUE ...]",
+    "notes": "notes NAME C4 E4 G4:1/4 - C5+E5 ... [length=1/8] [at=S] [velocity=100] [repeat=N]   "
+             "(notes C0-B8, lengths 1 1/2 1/4 1/8 1/16 1/32, dotted 1/4. or triplet 1/8t)",
     "drums": "drums NAME kick=x...x... snare=....x... hat=x.x.x.x. [step=1/16] [repeat=N] [at=S]",
     "effect": "effect NAME on=TRACK|all|master [SETTING=VALUE ...]   (names: soundcraft-lite effects)",
-    "track": "track NAME [volume=dB] [pan=-1..1] [mute=true]",
+    "track": "track NAME [volume=dB] [pan=-1..1] [mute=true] [duck=-N under=TRACK]",
+    "bars": "bars N   (the saved file is exactly N bars of 4 beats at the tempo: a seamless loop)",
     "step": "step ID key=value ...   (any SoundCraft command: soundcraft-lite commands WORD)",
 }
 
@@ -191,43 +196,47 @@ def number(v, where, what, chk, low=None, high=None, default=None):
 def note_length(s: str, where: str, chk: Problems) -> int | None:
     """1/8 -> ticks; 1/4. dotted; 1 a whole note; 2 two whole notes."""
     m = LENGTH.fullmatch(str(s))
-    if not m or (m.group(2) and int(m.group(2)) == 0):
-        chk.add(where, f'note length "{s}"? write 1/4 (quarter), 1/8, 1/16, 1/2, 1 (whole), 1/8. (dotted)')
+    if not m or int(m.group(1)) == 0 or (m.group(2) and int(m.group(2)) not in DENOMINATORS):
+        chk.add(where, f'note length "{s}"? lengths are 1 (whole), 1/2, 1/4 (a beat), 1/8, 1/16, 1/32, '
+                       "2 (two whole notes); add . for dotted (1/4.) or t for a triplet (1/8t = a third of a beat)")
         return None
     whole = int(m.group(1)) / (int(m.group(2)) if m.group(2) else 1)
-    ticks = 4 * PPQ * whole * (1.5 if m.group(3) else 1)
+    ticks = 4 * PPQ * whole * {".": 1.5, "t": 2 / 3, "": 1}[m.group(3)]
     return int(round(ticks))
 
 
-def pitch_of(s: str) -> int | None:
-    if s.isdigit() and 0 <= int(s) <= 127:
-        return int(s)
-    m = NOTE.match(s)
+def pitch_of(s: str) -> int | str:
+    """A MIDI pitch, or why the token is not a note."""
+    if s.isdigit():
+        return int(s) if int(s) <= 127 else f"{s}: MIDI numbers go 0-127"
+    m = NOTE.fullmatch(s)
     if not m:
-        return None
-    base = {"c": 0, "d": 2, "e": 4, "f": 5, "g": 7, "a": 9, "b": 11}[m.group(1).lower()]
-    p = 12 * (int(m.group(3)) + 1) + base + {"#": 1, "b": -1, "": 0}[m.group(2)]
-    return p if 0 <= p <= 127 else None
+        if re.fullmatch(r"[a-g][#b]?-?\d+", s):
+            return f"{s}: write the note letter as a capital ({s[0].upper() + s[1:]})"
+        if re.fullmatch(r"[A-G][#b]?-?\d+", s):
+            return f"{s}: octaves go 0 to 8 (C4 is middle C)"
+        return f"{s}: not a note"
+    base = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[m.group(1)]
+    return 12 * (int(m.group(3)) + 1) + base + {"#": 1, "b": -1, "": 0}[m.group(2)]  # Cb4 = B3, B#3 = C4
 
 
 def parse_notes(tokens: list[str], default_len: int, where: str, chk: Problems):
     """C4 E4:1/4 - C4+E4+G4 60 -> [(start_tick, [pitches], length_tick)], total ticks."""
-    out, t = [], 0
+    out, t, bad = [], 0, []
     for tok in tokens:
         body, _, length = tok.partition(":")
         ticks = note_length(length, where, chk) if length else default_len
-        if ticks is None:
-            return [], 0
+        ticks = ticks or default_len
         if body in ("-", "r", "rest", "."):
             t += ticks
             continue
         pitches = [pitch_of(p) for p in body.split("+")]
-        if None in pitches:
-            chk.add(where, f'"{tok}" is not a note: write C4, F#3, Bb2 (letter, # or b, octave), 60 (MIDI), '
-                           "- (rest), C4+E4+G4 (chord), C4:1/4 (with a length)")
-            return [], 0
-        out.append((t, pitches, ticks))
+        bad += [p for p in pitches if isinstance(p, str)]
+        out.append((t, [p for p in pitches if isinstance(p, int)], ticks))
         t += ticks
+    if bad:
+        chk.add(where, "; ".join(bad) + ". Notes: C4, F#3, Bb2 (capital letter, # or b, octave 0-8), 60 (MIDI), "
+                       "- (rest), C4+E4+G4 (chord), C4:1/4 (with a length)")
     return out, t
 
 
@@ -252,7 +261,7 @@ def parse_drums(opts: dict, where: str, chk: Problems):
 
 
 def head_and_rest(line: str):
-    # lite's KV keys can't hold "-": fade-in= is read as fadein= (both spellings work)
+    # fade-in= and fadein= are both accepted
     line = re.sub(r"(\s)fade[-_](in|out)=", r"\1fade\2=", line)
     opts, rest = settings(" " + line)
     opts = {{"fadein": "fade-in", "fadeout": "fade-out"}.get(k, k): v for k, v in opts.items()}
@@ -264,7 +273,7 @@ def head_and_rest(line: str):
 def prepare(text: str, base: Path, chk: Problems, live: bool = False) -> dict:
     """Plan text -> a spec; every problem goes into chk."""
     spec = {"rate": 48000, "bits": 16, "tempo": None, "normalize": False, "loudness": None, "items": [],
-            "synths": {}, "effects": [], "tracks": [], "steps": [], "files": {}}
+            "synths": {}, "effects": [], "tracks": [], "steps": [], "files": {}, "ducks": [], "bars": None}
     singles = {}
     for where, line in plan_lines(text):
         word, arg, opts = head_and_rest(line)
@@ -280,7 +289,7 @@ def prepare(text: str, base: Path, chk: Problems, live: bool = False) -> dict:
         own = SETTINGS[word]
         if word not in ("synth", "drums", "effect"):
             chk.keys(opts, own, where, USAGE[word])
-        if word in ("tempo", "rate", "bits", "normalize", "loudness"):
+        if word in ("tempo", "rate", "bits", "normalize", "loudness", "bars"):
             if word in singles:
                 chk.add(where, f"{word} is already set at {singles[word]}: keep one")
             singles[word] = where
@@ -300,10 +309,15 @@ def prepare(text: str, base: Path, chk: Problems, live: bool = False) -> dict:
             spec["normalize"] = True
         elif word == "loudness":
             spec["loudness"] = number(_num(arg), where, "loudness", chk, -40, -5)
+        elif word == "bars":
+            spec["bars"] = number(_num(arg), where, "bars", chk, 0.25, 1000)
         elif word in ("clip", "music"):
             item = media_item(word, where, arg, opts, base, chk, spec)
             if item:
                 spec["items"].append(item)
+                if item["duck"] is not None:
+                    spec["ducks"].append({"where": where, "track": item["track"], "duck": item["duck"],
+                                          "under": item["under"], "volume": item["volume"]})
         elif word == "silence":
             s = number(_num(arg), where, "silence", chk, 0.01, 3600)
             if s:
@@ -321,7 +335,8 @@ def prepare(text: str, base: Path, chk: Problems, live: bool = False) -> dict:
                 chk.add(where, f"which effect? usage: {USAGE['effect']}")
             elif not pid:
                 names = [p for p, v in catalog()["plugins"].items() if not v["instrument"]]
-                chk.add(where, f'no effect "{arg}"{did_you_mean(arg, names)}; list them: soundcraft-lite effects')
+                chk.add(where, f'no effect "{arg}"{did_you_mean(arg, names)}; list them: soundcraft-lite effects'
+                               + (" (its settings are checked once the name is right)" if opts else ""))
             if not on:
                 chk.add(where, f"say which track: on=NAME, on=all or on=master; usage: {USAGE['effect']}")
             if pid:
@@ -338,6 +353,7 @@ def prepare(text: str, base: Path, chk: Problems, live: bool = False) -> dict:
             if "mute" in opts:
                 t["mute"] = chk.flag(opts, "mute", where)
             spec["tracks"].append(t)
+            add_duck(spec, where, arg, opts, chk, t.get("volume"))
     check_layout(spec, chk, live)
     check_steps(spec["steps"], catalog()["commands"], chk, refuse=("file.bounce_mix", "file.bounce_stems",
                 "session.save", "session.save_as", "file.export"),
@@ -386,7 +402,15 @@ def media_item(word, where, arg, opts, base, chk, spec):
     item["under"] = opts.get("under")
     if item["loop"] and item["fill"]:
         chk.add(where, "use loop=N or fill=true, not both")
+    check_fades(item, (item["to"] or 0) - (item["from"] or 0), where, chk)
     return item
+
+
+def check_fades(item, length, where, chk):
+    fi, fo = item.get("fade_in") or 0, item.get("fade_out") or 0
+    if length and length > 0 and (fi or fo) and fi + fo > length + 1e-6:
+        chk.add(where, f"the fades ({fmt(fi)} s in + {fmt(fo)} s out) are longer than the sound ({fmt(round(length, 3))} s): "
+                       "shorten them")
 
 
 def generator_item(word, where, arg, opts, chk):
@@ -398,6 +422,7 @@ def generator_item(word, where, arg, opts, chk):
             "fade_out": number(opts.get("fade-out"), where, "fade-out", chk, 0, 60)}
     if item["seconds"] is None and "seconds" not in opts:
         chk.add(where, f"how long? usage: {USAGE[word]}")
+    check_fades(item, item["seconds"], where, chk)
     if word == "tone":
         item["freq"] = number(_num(arg), where, "the frequency", chk, 20, 20000) if arg else None
         if not arg:
@@ -433,6 +458,8 @@ def synth_item(where, arg, opts, base, chk, spec):
         chk.add(where, f'no instrument "{inst}"{did_you_mean(inst, INSTRUMENTS)} (instruments: synth, drums, sampler)')
         return
     vol = number(opts.pop("volume", None), where, "volume", chk, -144, 12)
+    add_duck(spec, where, name, opts, chk, vol)
+    opts.pop("duck", None), opts.pop("under", None)
     sample = opts.pop("file", None)
     s = {"where": where, "plugin": pid, "volume": vol, "file": None, "cursor": 0.0}
     if pid == "sampler":
@@ -449,6 +476,18 @@ def synth_item(where, arg, opts, base, chk, spec):
     spec["synths"][name] = s
 
 
+def add_duck(spec, where, track, opts, chk, volume):
+    """duck=-N [under=TRACK] on a synth or track line: that track quieter wherever the others play."""
+    if "duck" not in opts:
+        if "under" in opts:
+            chk.add(where, "under= goes with duck=-N (how many dB quieter)")
+        return
+    d = number(opts.get("duck"), where, "duck", chk, -60, -1)
+    if d is not None and track:
+        spec["ducks"].append({"where": where, "track": track, "duck": d, "under": opts.get("under"),
+                              "volume": volume})
+
+
 def midi_item(word, where, arg, opts, chk, spec):
     name, _, rest = arg.partition(" ")
     if not name:
@@ -462,7 +501,6 @@ def midi_item(word, where, arg, opts, chk, spec):
             "at": number(opts.pop("at", None), where, "at", chk, 0, 36000),
             "repeat": int(number(opts.pop("repeat", None), where, "repeat", chk, 1, 256, 1) or 1)}
     if word == "notes":
-        chk.keys(opts, SETTINGS["notes"], where, USAGE["notes"])
         default = note_length(opts.get("length", "1/8"), where, chk) or PPQ // 2
         item["velocity"] = int(number(opts.get("velocity"), where, "velocity", chk, 1, 127, 100) or 100)
         item["notes"], item["ticks"] = parse_notes(rest.split(), default, where, chk)
@@ -493,6 +531,11 @@ def check_layout(spec, chk, live=False):
             chk.add(it["where"], f'track "{t}" is a synth: give this line another track=')
         kinds.setdefault(t, k)
     names = set(kinds) | set(spec["synths"])
+    for d in spec["ducks"]:
+        if d["track"] not in names and not live:
+            chk.add(d["where"], f'duck: no track "{d["track"]}"{did_you_mean(d["track"], names)}')
+        if d["under"] is not None and str(d["under"]) == d["track"]:
+            chk.add(d["where"], "under= must name another track (the one to duck under)")
     for it in spec["items"]:
         if it.get("under") and str(it["under"]) not in names and not live:
             chk.add(it["where"], f'under={it["under"]}: no such track{did_you_mean(str(it["under"]), names)} '
@@ -544,6 +587,7 @@ class Build:
         self.ranges: dict[str, list] = {}   # name -> [(start, end)] of audio placed
         self.slots: dict[str, int] = {}
         self.master: int | None = None
+        self.ducked: list = []  # (track, [[start, end], ...]) for the duck report
 
     def run(self, ident, params, where=""):
         return self.eng.run(ident, params, where)
@@ -601,18 +645,33 @@ class Build:
                 self.midi(it)
         for it in music:  # after everything else, so fill=true knows the end
             self.media(it)
-        for it in music:
-            if it["duck"] is not None:
-                self.duck(it)
         for e in sp["effects"]:
             self.effect(e)
         for t in sp["tracks"]:
             self.track_settings(t)
+        for d in sp["ducks"]:  # after the faders: ducking writes levels relative to them
+            self.duck(d)
         for s in sp["steps"]:
             self.run(s["id"], s["params"], s["_where"])
 
     def end(self) -> float:
-        return max([0.0] + list(self.cursor.values()))
+        """Where the saved file ends: exactly `bars` bars, or the last sound plus any reverb/echo tail."""
+        if self.spec.get("bars"):
+            return self.spec["bars"] * 4 * 60 / (self.spec.get("tempo") or 120)
+        return max([0.0] + list(self.cursor.values())) + self.tail()
+
+    def tail(self) -> float:
+        plugs, t = catalog()["plugins"], 0.0
+        for e in self.spec.get("effects", []):
+            p = plugs.get(e["plugin"], {})
+            dflt = {q["id"]: q["default"] for q in p.get("params", [])}
+            val = {**dflt, **e["params"]}
+            if p.get("category") == "Reverb":
+                t = max(t, val.get("decay", 1.5) + val.get("pre_delay", 0) / 1000)
+            elif p.get("category") in ("Delay",) or e["plugin"] == "mod_delay":
+                fb = abs(val.get("feedback", 30)) / 100
+                t = max(t, min(6.0, val.get("time", 250) / 1000 * (1 + 4 * fb)))
+        return round(t, 3)
 
     def media(self, it: dict) -> None:
         w = it["where"]
@@ -651,9 +710,9 @@ class Build:
 
     def fades(self, clip, length, it, w):
         for side, key in (("in", "fade_in"), ("out", "fade_out")):
-            if it.get(key):
-                s = min(it[key], length / 2)
-                self.run("edit.fades_create", {"clip": clip, "side": side, "length": int(s * self.rate)}, w)
+            if it.get(key):  # linear: the level falls evenly over the whole fade
+                self.run("edit.fades_create", {"clip": clip, "side": side, "length": int(it[key] * self.rate),
+                                               "shape": "linear"}, w)
 
     def generate(self, it: dict) -> None:
         w = it["where"]
@@ -689,8 +748,14 @@ class Build:
         self.ranges.setdefault(name, []).append((pos, pos + total * tick))
 
     def duck(self, it: dict) -> None:
-        """Music quieter by `duck` dB wherever the other tracks (or `under`) play."""
-        w, base = it["where"], it["volume"] or 0.0
+        """A track quieter by `duck` dB wherever the other tracks (or `under`) play. SoundCraft's automation is
+        an absolute level, so it is the track's own level (its volume=, or a track line's) plus `duck`."""
+        w = it["where"]
+        base = next((t["volume"] for t in reversed(self.spec["tracks"])
+                     if t["name"] == it["track"] and t.get("volume") is not None), None)
+        if base is None:
+            base = it["volume"] if it["volume"] is not None else \
+                (self.spec["synths"].get(it["track"]) or {}).get("volume") or 0.0
         unders = [str(it["under"])] if it["under"] else [t for t in self.ranges if t != it["track"]]
         spans = sorted(r for t in unders for r in self.ranges.get(t, []))
         merged = []
@@ -700,11 +765,11 @@ class Build:
                 merged[-1][1] = max(merged[-1][1], e)
             else:
                 merged.append([s, e])
-        tid = self.tracks[it["track"]]
+        tid = self.tid(it["track"], w)
         for s, e in merged:
             self.run("automation.write_range", {"track": tid, "param": "volume", "start": sec(s), "end": sec(e),
                                                 "value": base + it["duck"]}, w)
-        self.ducked = len(merged)
+        self.ducked.append((it["track"], merged))
 
     def target_tracks(self, on: str) -> list[int]:
         if on == "master":
@@ -785,7 +850,9 @@ def save_mix(build: Build, dst: Path, spec: dict) -> None:
                 fail(f"ffmpeg could not write {dst.name}: {(r.stderr.strip().splitlines() or ['?'])[-1]}")
     finally:
         shutil.rmtree(tmpdir, True)
-    loud = f"loudness {res['lufs']:.1f} LUFS" if res["lufs"] > -100 else "too short to measure loudness"
+    loud = f"loudness {res['lufs']:.1f} LUFS" if res["lufs"] > -100 else "too short to measure loudness (normal for short sounds)"
+    if dst.suffix.lower() in VIA_FFMPEG:
+        loud += f", measured before {dst.suffix} encoding, which can move it a few tenths"
     print(f"saved {dst} ({fmt(round(res['seconds'], 2))} s, peak {res['peak_db']:.1f} dB, {loud})")
     if res["peak_db"] < -60:
         print("warning: the mix is silent or nearly so; check the plan's volumes and that clips landed")
@@ -846,11 +913,67 @@ def cmd_make(plan: str, out: str) -> None:
         eng.run("session.new", {"sample_rate": spec["rate"]}, "rate")
         b = Build(eng, spec)
         b.build()
-        if getattr(b, "ducked", None) is not None:
-            print(f"ok  music ducked in {b.ducked} place(s)")
         save_mix(b, dst, spec)
+        for track, regions in b.ducked:
+            duck_report(b, track, regions)
     finally:
         eng.close()
+
+
+def span_db(path: Path, spans: list) -> float | None:
+    """RMS level (dBFS) of a 16-bit WAV over [(start, end)] seconds; None when the spans hold no samples."""
+    import math
+    import wave
+    with wave.open(str(path), "rb") as f:
+        rate, ch, width, n = f.getframerate(), f.getnchannels(), f.getsampwidth(), f.getnframes()
+        raw = f.readframes(n)
+    total, count, frame = 0.0, 0, ch * width
+    for a, b in spans:
+        lo, hi = max(0, int(a * rate)), min(n, int(b * rate))
+        for i in range(lo * frame, hi * frame, width):
+            v = int.from_bytes(raw[i:i + width], "little", signed=True)
+            total += v * v
+            count += 1
+    if not count:
+        return None
+    r = math.sqrt(total / count) / 2 ** (8 * width - 1)
+    return 20 * math.log10(r) if r > 0 else -120.0
+
+
+def duck_report(b: Build, track: str, regions: list) -> None:
+    """Prove the ducking: the ducked track alone, its level inside the duck regions and outside them."""
+    if not regions:
+        print(f"warning: {track} was not ducked anywhere: nothing else plays at the same time")
+        return
+    tid = b.tracks[track]
+    plays = sorted(b.ranges.get(track, []))
+    inside = [(max(s, p0), min(e, p1)) for s, e in regions for p0, p1 in plays if min(e, p1) > max(s, p0)]
+    outside, cuts = [], sorted(regions)
+    for p0, p1 in plays:
+        t = p0
+        for s, e in cuts:
+            if e <= t or s >= p1:
+                continue
+            if s > t:
+                outside.append((t, s))
+            t = max(t, e)
+        if t < p1:
+            outside.append((t, p1))
+    with tempfile.TemporaryDirectory(dir=state_tmp()) as tmp:
+        wav = Path(tmp) / "solo.wav"
+        b.run("mix.solo", {"tracks": [tid], "value": True, "exclusive": True}, "duck check")
+        b.run("file.bounce_mix", {"path": str(wav), "format": "wav", "bit_depth": 16, "end": sec(b.end())},
+              "duck check")
+        b.run("mix.clear_solos", {}, "duck check")
+        din = span_db(wav, [(s + 0.2, e - 0.2) for s, e in inside if e - s > 0.5] or inside)
+        dout = span_db(wav, [(s + 0.2, e - 0.2) for s, e in outside if e - s > 0.5] or outside)
+    where = ", ".join(f"{fmt(round(s, 2))}-{fmt(round(e, 2))} s" for s, e in regions[:6])
+    more = f" and {len(regions) - 6} more" if len(regions) > 6 else ""
+    if din is None or dout is None:
+        print(f"ok  {track} ducked at {where}{more}")
+        return
+    print(f"ok  {track} ducked at {where}{more}: {track} alone is {dout:.1f} dB outside, {din:.1f} dB inside "
+          f"({dout - din:.1f} dB down)")
 
 
 def cmd_check(plan: str) -> None:
