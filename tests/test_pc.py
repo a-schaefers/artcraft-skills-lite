@@ -268,7 +268,7 @@ class Live(unittest.TestCase):
     def test_start_open_do_layers_shot_save_quit(self):
         tmp = Path(tempfile.mkdtemp(prefix="pc-live-", dir="/tmp"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        env = dict(os.environ)
+        env = {**os.environ, "PHOTOCRAFT_LITE_STATE": str(tmp / "state")}  # never the user's open app
         try:
             r = pc("start", "--port", LIVE_PORT, env=env)
             self.assertEqual(r.returncode, 0, r.stdout)

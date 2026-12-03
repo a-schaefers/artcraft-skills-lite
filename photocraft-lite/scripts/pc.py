@@ -23,7 +23,9 @@ from pathlib import Path
 
 APP = "ai.storyteller.photocraft"
 HOME = Path.home()
-STATE_DIR = HOME / ".cache" / "photocraft-lite"
+# PHOTOCRAFT_LITE_STATE: another state folder, so a test runs its own app and never drives or
+# quits the user's open one (filmcraft-lite's FILMCRAFT_LITE_STATE, 2026-12-02)
+STATE_DIR = Path(os.environ.get("PHOTOCRAFT_LITE_STATE") or HOME / ".cache" / "photocraft-lite")
 STATE = STATE_DIR / "state.json"
 TOKEN = STATE_DIR / "control.token"
 DEFAULT_PORT = 7878
@@ -1029,7 +1031,8 @@ def write_via_home(out: str, method: str, params: dict, label: str) -> None:
     if not dest.parent.is_dir():
         fail(f"no such folder: {dest.parent}")
     inside = HOME in dest.parents
-    target = dest if inside else STATE_DIR / "out" / dest.name
+    stage = STATE_DIR if HOME in STATE_DIR.parents else HOME / ".cache" / "photocraft-lite"  # the app writes only here
+    target = dest if inside else stage / "out" / dest.name
     target.parent.mkdir(parents=True, exist_ok=True)
     if not show(Live().call(method, {**params, "path": str(target)}), label):
         sys.exit(1)

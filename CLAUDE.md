@@ -93,7 +93,8 @@ the user's `~/Videos` files are fine for manual trials only.
   the picture (its size tracked through `image.imageSize`/`canvasSize`/`crop`), with a `size`
   that fits: an `ok` and a 3x3 grid can't show a cut-off caption.
 - **Live**: `start` launches the app with `--control-token-file`; state in
-  `~/.cache/photocraft-lite/`; newline-delimited JSON-RPC over TCP, `auth` first.
+  `~/.cache/photocraft-lite/` (`PHOTOCRAFT_LITE_STATE` moves it: the live test runs its own app there;
+  saves outside home still stage under `~/.cache/photocraft-lite/out`, the app's write root); newline-delimited JSON-RPC over TCP, `auth` first.
 
 ## `filmcraft-lite/scripts/fc.py`
 
