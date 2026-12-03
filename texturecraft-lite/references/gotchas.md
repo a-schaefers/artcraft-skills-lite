@@ -17,3 +17,7 @@
 7. **Wear needs cavities and edges.** dirt_cavities or dirt on a smooth sphere or torus
    shows almost nothing.
 8. **Text decal size is its height**; long words get wide (DANGER at size 0.4 is 1.9 wide).
+
+9. **edge_wear on a smooth model covers everything.** On the built-in sphere a magenta
+    `wear edge_wear` turned the whole ball magenta; `grunge` gave patches and `scratches`
+    lines. Corner and cavity masks are for models with edges (crate, cube, real models).

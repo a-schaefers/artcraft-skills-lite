@@ -37,6 +37,11 @@ ENGINES = {"godot": "Godot 4 (ORM)", "unity": "Unity Standard (Metallic Smoothne
            "gltf": "glTF PBR Metal Roughness", "blender": "Blender (Principled BSDF)",
            "openpbr": "OpenPBR (separate maps)", "separate": "Separate maps", "maps": "Mesh maps",  # the baked maps (empty before a bake)
            "all": "Document channels + Normal + AO"}
+ENGINE_ALIASES = {"ue": "unreal", "ue4": "unreal", "ue5": "unreal", "unreal5": "unreal", "unrealengine": "unreal",
+                  "godot4": "godot", "hdrp": "unity-hdrp", "urp": "unity", "gltf2": "gltf", "glb": "gltf"}
+WEAR_ALIASES = {"edges": "edge_wear", "edge": "edge_wear", "wear": "edge_wear", "rust": "rust_leaks",
+                "dirt": "dirt_cavities", "dust": "dust_top", "moss": "moss_top", "snow": "snow_top",
+                "chips": "paint_chips", "scratch": "scratches"}
 FORMATS = ("png", "jpg", "tga", "tif", "exr")
 GENERATORS = ("edgeWear", "dirt", "thinAreas", "curvature", "ambientOcclusion", "position", "direction")
 PROCEDURALS = ("perlin", "noise", "voronoi", "clouds", "grunge", "checker", "gradient", "bricks", "wood", "marble",
@@ -278,7 +283,8 @@ def parse(text: str, base: Path, chk: Problems) -> Plan:
                     p = resolve(arg.strip('"'), base, "mesh")
                 except Failed as e:
                     near = did_you_mean(arg, BUILTINS)
-                    chk.add(where, str(e) + (near if not Path(arg).suffix else ""))
+                    chk.add(where, str(e) + (near if not Path(arg).suffix else "")
+                            + ("" if Path(arg).suffix else f"; built-in models: {', '.join(BUILTINS)}"))
                     continue
                 if p.suffix.lower() not in MESH_KINDS + (".tcraft",):
                     chk.add(where, f"can't open {p.suffix or 'that'}: use a model ({' '.join(MESH_KINDS)}) or a .tcraft")
@@ -287,6 +293,7 @@ def parse(text: str, base: Path, chk: Problems) -> Plan:
             if "resolution" in opts:
                 plan.resolution = res_value(opts["resolution"], where, chk, 4096, "resolution")
         elif word == "engine":
+            arg = ENGINE_ALIASES.get(arg.lower(), arg)
             if arg not in ENGINES:
                 chk.add(where, f'engine must be one of: {", ".join(ENGINES)} (not "{arg}"){did_you_mean(arg, ENGINES)}')
             else:
@@ -381,6 +388,7 @@ def fill_layer(where, word, arg, opts, sets, add, chk):
         if not arg:
             chk.add(where, f"which wear? usage: {USAGE['wear']}")
             return
+        arg = WEAR_ALIASES.get(arg.lower(), arg)
         if arg in GENERATORS:
             mask = ("generator", arg)
         elif mid := by_name(arg, cat["masks"]):
@@ -651,7 +659,7 @@ def cmd_info(f: str) -> None:
         notes = []
         if uv.get("uvsGenerated"):
             notes.append("it had no UVs, so TextureCraft made some")
-        if uv.get("overlapRatio"):
+        if uv.get("overlapRatio", 0) >= 0.01:
             notes.append(f"{uv['overlapRatio'] * 100:.0f}% of the UVs overlap (paint shows twice there)")
         if uv.get("uvOutOfRange"):
             notes.append(f"{uv['uvOutOfRange']} triangle(s) outside the 0-1 UV square")

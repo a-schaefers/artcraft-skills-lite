@@ -60,10 +60,12 @@ size 1024
 - `wear MASK`: a layer only where the mask says: edge_wear, rust_leaks, dirt_cavities,
   dust_top, moss_top, snow_top, scratches, paint_chips, ... (`masks`). It picks a fitting
   colour (rust brown, dirt, bare metal on edges); change it with `color=` `roughness=`
-  `metallic=`.
-- `decal FILE.png at=front` or `decal text=WORDS at=front color=#ffffff font="DejaVu Sans"`:
-  a picture or words on the model, `at` front, back, left, right, top or bottom,
-  `size=0.4` (height in model units), `rotation=`.
+  `metallic=`. Edge and cavity masks need corners: on smooth models (sphere, cylinder,
+  torus) edge_wear covered a whole sphere and dirt showed almost nothing; use `grunge` or
+  `scratches` there. Wear too faint? Give it a bolder `color=`.
+- `decal FILE.png at=front` or `decal text=AMMO 42 at=front color=#ffffff font="DejaVu Sans"`:
+  a picture or words on the model, `at` front, back, left, right, top or bottom (sides of
+  the model, not of the camera), `size=0.4` (height in model units), `rotation=`.
 - `bake [resolution=1024]`: mesh maps for wear; added for you when needed. At most 2048.
 - Saving: `engine godot|unity|unity-hdrp|unreal|gltf|blender|openpbr|separate`
   (default godot), `size 1024` (texture pixels), `format png|jpg|tga|tif|exr`,
@@ -81,6 +83,9 @@ More: `references/plan.md` (every word), `references/recipes.md` (tested jobs),
    `texturecraft-lite look /tmp/preview.png` (or open the picture if you can see images).
 3. `texturecraft-lite make PLAN OUTFOLDER`. It lists every texture written; each must
    exist (`ls OUTFOLDER`). If it says FAILED, read the line it names and fix the plan.
+4. Want a textured model too? Run `make` again with the same plan and `OUT.glb`. A .glb
+   can't be previewed by `render` (it opens untextured): the .png preview of the same
+   plan is what it looks like; check the .glb with `ls -l` (a size of hundreds of KB).
 
 ## The open app (when the user wants to watch)
 

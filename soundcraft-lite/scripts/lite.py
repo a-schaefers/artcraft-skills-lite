@@ -216,7 +216,8 @@ def report(chk: Problems, then: str = "saved") -> None:
 
 # ---------- plan lines ----------
 
-KV = re.compile(r'\s([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S+)\s*$')
+KV = re.compile(r'\s([A-Za-z_][\w.-]*)=("(?:[^"\\]|\\.)*"|\S+)\s*$')
+LOOSE = re.compile(r'\s([A-Za-z_][\w.-]*)=(\S.*)$')  # text=AMMO 42: a value with spaces and no quotes
 
 
 def value(v: str):
@@ -235,10 +236,14 @@ def unquote(s: str) -> str:
 def settings(s: str) -> tuple[dict, str]:
     """Peel key=value settings off the end of a line; return them and what is left."""
     opts = {}
-    while m := KV.search(s):
-        opts.setdefault(m.group(1), value(m.group(2)))
+    while True:
+        if m := KV.search(s):
+            opts.setdefault(m.group(1), value(m.group(2)))
+        elif m := LOOSE.search(s):  # the rest of the line after key= is its value (quotes optional)
+            opts.setdefault(m.group(1), unquote(m.group(2)))
+        else:
+            return opts, s
         s = s[:m.start()]
-    return opts, s
 
 
 def plan_lines(text: str):
@@ -314,28 +319,43 @@ def param_names(schema) -> set[str] | None:
 
 
 def prose_params(doc: str) -> set[str] | None:
-    """Top-level names of a prose signature like `{control?: id, value?: number, ids?} — text`;
-    None when it is open-ended (`...`) or not a {...} signature."""
+    """Top-level names of a prose signature such as `{control?: id, value?: number, ids?} — text`, or
+    alternatives `{layer?, index?} | {layer?, above?: id}` (every group counts). None when it is
+    open-ended (`...`) or not a {...} signature. After a `|` (an alternative value, or `| dir?`)
+    only a word marked `name?` or `name:` counts, so `id|null` adds nothing."""
     doc = doc.strip()
     if not doc.startswith("{"):
         return None
-    depth, cur, pieces = 0, "", []
-    for ch in doc[1:]:
+    head = re.split(r"\s(?:→|—|->)\s", doc)[0]
+    names: set[str] = set()
+    depth, piece, after_bar = 0, "", False
+
+    def take():
+        pat = r"\s*([A-Za-z_]\w*)(?:\?|(?=\s*:))" if after_bar else r"\s*([A-Za-z_]\w*)\??(?=\s*(?::|\(|\[|$))"
+        if m := re.match(pat, piece):
+            names.add(m.group(1))
+
+    for ch in head:
+        if ch == "{" and depth == 0:
+            depth, piece, after_bar = 1, "", False
+            continue
         if ch in "{[(":
             depth += 1
         elif ch in "}])":
-            if depth == 0:
-                pieces.append(cur)
-                break
             depth -= 1
-        if depth == 0 and ch in ",|":
-            pieces.append(cur)
-            cur = ""
-        else:
-            cur += ch
-    if any("..." in p or "…" in p for p in pieces):
+            if depth == 0:
+                take()
+                piece = ""
+            else:
+                piece += " "
+            continue
+        if depth == 1 and ch in ",;|":
+            take()
+            piece, after_bar = "", ch == "|"
+        elif depth >= 1:
+            piece += ch if depth == 1 else " "
+    if "..." in head or "…" in head:
         return None
-    names = {m.group(1) for p in pieces if (m := re.match(r"\s*([A-Za-z_]\w*)\??\s*(?::|$)", p))}
     return names or None
 
 

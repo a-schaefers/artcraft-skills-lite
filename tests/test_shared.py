@@ -21,6 +21,8 @@ class Shared(unittest.TestCase):
         opts, rest = lite.settings(" clip My File.mp4 from=1:05 to=20 title=\"a b\"")
         self.assertEqual(rest.strip(), "clip My File.mp4")
         self.assertEqual(opts, {"from": "1:05", "to": 20, "title": "a b"})
+        opts, rest = lite.settings(" decal text=AMMO 42 at=right fade-in=2")
+        self.assertEqual((rest.strip(), opts), ("decal", {"text": "AMMO 42", "at": "right", "fade-in": 2}))
 
     def test_prose_signatures_give_parameter_names(self):
         self.assertEqual(lite.prose_params("{control?: id, value?: number, values?: {id: n}, ids?: [photo]} — x"),
@@ -28,6 +30,10 @@ class Shared(unittest.TestCase):
         self.assertEqual(lite.prose_params("{path?: file (.jpg/.png) | dir?, ids?}"), {"path", "dir", "ids"})
         self.assertIsNone(lite.prose_params("{kind, ...shape params}"))
         self.assertIsNone(lite.prose_params("{}"))
+        self.assertEqual(lite.prose_params("{text?, name?, position? [x,y], box? (w,h), font?}"),
+                         {"text", "name", "position", "box", "font"})
+        self.assertEqual(lite.prose_params("{layer?, index?} | {layer?, above?: id|null} → {moved}"),
+                         {"layer", "index", "above"})
 
     def test_problems_are_all_collected_with_did_you_mean(self):
         chk = lite.Problems()
