@@ -27,3 +27,14 @@
     (`udim_plane_Plane_BaseColor.1001.png`), but a `.usda`/`.usdc` OUT writes untiled
     `udim_plane_Plane_BaseColor.png` (and Metallic, Normal, Roughness) next to it, over any file of
     that name. A model turns UDIM by itself when its UVs leave tile 1001.
+11. **A .usda/.usdc names its textures after the project, not as export.plan says.** export.plan
+    (and a textures folder) call box.obj's files `mesh_Default_*`, but `box.usda` writes
+    `box_Default_BaseColor.png` (a .tcraft keeps the name of its model). Names are made safe: any
+    character but letters, digits, `.` `-` `_` becomes `_` (`my box.v2` → `my_box.v2`, set
+    `red paint#1` → `red_paint_1`); a `.obj` OUT whose name needed that also gets a hash
+    (`my out#.obj` writes `my_out__fed4eda0.mtl`).
+12. **export.plan lists nothing for `engine maps` before a bake**, though the export then writes
+    `cube_Cube_curvature.png` and six more: which files an export writes is only sure after it ran.
+13. **A smart mask takes no level**: `mask.smart.apply` has only `name` and `layer`, so `level=`
+    would be dropped silently; it works on generators (`effect.add.generator level=`). The tool's
+    word `dirt` means both the generator and the mask dirt_cavities: with `level=` it is the generator.

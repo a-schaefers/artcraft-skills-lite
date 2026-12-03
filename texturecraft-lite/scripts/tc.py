@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -26,19 +27,28 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (App, Failed, Problems, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
-                  guard_outputs, parse_step, plan_lines, read_plan_text, report, resolve, settings)
+from lite import (App, Control, Failed, Problems, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
+                  guard_outputs, parse_step, plan_lines, read_plan_text, report, resolve, settings, step_files)
 
 APP = App("ai.storyteller.texturecraft", "texturecraft-cli")
 STATE = Path(os.environ.get("TEXTURECRAFT_LITE_STATE") or Path.home() / ".cache" / "texturecraft-lite")
-LIVE_PORT = 7901
+LIVE_PORT = 7901  # TextureCraft has no control port of its own (--control PORT); this one is ours
 BUILTINS = ("crate", "sphere", "cube", "rounded_cube", "cylinder", "torus", "plane", "material_ball", "udim_plane")
 MESH_KINDS = (".glb", ".gltf", ".fbx", ".dae", ".usd", ".usda", ".usdc", ".usdz", ".abc", ".obj", ".ply", ".stl")
 MESH_OUT = (".glb", ".obj", ".usda", ".usdc", ".usdz")
 # a .obj/.usda/.usdc export writes these maps per texture set next to the model (.obj also OUT.mtl)
 MESH_MAPS = ("BaseColor", "Roughness", "Metallic", "Normal")
-# commands whose path= is a file they write; every other path=/mesh=/files=[{path}] is a file they read
+# step lines that may not run: OUT's ending decides what is saved
+REFUSE_STEPS = ("file.exportTextures", "file.exportMesh", "file.save", "file.saveAs", "file.saveCopy")
+# commands whose path= is a file they write: guarded like OUT (never an input, an existing one needs --replace)
 WRITE_STEPS = ("brush.preset.save", "material.save", "material.link.saveSource")
+# commands whose path=/mesh=/files=[{path}] is a file they read (the shared check takes "set"/"reimport" for writers)
+READ_STEPS = ("resource.import", "material.load", "brush.preset.load", "bake.highPoly.add", "bake.cage.set",
+              "bake.skew.set", "file.reimportMesh", "file.importMaterialX", "file.new", "file.open",
+              "textureSet.meshMap.import")
+# "export" in the name, yet it only lists the names an export would write
+NO_FILES = ("export.plan",)
+# every other command goes through lite.step_files: one that may write a file is refused
 ENGINES = {"godot": "Godot 4 (ORM)", "unity": "Unity Standard (Metallic Smoothness)",
            "unity-hdrp": "Unity HDRP (Mask Map)", "unreal": "Unreal Engine (Packed)",
            "gltf": "glTF PBR Metal Roughness", "blender": "Blender (Principled BSDF)",
@@ -70,7 +80,7 @@ USAGE = {
     "material": "material NAME [set=NAME]   (names: texturecraft-lite materials)",
     "fill": "fill [color=#rrggbb] [roughness=0-1] [metallic=0-1] [pattern=bricks|tiles|...] [scale=4] "
             "[projection=triplanar] [set=NAME]",
-    "wear": "wear MASK [color=#rrggbb] [roughness=0-1] [metallic=0-1] [level=0-1] [set=NAME]   "
+    "wear": "wear MASK [color=#rrggbb] [roughness=0-1] [metallic=0-1] [level=0-1 (generators only)] [set=NAME]   "
             "(masks: texturecraft-lite masks)",
     "decal": "decal FILE.png|text=WORDS at=front|back|left|right|top|bottom [size=0.4] [color=#rrggbb] [font=NAME] "
              "[rotation=DEG]",
@@ -166,12 +176,13 @@ def _piece_names(piece: str) -> set[str]:
 
 def catalog() -> dict:
     if not _CAT:
-        cmds = {}
+        cmds, docs = {}, {}
         for ln in APP.cli("commands").splitlines():
             ident = ln.split(" ")[0]
             if "." in ident:
                 cmds.setdefault(ident, ln[ln.index("{"):].strip() if "{" in ln else "")
-        _CAT["commands"] = cmds
+                docs.setdefault(ident, " ".join(ln[len(ident):].split()))  # title, signature, description
+        _CAT["commands"], _CAT["docs"] = cmds, docs
         _CAT["materials"] = {m["id"]: m for m in query("material.list")}
         _CAT["masks"] = {m["id"]: m for m in query("mask.smart.list")}
         _CAT["presets"] = [p["name"] for p in query("export.presets")]
@@ -220,21 +231,34 @@ def color(v, where, what, chk):
     return None
 
 
-def check_step(where, ident, params, chk) -> bool:
-    cmds = catalog()["commands"]
-    if ident in ("file.exportTextures", "file.exportMesh", "file.save", "file.saveAs", "file.saveCopy"):
+def check_step(where, ident, params, chk, plan) -> bool:
+    """A `step`/`do` line: its id and parameter names, and the files it touches. The files it reads go
+    into plan.reads (guarded as inputs), the files WRITE_STEPS save into plan.writes (guarded like OUT);
+    any other command that may write a file (lite.step_files) is refused."""
+    cat = catalog()
+    cmds = cat["commands"]
+    if ident in REFUSE_STEPS:
         chk.add(where, f'leave out "{ident}": OUT\'s ending decides what is saved (a folder, .glb, .png, .tcraft)')
         return False
     if ident not in cmds:
         chk.add(where, f'no command "{ident}"{did_you_mean(ident, cmds) or "; look it up: texturecraft-lite commands WORD"}')
         return False
+    if ident not in WRITE_STEPS + READ_STEPS + NO_FILES:
+        files = step_files(ident, params, cat["docs"].get(ident), plan.reads, Path.cwd())
+        if files.writes:
+            chk.add(where, f'leave out "{ident}": {files.writes}; only OUT is saved, and no other file is changed')
+            return False
+        plan.reads += [f for f in files.reads if f not in plan.reads]
     names = signature_names(cmds[ident])
     if names and isinstance(params, dict):
         bad = sorted(set(params) - names)
         for k in bad:  # TextureCraft ignores unknown names silently, so they must be caught here
             chk.add(where, f'{ident} has no parameter "{k}"{did_you_mean(k, names)} '
                            f'(its parameters: {", ".join(sorted(names))})')
-        return not bad
+        if bad:
+            return False
+    if ident in WRITE_STEPS + READ_STEPS:
+        known_files(where, ident, params, plan, chk)
     return True
 
 
@@ -387,9 +411,8 @@ def compile_plan(plan: Plan, info: dict, chk: Problems) -> list[dict]:
                 plan.reads.append(p)
         elif word == "step":
             s = parse_step(where, arg, chk)
-            if s and check_step(where, s["id"], s["params"], chk):
+            if s and check_step(where, s["id"], s["params"], chk, plan):
                 steps.append({"_where": where, "id": s["id"], "params": s["params"]})
-                step_files(where, s["id"], s["params"], plan, chk)
     return steps
 
 
@@ -400,9 +423,9 @@ def find(name: str, base: Path, what: str) -> Path:
     return resolve(name, base, what)
 
 
-def step_files(where, ident: str, params, plan: Plan, chk: Problems) -> None:
-    """The files a step line reads or writes (path=, mesh=, files=[{path}]), as the app sees them:
-    relative to the folder the tool runs in. Other shapes are left for the app to refuse."""
+def known_files(where, ident: str, params, plan: Plan, chk: Problems) -> None:
+    """The files a READ_STEPS/WRITE_STEPS line reads or writes (path=, mesh=, files=[{path}]), as the app
+    sees them: relative to the folder the tool runs in. Other shapes are left for the app to refuse."""
     if not isinstance(params, dict):
         return
     names = [params.get("path"), params.get("mesh")]
@@ -428,7 +451,10 @@ def fill_layer(where, word, arg, opts, sets, add, chk):
         if not arg:
             chk.add(where, f"which wear? usage: {USAGE['wear']}")
             return
-        arg = WEAR_ALIASES.get(arg.lower(), arg)
+        # level= asks for a generator: `wear dirt level=0.3` is the dirt generator, though `wear dirt`
+        # alone is short for the smart mask dirt_cavities (WEAR_ALIASES)
+        gen = next((g for g in GENERATORS if g.lower() == arg.lower()), None) if "level" in opts else None
+        arg = gen or WEAR_ALIASES.get(arg.lower(), arg)
         if arg in GENERATORS:
             mask = ("generator", arg)
         elif mid := by_name(arg, cat["masks"]):
@@ -461,6 +487,10 @@ def fill_layer(where, word, arg, opts, sets, add, chk):
         return
     level = opts.get("level")
     if level is not None and num(level, where, "level", chk, 0, 1) is None:
+        return
+    if level is not None and mask and mask[0] == "smart":  # mask.smart.apply takes no level: it would be dropped
+        chk.add(where, f'level= works with the generators ({", ".join(GENERATORS)}), not with the smart mask '
+                       f'"{mask[1]}", which has its own amount: leave level= out, or use e.g. wear edgeWear level=0.3')
         return
     name = (mask[1] if mask else pattern or "Fill").replace("_", " ").title()
     for i in sets:
@@ -616,10 +646,27 @@ def set_prefixes(src: str, planned: list | None = None) -> list[str]:
     return starts
 
 
+def safe_name(name: str) -> str:
+    """A name as TextureCraft spells it in the files it writes: every character but A-Z a-z 0-9 . - _ becomes _
+    (`my box.v2` -> `my_box.v2`, set `red paint#1` -> `red_paint_1`)."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
+def project_name(src: str, info: dict) -> str:
+    """The project's name, which a .usda/.usdc export starts its textures with (`box_Default_BaseColor.png`
+    for box.obj; a .tcraft keeps the name of the model it was made from); a textures folder uses
+    another name (export.plan's)."""
+    if src.startswith("builtin:"):
+        return src.removeprefix("builtin:")
+    return str((info.get("raw") or {}).get("project") or Path(src).stem)
+
+
 def planned_files(plan: Plan, info: dict, dst: Path, kind: str) -> tuple[list[Path], Path | None, list[str]]:
-    """Every file `make` will write, known before it runs: (files, folder, name starts). The maps a
-    preset writes depend on what the layers fill in (an empty emission map is left out), so besides
-    the planned files, anything in `folder` whose name has one of the starts is the export's."""
+    """Every file `make` will write, as far as it can be known before it runs: (files, folder, name starts).
+    The maps a preset writes depend on what the layers fill in (an empty emission map is left out, the
+    baked "maps" are not known before the bake), so besides the planned files, anything in `folder` whose
+    name has one of the starts is the export's. The export itself goes to a scratch folder and every file
+    it really wrote is checked again before it is moved into place (move_outputs)."""
     files, folder, starts = [dst, *plan.writes], None, []
     try:
         if kind == "textures":
@@ -628,13 +675,17 @@ def planned_files(plan: Plan, info: dict, dst: Path, kind: str) -> tuple[list[Pa
                 p["size"] = plan.size
             planned = tc_json("run", plan.mesh, "export.plan", json.dumps(p))
             files += [dst / x["file"] for x in planned]
-            folder, starts = dst, set_prefixes(plan.mesh, planned)
+            folder, starts = dst, set_prefixes(plan.mesh, planned) or set_prefixes(plan.mesh)
         elif dst.suffix.lower() == ".obj":
-            folder, starts = dst.parent, [f"{dst.stem}_{s}_" for s in info["sets"]]
-            files += [dst.with_suffix(".mtl")] + [folder / f"{dst.stem}_{s}_{m}.png"
-                                                  for s in info["sets"] for m in MESH_MAPS]
+            folder = dst.parent
+            if safe_name(dst.stem) == dst.stem:
+                starts = [f"{dst.stem}_{safe_name(s)}_" for s in info["sets"]]
+                files += [dst.with_suffix(".mtl")] + [folder / f"{pre}{m}.png" for pre in starts for m in MESH_MAPS]
+            else:  # TextureCraft adds a hash to an OUT name it has to change (`my_out__fed4eda0.mtl`)
+                starts = [safe_name(dst.stem) + "_"]
         elif dst.suffix.lower() in (".usda", ".usdc"):
-            folder, starts = dst.parent, set_prefixes(plan.mesh)
+            folder, name = dst.parent, safe_name(project_name(plan.mesh, info))
+            starts = [f"{name}_{safe_name(s)}_" for s in info["sets"]]
             files += [folder / f"{pre}{m}.png" for pre in starts for m in MESH_MAPS]
     except Failed as e:
         fail(f"can't tell which files the export writes: {e}")
@@ -645,13 +696,33 @@ def guard(plan: Plan, info: dict, dst: Path, kind: str) -> None:
     """Before anything is written: no file the job writes is one it reads (even with --replace),
     and an existing one needs --replace."""
     files, folder, starts = planned_files(plan, info, dst, kind)
-    reads = plan.reads + inputs_of_project(info)
+    reads = all_reads(plan, info)
     for i in reads:
         if folder and i.parent == folder and i not in files and (pre := next(
                 (s for s in starts if i.name.startswith(s)), None)):
             fail(f"{i} is one of the input files, and OUT writes {pre}* files beside it: "
                  "pick a new name or folder, inputs are never overwritten")
     guard_outputs(files, reads)
+
+
+def all_reads(plan: Plan, info: dict) -> list[Path]:
+    return plan.reads + inputs_of_project(info)
+
+
+def move_outputs(scratch: Path, final: Path, reads: list[Path]) -> dict[Path, Path]:
+    """Every file the export really wrote in `scratch` -> the same name in `final`, checked first: none is
+    a file the plan reads (even with --replace), an existing one needs --replace. Nothing is moved when
+    one fails. Returns {scratch file: where it went}."""
+    made = {f: final / f.relative_to(scratch) for f in sorted(scratch.rglob("*")) if f.is_file()}
+    try:
+        guard_outputs(list(made.values()), reads)
+    except SystemExit:
+        print("nothing was saved; pick a new OUT name or folder and run again.")
+        raise
+    for src, to in made.items():
+        to.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(src, to)
+    return made
 
 
 def inputs_of_project(info: dict) -> list[Path]:
@@ -675,41 +746,53 @@ def cmd_make(plan_arg: str, out: str) -> None:
     plan, info, steps = load(plan_arg)
     dst, kind = out_kind(out, plan)
     guard(plan, info, dst, kind)
-    extra = []
-    if kind == "textures":
-        p = {"dir": str(dst), "preset": ENGINES[plan.engine], "ts": "all", "format": plan.format}
-        if plan.size:
-            p["size"] = plan.size
-        extra.append({"_where": "saving", "id": "file.exportTextures", "params": p})
-    elif kind == "mesh":
-        extra.append({"_where": "saving", "id": "file.exportMesh", "params": {"path": str(dst)}})
-    save = str(dst) if kind == "project" else None
-    tmp_proj = None
-    if kind == "preview":
-        tmp_proj = tmpdir() / f"preview-{os.getpid()}.tcraft"
-        save = str(tmp_proj)
-    t0 = time.time()
-    res = run_batch(plan.mesh, steps + extra, save)
-    took = time.time() - t0
-    if kind == "textures":
-        files = res[-1].get("files", []) if res else []
-        missing = [f for f in files if not Path(f).exists()]
-        if not files or missing:
-            fail(f"TextureCraft reported success but these files are missing: {missing or 'all'}")
-        print(f"saved {len(files)} textures in {dst} ({ENGINES[plan.engine]}, {took:.1f} s):")
-        for f in files:
-            print(f"  {Path(f).name} ({Path(f).stat().st_size // 1024} KB)")
-        for w in res[-1].get("warnings", []):
-            print(f"warning: {w}")
-    elif kind == "mesh":
-        if not dst.exists():
-            fail(f"TextureCraft reported success but {dst} is not there")
-        print(f"saved {dst} ({dst.stat().st_size // 1024} KB, textures inside or next to it)")
-    elif kind == "project":
+    extra, scratch = [], None
+    if kind in ("textures", "mesh"):
+        # the export goes to a hidden folder beside OUT, and its files are checked before they are moved:
+        # names TextureCraft picks (baked maps, a project's name, a hashed .obj name) can't all be foreseen
+        scratch = dst.parent / f".{dst.name}.part-{os.getpid()}"
+        scratch.mkdir(parents=True, exist_ok=True)
+    try:
+        if kind == "textures":
+            p = {"dir": str(scratch), "preset": ENGINES[plan.engine], "ts": "all", "format": plan.format}
+            if plan.size:
+                p["size"] = plan.size
+            extra.append({"_where": "saving", "id": "file.exportTextures", "params": p})
+        elif kind == "mesh":
+            extra.append({"_where": "saving", "id": "file.exportMesh", "params": {"path": str(scratch / dst.name)}})
+        save = str(dst) if kind == "project" else None
+        tmp_proj = None
+        if kind == "preview":
+            tmp_proj = tmpdir() / f"preview-{os.getpid()}.tcraft"
+            save = str(tmp_proj)
+        t0 = time.time()
+        res = run_batch(plan.mesh, steps + extra, save)
+        took = time.time() - t0
+        if kind == "textures":
+            files = res[-1].get("files", []) if res else []
+            missing = [f for f in files if not Path(f).exists()]
+            if not files or missing:
+                fail(f"TextureCraft reported success but these files are missing: {missing or 'all'}")
+            moved = move_outputs(scratch, dst, all_reads(plan, info))
+            files = [moved.get(Path(f).resolve(), Path(f)) for f in files]
+            print(f"saved {len(files)} textures in {dst} ({ENGINES[plan.engine]}, {took:.1f} s):")
+            for f in files:
+                print(f"  {f.name} ({f.stat().st_size // 1024} KB)")
+            for w in res[-1].get("warnings", []):
+                print(f"warning: {w}")
+        elif kind == "mesh":
+            if not (scratch / dst.name).exists():
+                fail(f"TextureCraft reported success but {dst} is not there")
+            move_outputs(scratch, dst.parent, all_reads(plan, info))
+            print(f"saved {dst} ({dst.stat().st_size // 1024} KB, textures inside or next to it)")
+    finally:
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
+    if kind == "project":
         if not dst.exists():
             fail(f"TextureCraft reported success but {dst} is not there")
         print(f"saved {dst} ({dst.stat().st_size // (1024 * 1024)} MB; open it in TextureCraft)")
-    else:
+    elif kind == "preview":
         try:
             render_to(str(tmp_proj), dst, plan.camera)
         finally:
@@ -914,6 +997,8 @@ def cmd_start(f: str | None, port: int) -> None:
         return
     except (OSError, ValueError, KeyError):
         pass
+    if Control.port_open(port):  # another program (or another TextureCraft) answers there: never drive it
+        fail(f"port {port} is busy: pick another with --port N")
     extra = [model_arg(f).removeprefix("builtin:")] if f and not f.startswith("builtin:") and f not in BUILTINS \
         else []
     STATE.mkdir(parents=True, exist_ok=True)
@@ -963,11 +1048,12 @@ def cmd_show(plan_arg: str) -> None:
 
 
 def cmd_do(ident: str, rest: list[str]) -> None:
-    chk = Problems()
+    chk, plan = Problems(), Plan()
     s = parse_step("do", " ".join([ident, *rest]), chk)
     if s:
-        check_step("do", s["id"], s["params"], chk)
+        check_step("do", s["id"], s["params"], chk, plan)
     report(chk, then="run")
+    guard_outputs(plan.writes, plan.reads)  # a file it saves (material.save path=): an existing one needs --replace
     try:
         print(json.dumps(LiveApp().run(s["id"], s["params"]))[:2000])
     except Failed as e:

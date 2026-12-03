@@ -8,6 +8,7 @@ built-ins (the crate has three texture sets: Crate, Lid, Handle) and a 12-triang
 """
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -217,6 +218,141 @@ class Headless(unittest.TestCase):
         self.assertNotIn("Traceback", r.stdout + r.stderr)
         self.assertIn("line 2: decal: can't use the file name", r.stdout)
 
+    def test_usd_textures_are_named_after_the_project_and_guarded(self):
+        """A .usda/.usdc writes its textures after the project's name (box.obj -> box_Default_BaseColor.png;
+        `my box.obj` -> my_box_Default_...; a .tcraft keeps the name of the model it came from), not after
+        export.plan's `mesh_Default_`: an input decal of that name beside OUT is never overwritten."""
+        box = self.tmp / "box.obj"
+        box_obj(box)
+        side = self.tmp / "box_Default_BaseColor.png"
+        shutil.copy(FIGURE, side)
+        r = tc("make", f"mesh {box} resolution=256\ndecal {side} at=front", self.tmp / "out.usda", "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{side} is one of the input files", r.stdout)
+        odd = self.tmp / "my box.obj"
+        box_obj(odd)
+        normal = self.tmp / "my_box_Default_Normal.png"
+        shutil.copy(FIGURE, normal)
+        r = tc("make", f'mesh "{odd}" resolution=256\ndecal {normal} at=front', self.tmp / "out.usdc", "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{normal} is one of the input files", r.stdout)
+        proj = self.tmp / "p.tcraft"
+        self.assertEqual(tc("make", f"mesh {box} resolution=256", proj).returncode, 0)
+        r = tc("make", f"mesh {proj}\ndecal {side} at=front", self.tmp / "out.usda", "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{side} is one of the input files", r.stdout)
+        self.assertEqual(side.read_bytes(), FIGURE.read_bytes())
+        self.assertEqual(normal.read_bytes(), FIGURE.read_bytes())
+        self.assertFalse((self.tmp / "out.usda").exists())
+        self.assertFalse((self.tmp / "out.usdc").exists())
+        sub = self.tmp / "sub"  # the plain job still works, with a raw step from the recipes
+        sub.mkdir()
+        r = tc("make", f"mesh {box} resolution=256\nfill color=#2050c0\nstep layer.blend opacity=0.5", sub / "out.usda")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(sorted(f.name for f in sub.iterdir()),
+                         ["box_Default_BaseColor.png", "box_Default_Metallic.png", "box_Default_Normal.png",
+                          "box_Default_Roughness.png", "out.usda"])
+        self.assertIn("@./box_Default_BaseColor.png@", (sub / "out.usda").read_text())
+        self.assertIn(f"{sub / 'box_Default_BaseColor.png'} already exists",  # beside OUT: needs --replace
+                      tc("make", f"mesh {box} resolution=256", sub / "two.usda").stdout)
+
+    def test_files_only_known_after_the_run_are_checked_before_they_are_moved(self):
+        """Baked maps (`engine maps`: export.plan lists none before the bake) and names a step changes
+        (file.new loads another model) are known only once the export ran: it goes to a scratch folder
+        and every file is checked against the inputs before anything is moved into place."""
+        tex = self.tmp / "tex"
+        tex.mkdir()
+        inside = tex / "cube_Cube_curvature.png"
+        shutil.copy(FIGURE, inside)
+        r = tc("make", f"mesh cube resolution=256\nbake resolution=256\ndecal {inside} at=front\nengine maps",
+               tex, "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{inside} is one of the input files", r.stdout)
+        self.assertEqual(inside.read_bytes(), FIGURE.read_bytes())
+        maps = self.tmp / "maps"
+        r = tc("make", "mesh cube resolution=256\nbake resolution=256\nengine maps", maps)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("cube_Cube_curvature.png", r.stdout)
+        self.assertTrue((maps / "cube_Cube_curvature.png").exists())
+        box, other = self.tmp / "box.obj", self.tmp / "other.obj"
+        box_obj(box)
+        box_obj(other)
+        side = self.tmp / "other_Default_BaseColor.png"  # what the export writes after file.new loads other.obj
+        shutil.copy(FIGURE, side)
+        r = tc("make", f"mesh {box} resolution=256\ndecal {side} at=front\nstep file.new mesh={other} resolution=256",
+               self.tmp / "out.usda", "--replace")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{side} is one of the input files", r.stdout)
+        self.assertIn("nothing was saved", r.stdout)
+        self.assertEqual(side.read_bytes(), FIGURE.read_bytes())
+        self.assertFalse((self.tmp / "out.usda").exists())
+        self.assertEqual([f.name for f in self.tmp.iterdir() if ".part-" in f.name], [], "scratch left behind")
+
+    def test_level_is_for_generators_not_smart_masks(self):
+        r = tc("check", "mesh crate\nwear rust_leaks level=0.2")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('line 2: level= works with the generators (edgeWear, dirt, thinAreas, curvature, '
+                      'ambientOcclusion, position, direction), not with the smart mask "rust_leaks"', r.stdout)
+        self.assertIn("ok: ", tc("check", "mesh crate\nwear edgeWear level=0.3").stdout)
+        # every generator the message (and `masks`) lists takes level=, dirt too, though `wear dirt` alone
+        # is short for the smart mask dirt_cavities
+        sys.path.insert(0, str(TC.parent))
+        import tc as tool
+        for gen in ("dirt", "Dirt", "edgeWear"):
+            _, _, steps = tool.load(f"mesh crate\nwear {gen} level=0.2")
+            gens = [s["params"] for s in steps if s["id"] == "effect.add.generator"]
+            self.assertEqual(gens[0], {"generator": gen if gen != "Dirt" else "dirt", "level": 0.2}, gen)
+            self.assertFalse(any(s["id"] == "mask.smart.apply" for s in steps), gen)
+        _, _, steps = tool.load("mesh crate\nwear dirt")
+        self.assertIn({"name": "dirt_cavities"}, [s["params"] for s in steps if s["id"] == "mask.smart.apply"])
+
+    def test_steps_that_write_files_are_refused_or_guarded(self):
+        """Raw steps go through lite.step_files: a writer the tool doesn't know is refused, the files a
+        reading step names are inputs, and the files WRITE_STEPS save are guarded like OUT, live `do` too."""
+        kept = self.tmp / "kept.tcbrush"
+        kept.write_text("mine")
+        env = {"TEXTURECRAFT_LITE_STATE": str(self.tmp / "state")}  # no app is started: the checks come first
+        r = tc("do", "brush.preset.save", f"path={kept}", env=env)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{kept} already exists", r.stdout)
+        self.assertEqual(kept.read_text(), "mine")
+        self.assertIn("the app is not started", tc("do", "brush.preset.save", f"path={self.tmp / 'new.tcbrush'}",
+                                                   env=env).stdout)
+        box = self.tmp / "box.obj"
+        box_obj(box)
+        logo = self.tmp / "logo.png"
+        shutil.copy(FIGURE, logo)
+        r = tc("check", f"mesh cube\nstep layer.blend opacity=0.5\nstep bake.cage.set path={box}\n"
+                        f"step resource.import path={logo}\nstep export.plan preset=Separate")
+        self.assertEqual(r.returncode, 0, r.stdout)  # readers the shared check would take for writers pass
+        sys.path.insert(0, str(TC.parent))  # a writer missing from every list of the tool is still refused
+        import tc as tool
+        tool._CAT.update(commands={"file.exportMaterialX": "{path}"},
+                         docs={"file.exportMaterialX": "Export MaterialX {path}"})
+        chk = lite.Problems()
+        self.assertFalse(tool.check_step("line 2", "file.exportMaterialX", {"path": str(self.tmp / "m.mtlx")}, chk,
+                                         tool.Plan()))
+        self.assertEqual(chk.items, ['line 2: leave out "file.exportMaterialX": it writes files (its name says '
+                                     '"exportMaterialX"); only OUT is saved, and no other file is changed'])
+
+    def test_start_refuses_a_busy_port(self):
+        """Something already listens on the port: start must not launch TextureCraft there (it would take
+        the other program for the app and send it the token). A stand-in flatpak records a launch."""
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        (fake / "flatpak").write_text(f"#!/bin/sh\ntouch {self.tmp / 'launched'}\n")
+        (fake / "flatpak").chmod(0o755)
+        busy = socket.socket()
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(4)
+        self.addCleanup(busy.close)
+        port = busy.getsockname()[1]
+        r = tc("start", "--port", port, env={"PATH": f"{fake}:{os.environ['PATH']}",
+                                             "TEXTURECRAFT_LITE_STATE": str(self.tmp / "state")})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"port {port} is busy: pick another with --port N", r.stdout)
+        self.assertFalse((self.tmp / "launched").exists())
+
     def test_lookups(self):
         self.assertIn("steel_painted_rust", tc("materials", "steel").stdout)
         self.assertIn("edge_wear", tc("masks").stdout)
@@ -233,7 +369,8 @@ class Live(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="tc-live-"))
         env = {"TEXTURECRAFT_LITE_STATE": str(tmp / "state")}  # never the user's own app
         try:
-            self.assertEqual(tc("start", "crate", "--port", "7901", env=env).returncode, 0)
+            # its own port: not tc's default 7901 (a user's live app) nor any app's usual 7979
+            self.assertEqual(tc("start", "crate", "--port", "7983", env=env).returncode, 0)
             r = tc("show", "material wood_weathered\ndecal text=LIVE at=front", env=env)
             self.assertIn("applied to the open project (Crate, Lid, Handle)", r.stdout)
             r = tc("shot", tmp / "shot.png", env=env)
