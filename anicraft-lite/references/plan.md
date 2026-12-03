@@ -93,5 +93,7 @@ drawings. `frame end` returns to normal objects (in front of the frames).
 ## Any AniCraft command
 
 `step ID key=value ...` or `step ID {json}`: parameter names are checked against
-`anicraft-lite params ID`. Saving/exporting steps are refused (OUT decides). Coordinates
-in AniCraft commands are top-left based and frame numbers inside them start at 0.
+`anicraft-lite params ID`. Saving/exporting steps are refused (OUT decides), and so is any
+step that would write or change another file (`swatch.export`, `macro.save`,
+`file.autosave`...). Coordinates in AniCraft commands are top-left based and frame
+numbers inside them start at 0.

@@ -6,14 +6,19 @@
 Skipped entirely when the Flatpak ai.storyteller.anicraft isn't installed.
 Every test keeps its own ANICRAFT_LITE_STATE, so nothing touches ~/.cache or the user's app.
 """
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 AC = ROOT / "anicraft-lite" / "scripts" / "ac.py"
@@ -106,6 +111,52 @@ class Headless(unittest.TestCase):
         self.assertAlmostEqual(red_centre(out / "frame_00002.png")[0], 48, delta=2)
         self.assertAlmostEqual(red_centre(out / "frame_00003.png")[0], 48, delta=2)  # kept frame 2
         self.assertIn("transparent", self.ac("look", out, 1).stdout)
+
+    def test_replacing_a_frames_folder_leaves_only_the_new_frames(self):
+        out = self.tmp / "frames"
+        four = "stage 64x64 fps=8 frames=4\ncircle 10 color=#ff0000\nmove to=50,32 frames=1-4"
+        self.assertEqual(self.ac("make", four, str(out) + "/").returncode, 0)
+        self.assertEqual(len(list(out.glob("frame_*.png"))), 4)
+        (out / "notes.txt").write_text("mine")  # not one of the tool's frames: kept
+        r = self.ac("make", four.replace("frames=4", "frames=2").replace("1-4", "1-2"), out, "--replace")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("2 PNG frames: frame_00001.png, frame_00002.png)", r.stdout)
+        self.assertEqual(sorted(f.name for f in out.glob("frame_*.png")), ["frame_00001.png", "frame_00002.png"])
+        self.assertEqual((out / "notes.txt").read_text(), "mine")
+
+    def test_raw_steps_that_write_files_are_refused(self):
+        sw, mac = self.tmp / "sw.json", self.tmp / "macros"
+        mac.mkdir()
+        plan = (f"stage 64x64 frames=2\nstep swatch.export path={sw}\n"
+                f"step macro.rename folder={mac} name=a to=b\nstep file.autosave dir={mac}\n")
+        r = self.ac("make", plan, self.tmp / "a.gif")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('line 2: leave out "swatch.export": it writes files (its name says "export"); '
+                      "only OUT is saved, and no other file is changed", r.stdout)
+        self.assertIn('line 3: leave out "macro.rename": it changes files or settings outside the animation', r.stdout)
+        self.assertIn('line 4: leave out "file.autosave": dir=', r.stdout)
+        self.assertFalse(sw.exists())
+        self.assertFalse((self.tmp / "a.gif").exists())
+        r = self.ac("do", "swatch.export", f"path={sw}")  # the open app too, checked before connecting
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('leave out "swatch.export": it writes files', r.stdout)
+        self.assertNotIn("not started", r.stdout)
+        self.assertIn("save the open document with: anicraft-lite save OUT.anicraft",
+                      self.ac("do", "file.save_as", f"path={self.tmp / 'x.anicraft'}").stdout)
+        # a reading step's existing file is an input, whatever its key (folder=, not only path=)
+        frames = self.tmp / "frames"
+        frames.mkdir()
+        (frames / "frame_00001.png").write_bytes(FIGURE.read_bytes())
+        r = self.ac("make", f"stage 64x64 frames=2\nstep macro.list folder={frames}", frames, "--replace")
+        self.assertIn(f"{frames} is one of the input files", r.stdout)
+        # a normal raw step still draws
+        out = self.tmp / "r.gif"
+        r = self.ac("make", "stage 64x64 frames=2\nstep draw.rect x=22 y=22 w=20 h=20 fill=#ff0000", out)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.ac("frame", out, 1, self.tmp / "r1.png")
+        cx, cy = red_centre(self.tmp / "r1.png")
+        self.assertAlmostEqual(cx, 32, delta=2)
+        self.assertAlmostEqual(cy, 32, delta=2)
 
     def test_every_output_kind(self):
         for name in ("a.webp", "a.apng", "a.mp4", "a.svg", "a.json", "a.anicraft"):
@@ -288,6 +339,93 @@ class Headless(unittest.TestCase):
         self.assertIn("sprite sheet", self.ac("formats").stdout)
         self.assertIn("motion.set_key", self.ac("params", "motion.set_key").stdout)
         self.assertIn("tween", self.ac("guide", "motion", "tween").stdout.lower())
+
+
+def load_ac():
+    """ac.py imported in this process (no app is run: the tests below replace subprocess.Popen)."""
+    spec = importlib.util.spec_from_file_location("ac_under_test", AC)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Fake:
+    """Stands in for subprocess.Popen: records each command line and its environment, never runs it.
+    listen=PORT makes the 'app' open that port, as the started window would."""
+
+    def __init__(self, listen: int | None = None):
+        self.calls, self.listen, self.socks = [], listen, []
+
+    def __call__(self, cmd, *a, **kw):
+        self.calls.append((list(cmd), dict(kw.get("env") or os.environ)))
+        if self.listen is None:
+            raise RuntimeError("stop here")
+        s = socket.socket()
+        s.bind(("127.0.0.1", self.listen))
+        s.listen()
+        self.socks.append(s)
+        return mock.Mock(pid=999999)
+
+    def close(self):
+        for s in self.socks:
+            s.close()
+
+
+class LiveWithoutTheApp(unittest.TestCase):
+    """The live commands' launch lines, checked without opening anything."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ac-nolive-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.ac = load_ac()
+        self.ac.STATE = self.tmp / "state"
+        self.doc = self.tmp / "d.anicraft"
+        self.doc.write_text("")  # never opened: Popen is fake
+        self.out = io.StringIO()
+
+    def start(self, port: int, fake: Fake):
+        with mock.patch("subprocess.Popen", fake), mock.patch.dict(os.environ), \
+                contextlib.redirect_stdout(self.out):
+            self.ac.cmd_start(str(self.doc), port)
+
+    def test_the_control_token_is_never_on_a_command_line(self):
+        port = free_port()
+        fake = Fake(listen=port)
+        self.addCleanup(fake.close)
+        self.start(port, fake)
+        token = json.loads((self.ac.STATE / "state.json").read_text())["token"]
+        (cmd, env), = fake.calls
+        self.assertFalse([a for a in cmd if token in a], cmd)  # ps shows argv to every user
+        self.assertEqual(env["ANICRAFT_CONTROL_TOKEN"], token)
+        self.assertEqual(cmd[-2:], ["--control", str(port)])
+        bridge = Fake()
+        with mock.patch("subprocess.Popen", bridge), mock.patch.dict(os.environ):
+            with self.assertRaises(RuntimeError):
+                self.ac.Live()
+        (cmd, env), = bridge.calls
+        self.assertFalse([a for a in cmd if token in a], cmd)
+        self.assertEqual(env["ANICRAFT_CONTROL_TOKEN"], token)
+        self.assertIn("--bridge", cmd)
+
+    def test_start_refuses_a_busy_port(self):
+        port = free_port()
+        other = socket.socket()  # another program listening there
+        other.bind(("127.0.0.1", port))
+        other.listen()
+        self.addCleanup(other.close)
+        fake = Fake(listen=None)
+        with self.assertRaises(SystemExit) as e:
+            self.start(port, fake)
+        self.assertEqual(e.exception.code, 1)
+        self.assertIn(f"error: port {port} is busy: pick another with --port N", self.out.getvalue())
+        self.assertEqual(fake.calls, [])  # nothing launched
+        self.assertFalse((self.ac.STATE / "state.json").exists())
 
 
 @unittest.skipUnless(have_app() and os.environ.get("AC_LIVE"), "set AC_LIVE=1 to open AniCraft")

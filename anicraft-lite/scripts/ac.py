@@ -25,13 +25,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
-                  fail, fmt, guard_outputs, parse_step, plan_lines, png_alpha, read_plan_text, refuse_existing,
-                  report, resolve, settings, sheet)
+from lite import (SANDBOX, App, Failed, Problems, check_steps, command_doc, decode_png, describe,  # noqa: E402
+                  did_you_mean, encode_png, fail, fmt, guard_outputs, parse_step, plan_lines, png_alpha,
+                  read_plan_text, refuse_existing, report, resolve, settings, sheet, step_files)
 
 APP = App("ai.storyteller.anicraft", "anicraft-cli")
 STATE = Path(os.environ.get("ANICRAFT_LITE_STATE") or Path.home() / ".cache" / "anicraft-lite")
 LIVE_PORT = 9881  # not AniCraft's usual 9878, so the user's own open app is never driven
+TOKEN_ENV = "ANICRAFT_CONTROL_TOKEN"  # flatpak passes the environment in; never on a command line (ps shows it)
+SAVING = ("file.export", "file.save", "file.publish")  # OUT's ending decides how it is saved
+OUTSIDE = ("desktop.integrate", "desktop.remove", "plugin.install", "plugin.remove", "macro.save", "macro.rename",
+           "macro.move", "macro.delete", "macro.import", "prefs.recent_pin", "prefs.recent_remove", "prefs.recent_clear",
+           "file.delete_template", "file.discard_recovery", "brush.preset_import", "filter.preset_import")
 OUTS = {".gif": "gif", ".webp": "webp", ".apng": "apng", ".png": "sprite-sheet", ".mp4": "video", ".webm": "video",
         ".svg": "svg", ".json": "lottie", ".html": "html", ".anicraft": "document"}
 PICTURES = (".png", ".jpg", ".jpeg", ".svg")
@@ -181,20 +186,32 @@ def image_size(p: Path):
 
 # ---------- the plan ----------
 
-def step_files(params: dict, base: Path) -> list[Path]:
-    """The existing files a raw step names (path=, paths=, dir=): inputs OUT must never replace.
-    AniCraft reads a relative name from the folder the command runs in, so it counts there and in
-    the plan's folder (where `image` lines look first)."""
-    found = []
-    for k in ("path", "paths", "dir"):
-        v = params.get(k) if isinstance(params, dict) else None
-        for name in (v if isinstance(v, list) else [v]):
-            if isinstance(name, str) and name:
-                f = Path(os.path.expanduser(name))
-                for g in ([f] if f.is_absolute() else [Path.cwd() / f, base / f]):
-                    if g.exists():
-                        found.append(g.resolve())
-    return found
+def check_raw(s: dict, chk: Problems, inputs: list, base: Path, live: bool = False) -> bool:
+    """A raw `step`/`do` command: its id and params (lite's check_steps), refusing any step that may
+    write or change a file (lite's step_files) and AniCraft commands that change files or settings
+    outside the animation. The existing files reading steps name join `inputs` (OUT never replaces
+    them): AniCraft reads a relative name from the folder the command runs in, so they count there
+    and in the plan's folder (where `image` lines look first). True when the step is fine."""
+    before, ident = len(chk.items), s["id"]
+    if ident.startswith(SAVING):
+        chk.add(s["_where"], f'leave out "{ident}": ' + ("save the open document with: anicraft-lite save OUT.anicraft"
+                                                         if live else "OUT's ending decides how it is saved"))
+    elif ident in ("file.new", "file.open") and not live:
+        chk.add(s["_where"], f'leave out "{ident}": OUT\'s ending decides how it is saved')
+    elif ident in OUTSIDE:
+        chk.add(s["_where"], f'leave out "{ident}": it changes files or settings outside the animation (saved '
+                             "commands, presets, plug-ins, the recent list, the desktop launcher); "
+                             + ("only the open document is changed" if live
+                                else "only OUT is saved, and no other file is changed"))
+    else:
+        check_steps([s], commands(), chk, lookup="anicraft-lite commands WORD", inputs=inputs, base=Path.cwd(),
+                    refuse_writes=True)
+    if len(chk.items) > before:
+        return False
+    if base != Path.cwd():
+        inputs.extend(f for f in step_files(ident, s["params"], command_doc(commands().get(ident)), base=base).reads
+                      if f not in inputs)
+    return True
 
 
 def write_png(dst: Path, data: bytes) -> None:
@@ -239,14 +256,8 @@ class Plan:
             word, arg = word.lower(), arg.strip()
             if word in ("step", "steps"):
                 s = parse_step(where, line.partition(" ")[2], chk)
-                if s:
-                    if s["id"].startswith(("file.export", "file.save", "file.publish")) or s["id"] in ("file.new",
-                                                                                                  "file.open"):
-                        chk.add(where, f'leave out "{s["id"]}": OUT\'s ending decides how it is saved')
-                    else:
-                        check_steps([s], commands(), chk, lookup="anicraft-lite commands WORD")
-                        self.blocks.append(("step", s))
-                        self.inputs += step_files(s["params"], base)
+                if s and check_raw(s, chk, self.inputs, base):
+                    self.blocks.append(("step", s))
                 continue
             if word == "stage":
                 self.stage(where, arg, opts)
@@ -900,6 +911,12 @@ def targets(dst: Path, kind: str, frames: int, inputs) -> list[Path]:
     return [dst]
 
 
+def own_frames(folder: Path) -> list[Path]:
+    """The frame_00001.png ... files a folder export writes (and a --replace removes first): nothing else."""
+    return sorted(f for f in folder.glob("frame_*.png") if re.fullmatch(r"frame_\d+\.png", f.name)
+                  and (f.is_symlink() or f.is_file()))  # a link goes, not what it points to
+
+
 def picture_inputs(name: str) -> list[Path]:
     """What frame/sheet read: the saved file, or a folder and the PNG frames in it."""
     p = Path(name).expanduser().resolve()
@@ -923,6 +940,8 @@ def export(doc: Path, dst: Path, kind: str, output: dict, bg: bool, frames: int,
         opts["background"] = bg
     if kind == "png-sequence":
         dst.mkdir(exist_ok=True)
+        for old in own_frames(dst):  # only with --replace (guard_outputs refused a busy folder otherwise)
+            old.unlink()
     args = ["export", str(doc), "--format", kind, "--out", str(dst), "--overwrite", "yes"]
     if last and kind not in ("svg",):  # loop=true: the extra copy of frame 1 is not saved
         args += ["--from", "1", "--to", str(last)]
@@ -930,7 +949,7 @@ def export(doc: Path, dst: Path, kind: str, output: dict, bg: bool, frames: int,
         args += ["--options", json.dumps(opts)]
     res = json.loads(APP.cli(*args) or "{}")
     if kind == "png-sequence":
-        names = sorted(f.name for f in dst.glob("frame_*.png"))
+        names = sorted(f.name for f in own_frames(dst))
         listed = ", ".join(names) if len(names) <= 12 else f"{names[0]}, {names[1]} ... {names[-1]}"
         return f"{len(names)} PNG frames: {listed}"
     if not dst.exists():
@@ -1248,8 +1267,31 @@ def cmd_guide(words: list[str]) -> None:
 
 # ---------- the open app ----------
 
+def app_cmd(extra: list[str], port: int) -> list[str]:
+    """The window with remote control. No token here: it goes in the environment (TOKEN_ENV)."""
+    return ["flatpak", "run", *SANDBOX, APP.id, *extra, "--control", str(port)]
+
+
+def bridge_cmd(port: int, write_root: str | None = None) -> list[str]:
+    """`anicraft-cli mcp --bridge PORT` to the started window. No token here either (TOKEN_ENV)."""
+    root = str(Path.home())
+    return ["flatpak", "run", "--die-with-parent", *SANDBOX, "--command=anicraft-cli", APP.id, "mcp",
+            "--bridge", str(port), "--automation-read-root", root, "--automation-read-root", "/tmp",
+            "--automation-write-root", write_root or root]
+
+
+def port_open(port: int) -> bool:
+    import socket
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
 class Live:
-    """The open AniCraft through `anicraft-cli mcp --bridge PORT` (the token travels in the environment)."""
+    """The open AniCraft through `anicraft-cli mcp --bridge PORT` (the token travels in the environment:
+    flatpak passes it into the sandbox, and a command line would show it to every user in ps)."""
 
     def __init__(self, write_root: str | None = None):
         try:
@@ -1257,12 +1299,8 @@ class Live:
         except (OSError, ValueError):
             fail("the app is not started: run anicraft-lite start")
         from lite import Mcp
-        root = str(Path.home())
-        cmd = ["flatpak", "run", "--die-with-parent", "--filesystem=home", "--filesystem=/tmp",
-               f"--env=ANICRAFT_CONTROL_TOKEN={self.st['token']}", "--command=anicraft-cli", APP.id, "mcp",
-               "--bridge", str(self.st["port"]), "--automation-read-root", root, "--automation-read-root", "/tmp",
-               "--automation-write-root", write_root or root]
-        self.mcp = Mcp(cmd, APP)
+        os.environ[TOKEN_ENV] = self.st["token"]  # the bridge (a child process) inherits it
+        self.mcp = Mcp(bridge_cmd(self.st["port"], write_root), APP)
 
     def run(self, steps: list[dict]):
         return self.mcp.tool_json("anicraft_run_script",
@@ -1271,15 +1309,16 @@ class Live:
 
 def cmd_start(doc: str | None, port: int) -> None:
     import secrets
-    import socket
     import time
     try:
         st = json.loads((STATE / "state.json").read_text())
-        socket.create_connection(("127.0.0.1", st["port"]), timeout=1).close()
-        print(f"already running on port {st['port']}")
-        return
-    except (OSError, ValueError, KeyError):
+        if port_open(st["port"]):
+            print(f"already running on port {st['port']}")
+            return
+    except (OSError, ValueError, KeyError, TypeError):
         pass
+    if port_open(port):  # another program: the app would start without remote control, and we'd drive that one
+        fail(f"port {port} is busy: pick another with --port N")
     STATE.mkdir(parents=True, exist_ok=True)
     if doc:
         try:
@@ -1293,21 +1332,18 @@ def cmd_start(doc: str | None, port: int) -> None:
         extra = [str(blank)]
     token = secrets.token_hex(24)
     log = open(STATE / "app.log", "w")
-    env = {**os.environ, "ANICRAFT_CONTROL_TOKEN": token}
-    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp",
-                             "--env=ANICRAFT_CONTROL_TOKEN=" + token, APP.id, *extra, "--control", str(port)],
-                            env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                            start_new_session=True)
+    env = {**os.environ, TOKEN_ENV: token}
+    proc = subprocess.Popen(app_cmd(extra, port), env=env, stdout=log, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, start_new_session=True)
+    log.close()  # the app has its own copy
     old = os.umask(0o077)
     for _ in range(90):
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        if port_open(port):
             (STATE / "state.json").write_text(json.dumps({"port": port, "pid": proc.pid, "token": token}))
             os.umask(old)
             print(f"AniCraft is open, remote control on port {port}")
             return
-        except OSError:
-            time.sleep(0.5)
+        time.sleep(0.5)
     os.umask(old)
     fail(f"AniCraft did not start in 45 s; see {STATE / 'app.log'}")
 
@@ -1337,7 +1373,7 @@ def cmd_do(ident: str, rest: list[str]) -> None:
     chk = Problems()
     s = parse_step("do", " ".join([ident, *rest]), chk)
     if s:
-        check_steps([s], commands(), chk, lookup="anicraft-lite commands WORD")
+        check_raw(s, chk, [], Path.cwd(), live=True)
     report(chk, then="run")
     try:
         res = Live().mcp.tool_json("anicraft_run", {"command": s["id"], "params": s["params"]})
