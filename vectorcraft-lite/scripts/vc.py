@@ -10,6 +10,7 @@ draws it in one headless VectorCraft (its MCP server) and saves each OUT by its 
 """
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import os
@@ -27,8 +28,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Mcp, Problems, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
-                  parse_step, plan_lines, png_alphas, read_plan_text, refuse_existing, report, resolve,
-                  settings)
+                  guard_outputs, parse_step, plan_lines, png_alphas, read_plan_text, report, resolve, settings)
+from urllib.parse import unquote, urlparse  # noqa: E402
 
 APP = App("ai.storyteller.vectorcraft", "vectorcraft-cli")
 STATE = Path(os.environ.get("VECTORCRAFT_LITE_STATE") or Path.home() / ".cache" / "vectorcraft-lite")
@@ -937,6 +938,12 @@ class Plan:
                                f'(its parameters: {", ".join(sorted(allowed))})')
         for ref in re.findall(r"\$([A-Za-z][\w-]*)", json.dumps(params)):
             self.refs(where, [ref], USAGE["step"])
+        for v in (params.values() if isinstance(params, dict) else []):  # a file a step reads is an input
+            if isinstance(v, str) and Path(v).suffix.lower() in READS:
+                p = Path(v).expanduser()
+                p = p if p.is_absolute() else self.base / p
+                if p.exists():
+                    self.inputs.append(p.resolve())
         it.data.update(id=ident, params=params)
         it.data["name"] = self.new_name(where, "x", {"name": alias}) if alias else None
 
@@ -1596,13 +1603,47 @@ def swap_names(v, ids: dict):
 
 # ---------- saving ----------
 
+def svg_links(p: Path) -> list[Path]:
+    """The local files an SVG links to (<image href="pic.png">): inputs too, never to be overwritten."""
+    if p.suffix.lower() not in (".svg", ".svgz"):
+        return []
+    try:
+        data = gzip.decompress(p.read_bytes()) if p.suffix.lower() == ".svgz" else p.read_bytes()
+    except (OSError, EOFError, gzip.BadGzipFile):
+        return []
+    out = []
+    for ref in re.findall(rb"""href\s*=\s*["']([^"'#][^"']*)["']""", data):
+        ref = ref.decode("utf-8", "replace").strip()
+        if ref.startswith("file:"):
+            ref = urlparse(ref).path
+        elif re.match(r"[a-zA-Z][\w+.-]*:", ref):  # data:, http:, ...
+            continue
+        f = (p.parent / unquote(ref).split("?")[0]).resolve()
+        if f.is_file():
+            out.append(f)
+    return out
+
+
+def all_inputs(paths) -> list[Path]:
+    """Every file a job reads: the given ones and what SVGs among them link to."""
+    out = []
+    for p in paths:
+        p = Path(p).expanduser().resolve()
+        out += [p, *svg_links(p)]
+    return list(dict.fromkeys(out))
+
+
+def is_input(dst: Path, inputs) -> bool:
+    return dst in inputs or (dst.exists() and any(i.exists() and os.path.samefile(dst, i) for i in inputs))
+
+
 def out_targets(outs: list[str], inputs: list[Path]) -> list[Path]:
-    """Each OUT: a known ending, in an existing folder in the sandbox, never an input."""
+    """Each OUT: a known ending, in an existing folder in the sandbox, never an input (not even a link to one)."""
     dsts = []
     for out in outs:
         dst = Path(out).expanduser().resolve()
-        if dst in inputs:
-            fail(f"{dst.name} is one of the input files: pick a new name, inputs are never overwritten")
+        if is_input(dst, inputs):
+            fail(f"{dst} is one of the input files: pick a new name, inputs are never overwritten")
         if not dst.parent.is_dir():
             fail(f"no such folder: {dst.parent}")
         if not any(r in dst.parents for r in (Path.home(), Path("/tmp"))):
@@ -1621,67 +1662,102 @@ def planned_files(dst: Path, boards: list[dict], sizes) -> list[Path]:
     return [dst.with_name(s + dst.suffix) for s in stems]
 
 
-def save(eng, dsts: list[Path], output: dict, k: float = 1.0) -> None:
-    """Export the document to each OUT (by its ending), through a scratch folder, then move into place."""
+def guard(files: list[Path], inputs) -> None:
+    """Every file the job writes, checked before any is written: no two alike, none an input, an existing
+    one only with --replace."""
+    seen = set()
+    for f in files:
+        if f in seen:
+            fail(f"{f} would be written twice (two outputs share that name): give each OUT its own name")
+        seen.add(f)
+    guard_outputs(files, inputs)
+
+
+def plan_boards(plan: Plan, start: list[dict] | None = None) -> list[dict]:
+    """The artboards a plan ends with (names decide the per-artboard file names): the document's own
+    (a new one: "Artboard 1"), the first artboard line renaming a new canvas, the rest added."""
+    boards = [{"name": b.get("name") or f"Artboard {i + 1}"} for i, b in enumerate(start or [{}])]
+    for it in plan.items:
+        if it.word == "artboard" and it.data.get("name"):
+            if it.data.get("first"):
+                boards[0] = {"name": it.data["name"]}
+            else:
+                boards.append({"name": it.data["name"]})
+    return boards
+
+
+def written(dsts: list[Path], boards: list[dict], output: dict) -> list[Path]:
+    return [f for dst in dsts for f in planned_files(dst, boards, output.get("sizes"))]
+
+
+def save(eng, dsts: list[Path], output: dict, k: float = 1.0, inputs=()) -> None:
+    """Export the document to each OUT (by its ending) in a scratch folder; check every file made against
+    the inputs and what exists; only then move them all into place."""
     boards = eng.run("document.inspect", {"depth": 0})["artboards"]
-    for dst in dsts:
-        for f in planned_files(dst, boards, output.get("sizes")):
-            refuse_existing(f)
+    guard(written(dsts, boards, output), inputs)  # the real artboards (step lines may have added some)
     tmp_root = STATE / "out"
     tmp_root.mkdir(parents=True, exist_ok=True)
     long_side = max(boards[0]["width"], boards[0]["height"])
-    for dst in dsts:
+    with tempfile.TemporaryDirectory(dir=tmp_root) as top:
+        moves = export_all(eng, dsts, output, k, boards, long_side, Path(top))
+        guard([final for _, final in moves], inputs)  # the names the app really used
+        for f, final in moves:
+            shutil.move(str(f), str(final))
+            print(f"saved {final} ({facts(final)})")
+
+
+def export_all(eng, dsts, output, k, boards, long_side, top: Path) -> list[tuple[Path, Path]]:
+    moves = []
+    for n, dst in enumerate(dsts):
         ext = dst.suffix.lower()
         mult = 1.0
         if m := re.search(r"@(\d+(?:\.\d+)?)x$", dst.stem):
             mult = float(m.group(1))
-        with tempfile.TemporaryDirectory(dir=tmp_root) as t:
-            jobs = []
-            if ext in RASTER and output.get("sizes"):
-                for s in output["sizes"]:
-                    jobs.append((Path(t) / f"{dst.stem}-{s}{dst.suffix}", {"scale": s / long_side}))
-            else:
-                p = {}
-                if ext in RASTER:
-                    if "size" in output:
-                        p["scale"] = output["size"] / long_side * mult
-                    elif "ppi" in output:
-                        p["ppi"] = output["ppi"] * mult
-                    elif "scale" in output:
-                        p["scale"] = output["scale"] * mult
-                    elif k != 1.0:
-                        p["ppi"] = 300 * mult  # print canvases (mm, in): print resolution
-                    else:
-                        p["scale"] = mult
-                jobs.append((Path(t) / dst.name, p))
-            made = []
-            for path, p in jobs:
-                p = {"path": str(path), **p}
-                if ext.lstrip(".") == "jpeg":
-                    p["format"] = "jpg"
-                if ext in RASTER:
-                    if output.get("background") and output["background"] != "none":
-                        p["background"] = output["background"]
-                    if "quality" in output and ext in (".jpg", ".jpeg"):
-                        p["quality"] = output["quality"]
-                    if "quality" in output and ext == ".webp":
-                        p.update(lossless=False, quality=output["quality"])
-                    if len(boards) > 1:
-                        p["useArtboards"] = True
-                elif ext in (".svg", ".svgz", ".eps") and len(boards) > 1:
-                    p["range"] = "all"
-                try:
-                    res = eng.run("document.export", p)
-                except Failed as e:
-                    fail(f"saving {dst.name} failed: {e}")
-                for w in res.get("warnings") or []:
-                    print(f"note ({dst.name}): {w}")
-                made += [Path(f) for f in res.get("files") or [res["path"]]]
-            for f in made:
-                final = dst.parent / f.name
-                refuse_existing(final)
-                shutil.move(str(f), str(final))
-                print(f"saved {final} ({facts(final)})")
+        t = top / str(n)
+        t.mkdir()
+        jobs = []
+        if ext in RASTER and output.get("sizes"):
+            for s in output["sizes"]:
+                jobs.append((Path(t) / f"{dst.stem}-{s}{dst.suffix}", {"scale": s / long_side}))
+        else:
+            p = {}
+            if ext in RASTER:
+                if "size" in output:
+                    p["scale"] = output["size"] / long_side * mult
+                elif "ppi" in output:
+                    p["ppi"] = output["ppi"] * mult
+                elif "scale" in output:
+                    p["scale"] = output["scale"] * mult
+                elif k != 1.0:
+                    p["ppi"] = 300 * mult  # print canvases (mm, in): print resolution
+                else:
+                    p["scale"] = mult
+            jobs.append((Path(t) / dst.name, p))
+        made = []
+        for path, p in jobs:
+            p = {"path": str(path), **p}
+            if ext.lstrip(".") == "jpeg":
+                p["format"] = "jpg"
+            if ext in RASTER:
+                if output.get("background") and output["background"] != "none":
+                    p["background"] = output["background"]
+                if "quality" in output and ext in (".jpg", ".jpeg"):
+                    p["quality"] = output["quality"]
+                if "quality" in output and ext == ".webp":
+                    p.update(lossless=False, quality=output["quality"])
+                if len(boards) > 1:
+                    p["useArtboards"] = True
+            elif ext in (".svg", ".svgz", ".eps") and len(boards) > 1:
+                p["range"] = "all"
+            try:
+                res = eng.run("document.export", p)
+            except Failed as e:
+                fail(f"saving {dst.name} failed: {e}; nothing was saved")
+            for w in res.get("warnings") or []:
+                print(f"note ({dst.name}): {w}")
+            made += [Path(f) for f in res.get("files") or [res["path"]]]
+        moves += [(f, dst.parent / f.name) for f in made]
+    return moves
 
 
 def facts(p: Path) -> str:
@@ -1732,7 +1808,9 @@ def cmd_make(plan_arg: str, outs: list[str]) -> None:
     eng = Headless()
     cat = Catalog(eng)
     plan = load_plan(plan_arg, cat)
-    dsts = out_targets(outs, plan.inputs)
+    inputs = all_inputs(plan.inputs)
+    dsts = out_targets(outs, inputs)
+    guard(written(dsts, plan_boards(plan), plan.output), inputs)  # before anything is drawn or written
     b = Build(eng, plan)
     b.where = "canvas"
     b.title = re.sub(r"@\d+(\.\d+)?x$", "", dsts[0].stem)
@@ -1740,7 +1818,7 @@ def cmd_make(plan_arg: str, outs: list[str]) -> None:
     b.items()
     b.check_edges()
     print_warnings(b.warnings)
-    save(eng, dsts, plan.output, b.k)
+    save(eng, dsts, plan.output, b.k, inputs)
 
 
 def cmd_edit(src: str, plan_arg: str, outs: list[str]) -> None:
@@ -1759,13 +1837,16 @@ def cmd_edit(src: str, plan_arg: str, outs: list[str]) -> None:
         print(f"note ({inp.name}): {w}")
     cat = Catalog(eng)
     plan = load_plan(plan_arg, cat, existing=file_names(eng), editing=True)
-    dsts = out_targets(outs, plan.inputs + [inp])
+    inputs = all_inputs([inp, *plan.inputs])
+    dsts = out_targets(outs, inputs)
+    own = eng.run("document.inspect", {"depth": 0})["artboards"]
+    guard(written(dsts, plan_boards(plan, own), plan.output), inputs)
     b = Build(eng, plan, file_ids(eng))
     b.refresh_boards()
     b.items()
     b.check_edges()
     print_warnings(b.warnings)
-    save(eng, dsts, plan.output)
+    save(eng, dsts, plan.output, inputs=inputs)
 
 
 def export_flags(args: list[str]) -> tuple[list[str], dict]:
@@ -1800,10 +1881,11 @@ def cmd_convert(src: str, outs: list[str], output: dict) -> None:
         inp = resolve(src, Path.cwd(), "IN")
     except Failed as e:
         fail(str(e))
-    dsts = out_targets(outs, [inp])
+    inputs = all_inputs([inp])
+    dsts = out_targets(outs, inputs)
     eng = Headless()
     open_file(eng, inp)
-    save(eng, dsts, output)
+    save(eng, dsts, output, inputs=inputs)
 
 
 def cmd_icons(src: str, outdir: str, sizes_arg: str | None) -> None:
@@ -1822,17 +1904,22 @@ def cmd_icons(src: str, outdir: str, sizes_arg: str | None) -> None:
         fail(f"no such folder: {d.parent}")
     if d == inp.parent:
         fail("OUTDIR must be a different folder from IN's, so nothing there is overwritten")
-    d.mkdir(exist_ok=True)
+    if d.exists() and not d.is_dir():
+        fail(f"{d} is a file, not a folder: pick a folder name for OUTDIR")
+    inputs = all_inputs([inp])
     eng = Headless()
     open_file(eng, inp)
-    b = eng.run("document.inspect", {"depth": 0})["artboards"][0]
+    boards = eng.run("document.inspect", {"depth": 0})["artboards"]
+    guard(written([d / f"{inp.stem}.png"], boards, {"sizes": sizes}), inputs)  # before OUTDIR is made
+    d.mkdir(exist_ok=True)
+    b = boards[0]
     if abs(b["width"] - b["height"]) > 0.5:  # icons are square: widen the page round the art, centred
         side = max(b["width"], b["height"])
         eng.run("artboard.setProps", {"index": 0, "x": b["x"] - (side - b["width"]) / 2,
                                       "y": b["y"] - (side - b["height"]) / 2, "width": side, "height": side})
         print(f"note: {inp.name} is {fmt(round(b['width']))}x{fmt(round(b['height']))}, not square: the icons "
               "show it centred on a square with clear sides")
-    save(eng, [d / f"{inp.stem}.png"], {"sizes": sizes})
+    save(eng, [d / f"{inp.stem}.png"], {"sizes": sizes}, inputs=inputs)
 
 
 def describe_png(label: str, data: bytes) -> None:
@@ -2013,7 +2100,7 @@ def cmd_start(f: str | None, port: int) -> None:
     for _ in range(90):
         try:
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            (STATE / "state.json").write_text(json.dumps({"port": port, "pid": proc.pid}))
+            (STATE / "state.json").write_text(json.dumps({"port": port, "pid": proc.pid, "inputs": extra}))
             (STATE / "names.json").unlink(missing_ok=True)
             print(f"VectorCraft is open, remote control on port {port}")
             return
@@ -2043,6 +2130,7 @@ def cmd_show(plan_arg: str) -> None:
         has_doc = False
     new_doc = not has_doc or any(line.split(" ")[0].lower() == "canvas" for _, line in plan_lines(text))
     plan = load_plan(plan_arg, cat, existing=[] if new_doc else list(names), editing=not new_doc)
+    remember_inputs(plan.inputs)
     b = Build(eng, plan, {} if new_doc else names)
     b.where = "canvas"
     if new_doc:
@@ -2075,14 +2163,32 @@ def cmd_do(ident: str, rest: list[str]) -> None:
         fail(str(e))
 
 
+def live_inputs() -> list[Path]:
+    """Files the started app has read (start FILE, show's pictures): save never writes over them."""
+    try:
+        return all_inputs(json.loads((STATE / "state.json").read_text()).get("inputs") or [])
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def remember_inputs(paths) -> None:
+    try:
+        st = json.loads((STATE / "state.json").read_text())
+        st["inputs"] = list(dict.fromkeys([*(st.get("inputs") or []), *map(str, paths)]))
+        (STATE / "state.json").write_text(json.dumps(st))
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 def cmd_save(outs: list[str]) -> None:
-    dsts = out_targets(outs, [])
+    inputs = live_inputs()
+    dsts = out_targets(outs, inputs)
     eng = Live()
     try:
         eng.run("document.inspect", {"depth": 0})
     except Failed:
         fail("the open app has no document: run show PLAN (or start FILE) first")
-    save(eng, dsts, {})
+    save(eng, dsts, {}, inputs=inputs)
 
 
 def cmd_quit() -> None:

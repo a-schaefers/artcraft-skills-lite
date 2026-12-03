@@ -34,6 +34,11 @@
 12. **Exports replace existing files silently**, and several artboards come out as
     `NAME-ARTBOARD.ext`. The tool exports into a scratch folder and refuses an existing OUT
     (or any of its per-artboard files) unless `--replace`.
+    The derived names once overwrote an input: `image ic-16.png` + `output sizes=16,32` saved to
+    `ic.png --replace` wrote `ic-16.png` over the picture it had read. Now every file a job will
+    write (sizes=, per-artboard names) is worked out before drawing and checked against every
+    input (pictures, traced files, IN, files an SVG links to), and again with the names the app
+    really used before anything is moved into place.
 13. **EPS has no transparency**: `transparency is flattened into opaque art and images (EPS
     has none)`; shadows and opacity become flat pictures. Use PDF or SVG when they matter.
 14. **The control token must be 64 hex characters** (`vectorcraft: control token must

@@ -15,7 +15,8 @@ failure. If `vectorcraft-lite` is not found, run `python3 <this skill's folder>/
 ## Rules
 
 1. Never overwrite the user's files. Always save to a new file name. The tool refuses an OUT that
-   already exists; when you remake your own output after a fix, add `--replace`.
+   already exists; when you remake your own output after a fix, add `--replace`. It never writes
+   over an input, even with `--replace`: pick another OUT name when it says `is one of the input files`.
 2. Use only `vectorcraft-lite`. Do not write SVG by hand, or Python, ImageMagick or Inkscape code.
 3. When the tool reports problems, fix those lines in the plan and run it again. Never write a
    program to repair a plan: rewrite the plan.

@@ -33,9 +33,9 @@ def have_app() -> bool:
         ["flatpak", "info", "ai.storyteller.vectorcraft"], capture_output=True).returncode == 0
 
 
-def vc(*args, env=None) -> subprocess.CompletedProcess:
+def vc(*args, env=None, cwd=None) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(VC), *map(str, args)], capture_output=True, text=True,
-                          timeout=600, env={**os.environ, **(env or {})})
+                          timeout=600, env={**os.environ, **(env or {})}, cwd=cwd)
 
 
 def pixels(path: Path):
@@ -122,6 +122,61 @@ class Headless(unittest.TestCase):
         self.assertEqual(vc("make", "circle 50", svg, "--replace").returncode, 0)
         self.assertIn("never overwritten", vc("edit", svg, "circle 10", svg, "--replace").stdout)
         self.assertIn("can't save .bmp", vc("make", "circle 10", self.tmp / "x.bmp").stdout)
+
+    def test_derived_out_names_never_overwrite_an_input(self):
+        """sizes= and per-artboard names are computed up front and checked against every input, even
+        with --replace, before anything is written."""
+        src = self.figure.read_bytes()
+        ic16 = self.tmp / "ic-16.png"
+        shutil.copy(self.figure, ic16)
+        r = vc("make", "canvas 64x64\nimage ic-16.png\noutput sizes=16,32", self.tmp / "ic.png", "--replace", cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{ic16} is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(ic16.read_bytes(), src)
+        self.assertFalse((self.tmp / "ic-32.png").exists())
+        setb = self.tmp / "set-b.png"  # one file per artboard: set-Artboard-1.png and set-b.png
+        shutil.copy(self.figure, setb)
+        r = vc("make", "canvas 64x64\nimage set-b.png\nartboard b\ncircle 10", self.tmp / "set.png", "--replace", cwd=self.tmp)
+        self.assertIn(f"{setb} is one of the input files", r.stdout)
+        self.assertEqual(setb.read_bytes(), src)
+        self.assertFalse((self.tmp / "set-Artboard-1.png").exists())
+        pic16 = self.tmp / "pic-16.png"
+        shutil.copy(self.figure, pic16)
+        r = vc("edit", pic16, "output sizes=16,32", self.tmp / "pic.png", "--replace")
+        self.assertIn(f"{pic16} is one of the input files", r.stdout)
+        self.assertEqual(pic16.read_bytes(), src)
+        self.assertFalse((self.tmp / "pic-32.png").exists())
+        page = self.tmp / "page.svg"  # a picture an SVG links to is an input too
+        page.write_text('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                        'width="64" height="64"><image xlink:href="pg-16.png" width="64" height="64"/></svg>')
+        shutil.copy(self.figure, self.tmp / "pg-16.png")
+        r = vc("make", "canvas 64x64\nimage page.svg\noutput sizes=16", self.tmp / "pg.png", "--replace", cwd=self.tmp)
+        self.assertIn(f"{self.tmp / 'pg-16.png'} is one of the input files", r.stdout)
+        self.assertEqual((self.tmp / "pg-16.png").read_bytes(), src)
+        r = vc("make", "circle 10\noutput sizes=16", self.tmp / "d.png", "./d.png", cwd=self.tmp)
+        self.assertIn("d-16.png would be written twice", r.stdout)
+        self.assertFalse((self.tmp / "d-16.png").exists())
+
+    def test_a_hard_link_to_the_input_is_refused(self):
+        src = self.figure.read_bytes()
+        link = self.tmp / "link.png"
+        os.link(self.figure, link)
+        for args in (("convert", self.figure, link), ("make", f"image {self.figure}", link),
+                     ("icons", self.figure, self.tmp / "ic", "16")):
+            if args[0] == "icons":
+                (self.tmp / "ic").mkdir()
+                os.link(self.figure, self.tmp / "ic" / "figure-16.png")
+            r = vc(*args, "--replace")
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("is one of the input files", r.stdout)
+            self.assertEqual(self.figure.read_bytes(), src)
+
+    def test_live_save_refuses_the_started_file_before_connecting(self):
+        state = self.tmp / "state"
+        state.mkdir()
+        (state / "state.json").write_text('{"port": 1, "pid": 0, "inputs": ["%s"]}' % self.figure)
+        r = vc("save", self.figure, "--replace", env={"VECTORCRAFT_LITE_STATE": str(state)})
+        self.assertIn(f"{self.figure} is one of the input files", r.stdout)
 
     def test_artboards_give_one_file_each_in_their_colours(self):
         plan = ("canvas 64x64\nartboard red\ncircle 24 fill=#ff0000\nartboard green\nrect 48,48 fill=#00ff00\n"
