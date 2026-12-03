@@ -59,6 +59,9 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
     failed, and `run` said nothing was saved. In `do`, so are `ui.menu.invoke id=file.saveACopy`
     and a save shortcut (`ui.key keys=Ctrl+S`). A param called `output` or `out` is fine when it
     names no file (`select.refineEdge output=layerMask`, `path.convertPoint out=[1,2]`).
+    A step that names a file it would write (`path=new.png` on a command that doesn't read
+    files) is refused too, and a file a step reads (`mapPath=map.png`, a LUT's `file=`) is an
+    input: OUT can't be it, even with `--replace`.
 
 15. **Values with spaces**: the last `key=` on a line takes the rest of it (`mode=Soft Light`);
     quote the others: `name="Sky Fill" opacity=0.7`. Lists and numbers are written as JSON:
@@ -82,6 +85,10 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
     left the face in the layer below: deleting the top layer of the `.pcraft` gave it back.
     `redact` now merges the visible layers into one (hidden layers are deleted) and pixelates
     that, so no layer keeps what it hides. Put it after the edits you want kept as layers.
-    The `.pcraft` also kept the photo's EXIF, and a camera's EXIF holds a small thumbnail of
-    the whole photo, face and all: after a `redact`, a saved `.pcraft` drops the EXIF and XMP
-    (`run` and live `save` say so). The flat formats drop them anyway.
+    The file also kept copies outside the layers: the photo's EXIF (a camera puts a small
+    thumbnail of the whole photo in it, face and all) and XMP (`xmp:Thumbnails`, the same) in
+    every format, `.jpg`/`.png`/`.webp`/`.tif`/`.psd` included, and saved channels (a channel
+    copied from Red is the photo in grey) in `.pcraft` and `.psd`. After a `redact`, `run` and
+    live `save` drop the metadata, every saved channel and the Quick Mask from whatever they
+    save, and say so (`dropped the picture's metadata`, `deleted 1 saved channel(s)`). Save
+    a selection you need again after the redact, not before.

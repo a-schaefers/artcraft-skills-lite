@@ -7,11 +7,13 @@ Skipped entirely when the Flatpak ai.storyteller.photocraft isn't installed.
 The fixture figure.png is an original test drawing: grey background (#e0e0e0), a green
 figure with a pink cap, a gold cross at the right, a blue stick at the left.
 """
+import base64
 import contextlib
 import hashlib
 import importlib.util
 import io
 import json
+import math
 import os
 import shutil
 import struct
@@ -53,6 +55,26 @@ def with_exif_thumbnail(jpeg: bytes, thumb: bytes) -> bytes:
             + struct.pack("<I", 0) + thumb)
     body = b"Exif\0\0" + tiff
     return jpeg[:2] + b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body + jpeg[2:]
+
+
+def with_xmp_thumbnail(jpeg: bytes, thumb: bytes) -> bytes:
+    """JPEG with an XMP packet as an editor writes it: xmp:Thumbnails holding THUMB as base64."""
+    xmp = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+           '<rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:xmpGImg="http://ns.adobe.com/xap/1.0/g/img/">'
+           '<xmp:Thumbnails><rdf:Alt><rdf:li><xmpGImg:image>' + base64.b64encode(thumb).decode()
+           + '</xmpGImg:image></rdf:li></rdf:Alt></xmp:Thumbnails></rdf:Description></rdf:RDF></x:xmpmeta>').encode()
+    body = b"http://ns.adobe.com/xap/1.0/\0" + xmp
+    return jpeg[:2] + b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body + jpeg[2:]
+
+
+def holds_thumbnail(data: bytes, thumb: bytes) -> str | None:
+    """What in DATA (a saved file's bytes) still holds THUMB or metadata that can: its JPEG data (the
+    tail: a JPEG's header tables match any other's), its base64, an EXIF block or an XMP packet."""
+    for what, mark in (("the thumbnail", thumb[-200:-2]), ("its base64", base64.b64encode(thumb)[-200:-4]),
+                       ("an EXIF block", b"Exif\0\0"), ("an XMP packet", b"xmpmeta")):
+        if mark in data:
+            return what
+    return None
 
 
 def unzstd(data: bytes) -> bytes | None:
@@ -329,6 +351,31 @@ class Headless(unittest.TestCase):
                     "FAILED: 5 problem(s) in the plan"]:
             self.assertIn(msg, r.stdout)
 
+    def test_a_file_a_raw_step_reads_is_an_input_and_a_step_naming_a_new_file_is_refused(self):
+        # The suite's shared writer check (lite.step_files) on every step: a displacement map named
+        # without a folder was no input, so --replace overwrote it with OUT; a live-only step that
+        # names a file it would write passed (the tool's lists only knew registry ids)
+        src, disp = self.tmp / "in.png", self.tmp / "map.png"
+        shutil.copy(FIGURE, src)
+        shutil.copy(FIGURE, disp)
+        before = sha(disp)
+        r = pc("run", src, "map.png", "filter.distort.displace mapPath=map.png horizontal=5 vertical=5",
+               "--replace", cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"{disp} is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(sha(disp), before)
+        lut = self.tmp / "look.cube"
+        lut.write_text("LUT_3D_SIZE 2\n" + "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n")
+        r = pc("check", f"image.adjustments.colorLookup file={lut}")  # a LUT is read, never refused
+        self.assertEqual(r.returncode, 0, r.stdout)
+        r = pc("check", f"ui.dialog.set path={self.tmp}/copy.png")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f'line 1: leave out "ui.dialog.set": path={self.tmp}/copy.png names a file that doesn\'t '
+                      "exist yet, so the step would write it; only OUT is saved, and no other file is changed",
+                      r.stdout)
+        r = pc("run", src, self.tmp / "ok.png", f"filter.distort.displace mapPath={disp} horizontal=5 vertical=5")
+        self.assertEqual(r.returncode, 0, r.stdout)  # the raw steps the skill teaches still run
+
     def test_a_steps_file_that_is_not_there_is_named_not_taken_for_a_command(self):
         # Verifier of the first fix: "edits.json" read as a one-line step gave 'no command
         # "edits.json"; did you mean "edit.stroke"?', sending a model hunting for a command
@@ -484,6 +531,71 @@ class Words(unittest.TestCase):
             self.assertIn(msg, r.stdout)
         self.assertFalse(out.exists())
 
+    def test_bad_word_settings_are_reported_with_the_other_problems_not_a_crash(self):
+        # Review of the first fix: `fit width=wide`, `place F x=left` and `place F margin=big` died
+        # with a TypeError, so the plan's other problems were never reported
+        steps = self.tmp / "steps.txt"
+        steps.write_text("\n".join([
+            "fit width=wide", f"place {FIGURE} x=left", f"place {FIGURE} margin=big",
+            "caption HI size=big color=red", f"place {FIGURE} width=-5 opacity=abc", "fit -100x100",
+            "border size=2.5", "enhance denoise=yes", "vignette strength=2", "fit 100x100 anchor=middle",
+            "redact x=a y=1 width=2 height=3", "layer.rename name=Subject"]))
+        r = pc("check", steps)
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        for msg in ['line 1: width must be a number, not "wide"', 'line 2: x must be a number, not "left"',
+                    'line 3: margin must be a number, not "big"', 'line 4: color must look like #ffcc00, not "red"',
+                    'line 4: size must be a number, not "big"', "line 5: width must be at least 1",
+                    'line 5: opacity must be a number, not "abc"', 'line 6: "-100x100": each side must be at least 1',
+                    "line 7: size must be a whole number of pixels", "line 8: denoise must be true or false",
+                    "line 9: strength must be a number above 0, at most 1", 'line 10: anchor must be one of: topLeft',
+                    'line 11: x must be a number, not "a"', 'line 12: no command "layer.rename"',
+                    "FAILED: 14 problem(s)"]:
+            self.assertIn(msg, r.stdout)
+        # ...and a setting written null (verifier of the second fix: a TypeError hid line 2's problem)
+        for word in ("border size=null", "look warm strength=null", f"place {FIGURE} margin=null"):
+            r = pc("check", f"{word}\nlayer.rename name=X")
+            self.assertNotIn("Traceback", r.stdout + r.stderr)
+            self.assertIn("FAILED: 2 problem(s)", r.stdout)
+            self.assertIn('line 2: no command "layer.rename"', r.stdout)
+        r = pc("check", f"fit width=600\nplace {FIGURE} x=10 y=20 width=50 opacity=0.50\nlook warm strength=0.5")
+        self.assertEqual(r.returncode, 0, r.stdout)  # numbers written as JSON respells them still pass
+
+    def test_redact_deletes_the_saved_channels_that_keep_the_original(self):
+        # Review of the second fix: an alpha channel copied from Red is the whole photo in grey, and
+        # redact kept it in a .pcraft or .psd: every redacted save drops the saved channels
+        src = self.tmp / "with-channel.pcraft"
+        r = pc("run", FIGURE, src, "channel.duplicate channel=red name=Copy")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual([c["name"] for c in json.loads(zipfile.ZipFile(src).read("manifest.json"))
+                          ["document"]["channels"]], ["Copy"])  # the input has one, so the check means something
+        out = self.tmp / "r.pcraft"
+        r = pc("run", src, out, "redact 240 140 60 60")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("ok  deleted 1 saved channel(s) (Copy): a channel can keep a grey copy of what redact hides",
+                      r.stdout)
+        self.assertEqual(json.loads(zipfile.ZipFile(out).read("manifest.json"))["document"]["channels"], [])
+        self.assertIn("size 400x300", pc("stats", out).stdout)  # PhotoCraft still opens it
+        psd = self.tmp / "r.psd"
+        self.assertEqual(pc("run", src, psd, "redact 240 140 60 60").returncode, 0)
+        info = subprocess.run(["flatpak", "run", "--filesystem=/tmp", "--command=photocraft-cli",
+                               "ai.storyteller.photocraft", "info", str(psd), "--compact"],
+                              capture_output=True, text=True)
+        self.assertEqual(json.loads(info.stdout)["channels"]["alpha"], [])
+
+    def test_redact_drops_metadata_thumbnails_from_every_format(self):
+        # Review of the second fix: flat outputs kept the input's XMP (an xmp:Thumbnails JPEG of the
+        # whole photo) and EXIF (its thumbnail): only .pcraft was cleaned
+        photo, thumb = self.exif_photo()
+        photo.write_bytes(with_xmp_thumbnail(photo.read_bytes(), thumb))
+        kept, _ = self.run_words("look bw", "kept.png", src=photo)
+        self.assertEqual(holds_thumbnail(kept.read_bytes(), thumb), "its base64")  # PhotoCraft keeps it
+        for ext in ("jpg", "png", "webp", "tif", "psd", "pcraft"):
+            out, said = self.run_words("redact 240 140 60 60", f"red.{ext}", src=photo)
+            self.assertIn("ok  dropped the picture's metadata", said)
+            self.assertIsNone(holds_thumbnail(out.read_bytes(), thumb), f"{ext} still holds it")
+            self.assertIn("size 400x300", pc("stats", out).stdout)
+
     def test_batch_sizes_each_picture_and_never_overwrites_an_output(self):
         tall = self.tmp / "tall.png"
         r = pc("run", FIGURE, tall, "image.imageRotation.90cw")
@@ -507,6 +619,61 @@ def load_pc():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+class WordText(unittest.TestCase):
+    """Review of the first fix: caption 9.90 became "9.9", true "True", null "None"."""
+
+    def test_caption_and_place_names_are_kept_exactly_as_written(self):
+        mod = load_pc()
+        lite = sys.modules[mod.Problems.__module__]
+        for line, field, want in [("caption 9.90", "text", "9.90"), ("caption true", "text", "true"),
+                                  ("caption null", "text", "null"), ("caption 1e3 where=top", "text", "1e3"),
+                                  ('caption "two  words"', "text", "two  words"),
+                                  ("caption Price: 2.50 EUR", "text", "Price: 2.50 EUR"),
+                                  (f"place {FIGURE} name=1.50", "name", "1.50"),
+                                  (f"place {FIGURE} name=true", "name", "true"),
+                                  ("caption HI font=1.0", "font", "1.0")]:
+            chk = lite.Problems()
+            steps = mod.Words((400, 300), None, chk).expand(mod.parse(line, chk))
+            self.assertEqual(chk.items, [], line)
+            got = [s["params"][field] for s in steps if field in s["params"]]
+            self.assertEqual(got, [want], line)
+
+    def test_every_word_setting_written_null_nan_or_infinite_is_reported_never_a_crash_or_dropped(self):
+        # Verifier of the second fix: `border size=null`, `look warm strength=null` and `place F
+        # margin=null` died with a TypeError; `fit width=null` vanished from the plan and `vignette
+        # strength=null` reached the app; `fit nanx100` and `redact 1 1 inf 3` crashed in round()
+        mod = load_pc()
+        lite = sys.modules[mod.Problems.__module__]
+        args = {"fit": "100x100", "look": "warm", "caption": "HI", "place": str(FIGURE), "vignette": "",
+                "redact": "1 1 5 5", "border": "", "enhance": ""}
+
+        def unusable(v):  # a None or a NaN/infinity anywhere in a step's params
+            if isinstance(v, dict):
+                return any(unusable(x) for x in v.values())
+            if isinstance(v, list):
+                return any(unusable(x) for x in v)
+            return v is None or (isinstance(v, float) and not math.isfinite(v))
+
+        lines = [" ".join(filter(None, [w, a, f"{k}={v}"])) for w, a in args.items()
+                 for k in sorted(mod.WORD_PARAMS[w])
+                 for v in ("null", "wide", "nan", "NaN", "inf", "Infinity", "1e999", "-1", "0", "true", "[1]", "{}")]
+        lines += ["fit nanx100", "fit infx100", "fit 1e999x100", "redact nan 1 2 3", "redact 1 1 inf 3"]
+        for line in lines:
+            chk = lite.Problems()
+            steps = mod.Words(None, None, chk).expand(mod.parse(line, chk))
+            self.assertFalse(any(unusable(s["params"]) for s in steps), line)
+            if line.endswith("=null") and line.rsplit(" ", 1)[1] not in ("name=null", "font=null"):
+                self.assertTrue(chk.items, f"{line} passed")
+        for line, msg in [("border size=null", "line 1: size=null: give size a value, or leave it out"),
+                          ("fit width=null", "line 1: width=null: give width a value, or leave it out"),
+                          ("vignette strength=null", "line 1: strength=null: give strength a value"),
+                          ("fit nanx100", 'line 1: "nanx100" is not WxH'),
+                          ("redact 1 1 inf 3", "line 1: give the area as X Y W H (pixels)")]:
+            chk = lite.Problems()
+            self.assertEqual(mod.Words(None, None, chk).expand(mod.parse(line, chk)), [], line)
+            self.assertTrue(any(p.startswith(msg) for p in chk.items), (line, chk.items))
 
 
 class LiveSaveGuards(unittest.TestCase):
@@ -589,6 +756,28 @@ class LiveSaveGuards(unittest.TestCase):
         self.assertIn("app.save", self.calls)
         self.assertIn("dropped the picture's metadata", said)
         self.assertIsNone(pcraft_metadata(out)[0]["exif"])
+
+    @unittest.skipUnless(have_app(), "PhotoCraft Flatpak not installed")
+    def test_live_save_of_a_redacted_flat_picture_drops_the_thumbnails(self):
+        # the flat formats through the open app: `do redact`, then `save x.jpg`; the stand-in app
+        # saves as PhotoCraft does, carrying the photo's EXIF and XMP into the format asked for
+        plain, thumb = self.tmp / "plain.jpg", self.tmp / "thumb.jpg"
+        self.assertEqual(pc("export", FIGURE, plain).returncode, 0)
+        self.assertEqual(pc("run", FIGURE, thumb, "fit 80x60").returncode, 0)
+        photo = self.tmp / "photo.jpg"
+        photo.write_bytes(with_xmp_thumbnail(with_exif_thumbnail(plain.read_bytes(), thumb.read_bytes()),
+                                             thumb.read_bytes()))
+        self.size = (400, 300)
+        self.on_save = lambda path: subprocess.run(
+            ["flatpak", "run", "--filesystem=home", "--filesystem=/tmp", "--command=photocraft-cli",
+             "ai.storyteller.photocraft", "convert", str(photo), path], capture_output=True)
+        self.assertNotIn("FAILED", self.run_pc(self.pc.cmd_do, ["redact 240 140 60 60"]))
+        out = self.tmp / "out.jpg"
+        said = self.run_pc(self.pc.cmd_save, str(out))
+        self.assertIn("dropped the picture's metadata", said)
+        self.assertIn(f"saved {out}", said)
+        self.assertIsNone(holds_thumbnail(out.read_bytes(), thumb.read_bytes()))
+
 
 @unittest.skipUnless(have_app() and os.environ.get("PC_LIVE") == "1", "set PC_LIVE=1 (opens a window)")
 class Live(unittest.TestCase):

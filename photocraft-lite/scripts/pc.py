@@ -11,6 +11,7 @@ Standard library only; lite.py (the suite's shared core) sits next to this file.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -22,9 +23,9 @@ from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lite import (HOME, App, Control, Failed, Problems, check_steps, did_you_mean, fail,  # noqa: E402
-                  guard_outputs, out_path, parse_step, parse_steps, plan_lines, read_plan_text, report,
-                  resolve, settings, value)
+from lite import (HOME, NUMBER, App, Control, Failed, Problems, check_steps, did_you_mean, fail,  # noqa: E402
+                  Opts, guard_outputs, out_path, parse_step, parse_steps, plan_lines, raw_value, read_plan_text,
+                  report, resolve, settings, step_files)
 
 APP = App("ai.storyteller.photocraft", "photocraft-cli")
 # PHOTOCRAFT_LITE_STATE moves the state folder (lite's <APP>_LITE_STATE), so a test runs its own
@@ -467,11 +468,52 @@ def read_steps(arg: str) -> str:
     return read_plan_text(arg, words=set(WORD_PARAMS) | {"step", "steps"})[0]
 
 
-def check(steps: list[dict], chk: Problems) -> None:
+# Commands that read the file a param names (a LUT, a displacement map, photos to merge): the
+# shared writer check (lite.step_files) takes a file it can't tell is read for one the step might
+# change, so these are only read, and the files they name are inputs (OUT is never one of them).
+READS_FILES = {"image.adjustments.colorLookup": ("file",), "layer.newAdjustmentLayer.colorLookup": ("file",),
+               "filter.distort.displace": ("mapPath",), "file.automate.mergeToHdrPro": ("paths",),
+               "file.automate.photomerge": ("paths",), "file.scripts.loadFilesIntoStack": ("paths",),
+               "file.exrParts": ("path",), "edit.presets.migratePresets": ("path",)}
+
+
+def named_files(params: dict, keys) -> list[Path]:
+    """The existing files the params under KEYS name (a name or a list of names)."""
+    found = []
+    for k in keys:
+        v = params.get(k)
+        for x in v if isinstance(v, list) else [v]:
+            if isinstance(x, str) and x.strip() and "\n" not in x:
+                try:
+                    f = Path(x).expanduser().resolve()
+                    if f.is_file() and f not in found:
+                        found.append(f)
+                except (OSError, RuntimeError, ValueError):
+                    pass
+    return found
+
+
+def check(steps: list[dict], chk: Problems, inputs: list | None = None) -> None:
     """Every command id and param name against PhotoCraft's own list, all at once (lite's
-    check_steps). A schema that names no "keys", or allows more, is not checked (as before lite)."""
+    check_steps). A schema that names no "keys", or allows more, is not checked (as before lite).
+    Files: this tool's own writer lists first (their messages name the PhotoCraft way), then the
+    suite's shared check (lite.step_files) on every step, registered or live only (ui./app.),
+    with the command's whole description. INPUTS (a list) gets every existing file a reading step
+    names, for guard_outputs."""
     cmds = {c["id"]: c.get("params") or "" for c in commands()}
     known = []
+
+    def shared(s, doc) -> bool:
+        """lite.step_files: refuse a step that may write a file; note the files it reads."""
+        files = step_files(s["id"], s["params"], doc, inputs or ())
+        if files.writes:
+            chk.add(s["_where"], f'leave out "{s["id"]}": {files.writes}; only OUT is saved, and no other file '
+                                 "is changed")
+            return False
+        if isinstance(inputs, list):
+            inputs.extend(f for f in files.reads if f not in inputs)
+        return True
+
     for s in steps:
         ident, where = s["id"], s["_where"]
         live_only = ident.startswith(("ui.", "app."))
@@ -480,13 +522,18 @@ def check(steps: list[dict], chk: Problems) -> None:
         elif (ident in cmds or live_only) and (why := writes_files(ident, s["params"], cmds)):
             chk.add(where, why)  # registered or not, nothing writes a file but OUT
         elif live_only:
-            continue  # live only: run skips them with a note
+            shared(s, None)  # not in the registry: judged by its id and the files it names; run skips them
         elif ident in cmds and cmds[ident].strip() in ("", "{}") and s["params"]:
             chk.add(where, f"{ident} takes no params (see: photocraft-lite params {ident})")
-        else:
+        elif ident in READS_FILES:
+            if isinstance(inputs, list):
+                inputs.extend(f for f in named_files(s["params"], READS_FILES[ident]) if f not in inputs)
+            known.append(s)
+        elif ident not in cmds or ident in IN_DOCUMENT or shared(s, cmds[ident]):
             known.append(s)
     schemas = {i: p if QUOTED.search(p) and not OPEN_PARAMS.search(p) else None for i, p in cmds.items()}
-    check_steps(known, schemas, chk, lookup="photocraft-lite find WORD", hint=suggest)
+    # files are judged above, with each command's whole description (an open schema is None here)
+    check_steps(known, schemas, chk, lookup="photocraft-lite find WORD", hint=suggest, refuse_writes=False)
 
 
 # ---------- words: one line for a whole job, sized from the picture ----------
@@ -515,6 +562,8 @@ LOOKS = {
                     ("layer.newAdjustmentLayer.vibrance", {"vibrance": 15})],
 }
 WHERE = ("topLeft", "top", "topRight", "left", "center", "right", "bottomLeft", "bottom", "bottomRight")
+# word settings that are text, where `null` is a word like any other (name=null names a layer "null")
+TEXT_SETTINGS = {"name", "font"}
 # what each word takes; its positional text (`fit 1080x1080`, `caption HELLO`) is `_args`
 WORD_PARAMS = {
     "fit": {"width", "height", "mode", "color", "anchor"},
@@ -576,11 +625,30 @@ def size_after(ident: str, p: dict, w: int, h: int) -> tuple[int, int] | None:
     return w, h
 
 
+def word_text(args) -> str:
+    """A word's text exactly as written (caption 9.90, caption true, caption null): only a whole
+    JSON string ("two  words") loses its quotes (a review found 9.90 -> 9.9, true -> True)."""
+    if not isinstance(args, str):
+        return json.dumps(args, ensure_ascii=False) if args is not None else ""
+    args = args.strip()
+    if len(args) >= 2 and args[0] == args[-1] == '"':
+        try:
+            text = json.loads(args)
+            if isinstance(text, str):
+                return text
+        except ValueError:
+            pass
+    return args
+
+
 def numbers(text: str) -> list[float] | None:
-    try:
-        return [float(x) for x in re.split(r"[\s,x]+", text.strip()) if x]
-    except ValueError:
+    """`1080x1080`, `10 20 30 40`: plain numbers only. float() also took nan, inf and 1e999, which
+    then crashed round() (verifier of the second fix)."""
+    parts = [x for x in re.split(r"[\s,x]+", text.strip()) if x]
+    if not all(NUMBER.fullmatch(x) for x in parts):
         return None
+    nums = [float(x) for x in parts]
+    return nums if all(math.isfinite(v) for v in nums) else None
 
 
 class Words:
@@ -600,12 +668,23 @@ class Words:
                     self.chk.add(where, f"{ident} needs the picture's size, which a step before it changes in a way "
                                         "that can't be told in advance (trim, crop to content, free rotate): move it earlier")
                     continue
-                params = dict(params)
+                raw = dict(getattr(params, "raw", {}))  # each setting as written: kept for text settings
+                params = Opts(params)
+                params.raw = raw
                 args = params.pop("_args", "")
                 if set(params) - WORD_PARAMS[ident]:
                     self.chk.keys(params, WORD_PARAMS[ident], where, WORD_HELP[ident])
                     continue
-                made = getattr(self, "w_" + ident)(where, str(value(args)) if args else "", params)
+                before = len(self.chk.items)
+                # `size=null`: Problems.number passes a None through and the word's arithmetic then
+                # crashed, or the setting silently fell away (verifier of the second fix). Reported,
+                # then left out, so the word's other settings are still checked.
+                for k in [k for k, v in params.items() if v is None and k not in TEXT_SETTINGS]:
+                    self.bad(where, ident, f"{k}=null: give {k} a value, or leave it out")
+                    del params[k]
+                made = getattr(self, "w_" + ident)(where, word_text(args), params)
+                if len(self.chk.items) > before:  # a bad setting: reported, nothing made
+                    continue
                 out += [{"_where": where, "id": i, "params": p, "_word": ident} for i, p in made or []]
             else:
                 out.append(s)
@@ -617,21 +696,48 @@ class Words:
     def bad(self, where: str, ident: str, msg: str) -> None:
         self.chk.add(where, f"{msg}; usage: {WORD_HELP[ident]}")
 
+    # Every setting goes through Problems (a review found `fit width=wide`, `place F x=left` and
+    # `margin=big` crashing with a TypeError, so the plan's other problems were never reported):
+    # numbers may be written as text ("1.50"), colours must be #rrggbb, and a word whose setting
+    # is wrong is reported with the others and makes no steps.
+    def number(self, p, key, where, default=None, low=None, high=None):
+        return self.chk.number(p, key, where, default, low, high)
+
+    def colour(self, p, key, where, default, names=()):
+        if p.get(key, default) in names:
+            return p.get(key, default)
+        return self.chk.color(p, key, where, default)
+
+    def strength(self, where, ident, p, default):
+        v = self.number(p, "strength", where, default)
+        if isinstance(v, (int, float)) and not 0 < v <= 1:
+            self.bad(where, ident, "strength must be a number above 0, at most 1")
+        return v
+
     def w_fit(self, where, args, p):
         w, h = self.w, self.h
         nums = numbers(args) if args else []
         if args and (not nums or len(nums) != 2):
             return self.bad(where, "fit", f'"{args}" is not WxH, e.g. 1080x1080')
-        W, H = (nums or [p.get("width"), p.get("height")])[:2]
+        if nums:
+            W, H = nums
+            if W < 1 or H < 1:
+                return self.bad(where, "fit", f'"{args}": each side must be at least 1 pixel')
+        else:
+            W, H = self.number(p, "width", where, low=1), self.number(p, "height", where, low=1)
         mode = p.get("mode", "cover")
         if mode not in ("cover", "contain"):
-            return self.bad(where, "fit", "mode must be cover (fill, crop the rest) or contain (all of it, pad the rest)")
-        if not W and not H:
+            self.bad(where, "fit", "mode must be cover (fill, crop the rest) or contain (all of it, pad the rest)")
+        color = self.colour(p, "color", where, "#000000", ("background", "foreground", "white", "black", "transparent"))
+        anchor = self.chk.choice(p, "anchor", where, WHERE, "center")
+        if not W and not H and not ("width" in p or "height" in p):
             return self.bad(where, "fit", "give the size: fit 1080x1080, or fit width=1080")
+        if not W and not H:
+            return None  # the bad width/height is already reported
         if not (W and H):  # one side: keep the shape
             W, H = (W, round(h * W / w)) if W else (round(w * H / h), H)
             mode = "contain"
-        W, H = int(W), int(H)
+        W, H = max(1, round(W)), max(1, round(H))
         s = max(W / w, H / h) if mode == "cover" else min(W / w, H / h)
         iw, ih = max(1, round(w * s)), max(1, round(h * s))
         if mode == "cover":
@@ -640,9 +746,9 @@ class Words:
                                       "resample": "bicubicSharper" if s < 1 else "bicubicSmoother"}),
                  ("layer.selectTop", {})]
         if (iw, ih) != (W, H):
-            canvas = {"width": W, "height": H, "anchor": p.get("anchor", "center")}
+            canvas = {"width": W, "height": H, "anchor": anchor}
             if mode == "contain":
-                canvas["extensionColor"] = p.get("color", "#000000")
+                canvas["extensionColor"] = color
             steps.append(("image.canvasSize", canvas))
         self.w, self.h = W, H
         return steps
@@ -651,9 +757,7 @@ class Words:
         name = args.strip().lower()
         if name not in LOOKS:
             return self.chk.add(where, f'no look "{args}"{did_you_mean(name, LOOKS)}; the looks: {", ".join(LOOKS)}')
-        strength = p.get("strength", 1)
-        if not isinstance(strength, (int, float)) or not 0 < strength <= 1:
-            return self.bad(where, "look", "strength must be a number above 0, at most 1")
+        strength = self.strength(where, "look", p, 1)
         steps = [("layer.selectTop", {})]
         for i, (ident, params) in enumerate(LOOKS[name], 1):
             steps.append((ident, {**params, "name": f"Look {name}" + (f" {i}" if len(LOOKS[name]) > 1 else "")}))
@@ -662,35 +766,50 @@ class Words:
         return steps
 
     def w_caption(self, where, text, p):
+        n0 = len(self.chk.items)
         if not text:
             return self.bad(where, "caption", "the caption has no text")
         at = p.get("where", "bottom")
         if at not in ("top", "middle", "bottom"):
-            return self.bad(where, "caption", "where must be top, middle or bottom")
-        font = p.get("font", "Inter")
+            self.bad(where, "caption", "where must be top, middle or bottom")
+        color = self.colour(p, "color", where, "#ffffff")
+        outline = self.colour(p, "outline", where, "#000000", ("none",))
+        most = self.number(p, "size", where, low=1)
+        font = raw_value(p, "font", "Inter")
+        if len(self.chk.items) > n0:
+            return None  # reported: don't measure
         m = self.measure(text, font) if self.measure else (len(text) * 60, -72, 18)
         if m is None:
             return self.bad(where, "caption", f'could not measure the text in font "{font}" (type.fonts lists the fonts)')
         width, top, bottom = m
         size = min(100 * 0.9 * self.w / max(width, 1), 100 * 0.2 * self.h / max(bottom - top, 1))
-        if isinstance(p.get("size"), (int, float)):
-            size = min(size, p["size"])
+        if most:
+            size = min(size, most)
         size = max(6, int(size))
         k, margin = size / 100, round(0.05 * self.h)
         y = {"bottom": self.h - margin - bottom * k, "top": margin - top * k,
              "middle": self.h / 2 - (top + bottom) * k / 2}[at]
         steps = [("layer.selectTop", {}),
                  ("type.create", {"x": round(self.w / 2), "y": round(y), "text": text, "align": "center",
-                                  "font": font, "size": size, "color": p.get("color", "#ffffff"),
-                                  "name": "Caption"})]
-        if p.get("outline", "#000000") != "none":
+                                  "font": font, "size": size, "color": color, "name": "Caption"})]
+        if outline != "none":
             steps.append(("layer.layerStyle.stroke", {"size": max(1, round(size / 14)), "position": "outside",
-                                                      "color": p.get("outline", "#000000"), "opacity": 100}))
+                                                      "color": outline, "opacity": 100}))
         return steps
 
     def w_place(self, where, args, p):
+        n0 = len(self.chk.items)
+        x, y = self.number(p, "x", where), self.number(p, "y", where)
+        width, height = self.number(p, "width", where, low=1), self.number(p, "height", where, low=1)
+        margin = self.number(p, "margin", where, round(0.03 * min(self.w, self.h)), low=0)
+        opacity = self.number(p, "opacity", where, low=0, high=1)
+        at = p.get("where", "center")
+        if not ("x" in p or "y" in p) and at not in WHERE:
+            self.bad(where, "place", f"where must be one of {', '.join(WHERE)}")
         if not args:
             return self.bad(where, "place", "name the picture to place")
+        if len(self.chk.items) > n0:
+            return None
         f = Path(args).expanduser().resolve()
         if not f.is_file():
             return self.chk.add(where, f"place: no such file: {f}")
@@ -700,20 +819,16 @@ class Words:
         if not fs:
             return self.chk.add(where, f"place: PhotoCraft can't open {f}")
         fw, fh = fs
-        if isinstance(p.get("width"), (int, float)):
-            s = p["width"] / fw
-        elif isinstance(p.get("height"), (int, float)):
-            s = p["height"] / fh
+        if width:
+            s = width / fw
+        elif height:
+            s = height / fh
         else:
             s = min(1, self.w / fw, self.h / fh)
         pw, ph = fw * s, fh * s
-        margin = p.get("margin", round(0.03 * min(self.w, self.h)))
         if "x" in p or "y" in p:
-            cx, cy = p.get("x", 0) + pw / 2, p.get("y", 0) + ph / 2
+            cx, cy = (x or 0) + pw / 2, (y or 0) + ph / 2
         else:
-            at = p.get("where", "center")
-            if at not in WHERE:
-                return self.bad(where, "place", f"where must be one of {', '.join(WHERE)}")
             col = 0 if "Left" in at or at == "left" else 2 if "Right" in at or at == "right" else 1
             row = 0 if at.startswith("top") else 2 if at.startswith("bottom") else 1
             cx = [margin + pw / 2, self.w / 2, self.w - margin - pw / 2][col]
@@ -721,70 +836,82 @@ class Words:
         steps = [("layer.selectTop", {}),
                  ("file.placeEmbedded", {"path": str(f), "scale": round(s * 100, 3), "fit": False,
                                          "center": [round(cx), round(cy)]}),
-                 ("layer.renameLayer", {"name": str(p.get("name", f.stem))})]
-        if isinstance(p.get("opacity"), (int, float)):
-            steps.append(("layer.setProps", {"opacity": p["opacity"]}))
+                 ("layer.renameLayer", {"name": raw_value(p, "name", f.stem)})]
+        if opacity is not None:
+            steps.append(("layer.setProps", {"opacity": opacity}))
         return steps
 
     def w_vignette(self, where, args, p):
-        strength = p.get("strength", 0.5)
-        if not isinstance(strength, (int, float)) or not 0 < strength <= 1:
-            return self.bad(where, "vignette", "strength must be a number above 0, at most 1")
+        strength = self.strength(where, "vignette", p, 0.5)
+        color = self.colour(p, "color", where, "#000000")
         w, h = self.w, self.h
         return [("layer.selectTop", {}),
                 ("select.rect", {"x": round(0.04 * w), "y": round(0.04 * h), "width": round(0.92 * w),
                                  "height": round(0.92 * h), "ellipse": True, "feather": round(0.18 * min(w, h))}),
                 ("select.inverse", {}),
-                ("layer.newFillLayer.solidColor", {"color": p.get("color", "#000000")}),
+                ("layer.newFillLayer.solidColor", {"color": color}),
                 ("layer.renameLayer", {"name": "Vignette"}),
                 ("layer.setProps", {"opacity": strength}),
                 ("select.deselect", {})]
 
     def w_redact(self, where, args, p):
-        nums = numbers(args) if args else [p.get(k) for k in ("x", "y", "width", "height")]
+        style = p.get("style", "pixelate")
+        if style not in ("pixelate", "blur"):
+            self.bad(where, "redact", "style must be pixelate or blur")
+        if args:
+            nums = numbers(args)
+        else:
+            before = len(self.chk.items)
+            nums = [self.number(p, k, where) for k in ("x", "y", "width", "height")]
+            if len(self.chk.items) > before:
+                return None
         if not nums or len(nums) != 4 or any(not isinstance(v, (int, float)) for v in nums):
             return self.bad(where, "redact", "give the area as X Y W H (pixels)")
         x, y, w, h = (round(v) for v in nums)
         if w <= 0 or h <= 0 or (self.size and (x < 0 or y < 0 or x + w > self.w or y + h > self.h)):
             return self.chk.add(where, f"redact: the area {x},{y} {w}x{h} is not inside the {self.w}x{self.h} picture")
-        style = p.get("style", "pixelate")
-        if style not in ("pixelate", "blur"):
-            return self.bad(where, "redact", "style must be pixelate or blur")
         hide = (("filter.pixelate.mosaic", {"cellSize": max(6, min(w, h) // 5)}) if style == "pixelate"
                 else ("filter.blur.gaussianBlur", {"radius": max(6, round(min(w, h) / 5))}))
         # Burned in: a pixelated copy on top left the face in the layers below of a .pcraft (review
         # of bdf27bd). Hidden layers go, the visible ones merge into one (an empty layer first, as
         # mergeVisible needs two; it keeps transparency, flattenImage paints it white), then hide.
+        # Saved channels and metadata are dropped from the saved file (scrub_redacted).
         return [("layer.selectTop", {}), ("layer.new.layer", {"name": "Redact"}), ("layer.delete.hiddenLayers", {}),
                 ("layer.mergeVisible", {}), ("select.rect", {"x": x, "y": y, "width": w, "height": h}), hide,
                 ("select.deselect", {})]
 
     def w_border(self, where, args, p):
-        size = p.get("size", max(1, round(0.03 * min(self.w, self.h))))
-        if not isinstance(size, int) or size <= 0:
+        size = self.number(p, "size", where, max(1, round(0.03 * min(self.w, self.h))), low=1)
+        color = self.colour(p, "color", where, "#ffffff")
+        if size != int(size):
             return self.bad(where, "border", "size must be a whole number of pixels")
+        size = int(size)
         self.w, self.h = self.w + 2 * size, self.h + 2 * size
         return [("layer.flattenImage", {}),
                 ("image.canvasSize", {"width": size * 2, "height": size * 2, "relative": True,
-                                      "extensionColor": p.get("color", "#ffffff")}),
+                                      "extensionColor": color}),
                 ("layer.selectTop", {})]
 
     def w_enhance(self, where, args, p):
         steps = [("layer.selectTop", {}), ("layer.stampVisible", {}), ("layer.renameLayer", {"name": "Enhance"}),
                  ("image.autoTone", {})]
-        if p.get("denoise") is True:
+        if self.chk.flag(p, "denoise", where):
             steps.append(("filter.noise.reduceNoise", {"strength": 5}))
         return steps + [("filter.sharpen.unsharpMask", {"amount": 60, "radius": 1, "threshold": 2})]
 
 
-def load_steps(text: str, then: str, size=None, measure=None) -> list[dict]:
-    """The steps in TEXT (read_steps gives it), words expanded, every problem reported at once."""
+def load_steps(text: str, then: str, size=None, measure=None, inputs: list | None = None) -> list[dict]:
+    """The steps in TEXT (read_steps gives it), words expanded, every problem reported at once.
+    INPUTS (a list) gets every existing file the steps read."""
     chk = Problems()
     steps = Words(size, measure, chk).expand(parse(text, chk))
-    check(steps, chk)  # the lines that did parse: every problem in one report
+    found: list = []
+    check(steps, chk, found)  # the lines that did parse: every problem in one report
     if not steps and not chk.items:
         fail("there are no steps: write one command per line (see help)")
     report(chk, then)
+    if inputs is not None:
+        inputs.extend(f for f in [*found, *step_inputs(steps)] if f not in inputs)
     return steps
 
 
@@ -880,33 +1007,83 @@ def redacted(steps: list[dict]) -> bool:
     return any(s.get("_word") == "redact" for s in steps)
 
 
-def forget_original(pcraft: Path) -> str | None:
-    """A redacted .pcraft must keep no copy of the original: drop the document's EXIF and XMP (a
-    camera's EXIF holds a thumbnail of the whole photo; verifier of the first fix found the face in
-    it) and its PSD resources (a PSD's thumbnail is one), with the blobs nothing else uses. The
-    flat formats PhotoCraft writes drop them already. Returns a note, or None if there was none."""
+METADATA_NOTE = "dropped the picture's metadata (EXIF, XMP): a camera's thumbnail in it shows what redact hides"
+# what a camera or editor hides a copy of the whole photo in: an EXIF block (its IFD1 thumbnail and
+# MakerNote previews) and an XMP packet (xmp:Thumbnails, base64 JPEG)
+METADATA_MARKS = (b"Exif\0\0", b"<x:xmpmeta", b"http://ns.adobe.com/xap/1.0/", b"xmpGImg:image", b"Thumbnails>")
+
+
+def scrub_redacted(pcraft: Path) -> list[str]:
+    """A redacted picture must keep no copy of the original anywhere in the file. In the saved
+    .pcraft (every redacted save goes through one): drop the document's EXIF and XMP (a camera's EXIF
+    holds a thumbnail of the whole photo, its MakerNote previews; XMP can hold xmp:Thumbnails: the
+    verifiers of the first two fixes found the face in each), its PSD resources and raw blocks (a
+    PSD's thumbnail is one), every saved channel (an alpha channel copied from Red is the whole
+    photo in grey) and the Quick Mask and selection, then the tiles and blobs nothing uses any more.
+    Rewrites PCRAFT in place; returns a note per thing dropped."""
     try:
         with zipfile.ZipFile(pcraft) as z:
             entries = [(i, z.read(i.filename)) for i in z.infolist()]
-    except (OSError, zipfile.BadZipFile):
-        fail(f"{pcraft} was saved but can't be read back to drop its metadata: delete it, then save "
-             "as .png or .jpg instead (redact must keep no copy of what it hides)")
-    data = dict((i.filename, b) for i, b in entries)
-    man = json.loads(data["manifest.json"])
-    meta = man.get("document", {}).get("metadata") or {}
-    if not (meta.get("exif") or meta.get("xmp") or meta.get("psd_resources")):
-        return None
-    meta.update(exif=None, xmp=None, psd_resources=[])
+        data = dict((i.filename, b) for i, b in entries)
+        man = json.loads(data["manifest.json"])
+        doc = man["document"]
+    except (OSError, KeyError, ValueError, TypeError, zipfile.BadZipFile):
+        fail(f"{pcraft} can't be read back to drop what redact hides: nothing was saved (redact keeps no "
+             "copy of what it hides; report this)")
+    notes = []
+    meta = doc.get("metadata") or {}
+    if meta.get("exif") or meta.get("xmp") or meta.get("psd_resources") or meta.get("psd_global_blocks"):
+        notes.append(METADATA_NOTE)
+    if isinstance(doc.get("metadata"), dict):
+        meta.update(exif=None, xmp=None, psd_resources=[], psd_global_blocks=[])
+    chans = doc.get("channels") or []
+    if chans:
+        names = ", ".join(str(c.get("name")) for c in chans if isinstance(c, dict))
+        notes.append(f"deleted {len(chans)} saved channel(s) ({names}): a channel can keep a grey copy of what "
+                     "redact hides")
+        doc["channels"] = []
+    if doc.get("quick_mask"):
+        notes.append("dropped the Quick Mask: it can keep a copy of what redact hides")
+    for key in ("quick_mask", "selection"):
+        if key in doc:
+            doc[key] = None
     text = json.dumps(man, separators=(",", ":"))
     tmp = pcraft.with_name(f".{pcraft.name}.part")
     with zipfile.ZipFile(tmp, "w") as z:
         for info, blob in entries:
             name = info.filename
-            if name.startswith("blobs/") and name[6:].split(".")[0] not in text:
-                continue  # only the metadata used it
+            if name.startswith(("blobs/", "tiles/")) and name.split("/")[-1].split(".")[0] not in text:
+                continue  # only what was dropped used it
             z.writestr(info, text.encode() if name == "manifest.json" else blob)
     os.replace(tmp, pcraft)
-    return "dropped the picture's metadata (EXIF, XMP): a camera's thumbnail in it shows what redact hides"
+    return notes
+
+
+def save_redacted(stage: Path, dst: Path) -> list[str]:
+    """STAGE, a redacted .pcraft, scrubbed (scrub_redacted) and saved as DST in DST's format: written
+    under a hidden .part name, its bytes read back (one that still holds an EXIF block or an XMP
+    packet is deleted), then renamed to DST, so a refused save leaves DST as it was."""
+    notes = scrub_redacted(stage)
+    part = dst.with_name(f".{dst.name}.part")
+    try:
+        if dst.suffix.lower() == ".pcraft":
+            shutil.copyfile(stage, part)
+        else:
+            proc = run_cli("convert", str(stage), str(part), "--format", dst.suffix[1:].lower(), "--metadata", "none")
+            if proc.returncode or not part.exists():
+                err = [ln for ln in (proc.stderr or proc.stdout).strip().splitlines() if ln.strip()]
+                fail((err[-1] if err else f"photocraft-cli exited {proc.returncode}").removeprefix("error: ")
+                     + " (nothing was saved)")
+            for ln in proc.stderr.splitlines():
+                if ln.strip():
+                    print(ln[:300])
+            if any(m in part.read_bytes() for m in METADATA_MARKS):
+                fail(f"PhotoCraft wrote metadata into {dst.name} after redact, so it was not saved (nothing was "
+                     "saved): save as .png instead")
+        os.replace(part, dst)
+    finally:
+        part.unlink(missing_ok=True)
+    return notes
 
 
 OUT_SUFFIXES = (".pcraft", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".psd", ".gif", ".bmp")
@@ -918,16 +1095,36 @@ def cmd_run(src: str, dst: str, steps_path: str) -> None:
     if not dst_p.exists():  # ending, folder, sandbox: before the steps
         out_path(dst, [src_p], OUT_SUFFIXES)
     size = picture_size(src_p) or fail(f"PhotoCraft can't open {src_p}")
-    steps = load_steps(read_steps(steps_path), "saved", size, headless_measure(src_p))
+    read: list = []
+    steps = load_steps(read_steps(steps_path), "saved", size, headless_measure(src_p), read)
     # never IN nor a picture the steps read (named first: --replace can't help), then an existing OUT
-    guard_outputs([dst_p], [src_p, *step_inputs(steps)])
+    guard_outputs([dst_p], [src_p, *read])
     out_path(dst, [src_p], OUT_SUFFIXES)
     args = ["run", str(src_p)]
     ran = [s for s in steps if not s["id"].startswith(("ui.", "app."))]
     for s in ran:
         args += ["--cmd", s["id"], "--params", json.dumps(s["params"])]
-    args += ["--out", str(dst_p)]
-    proc = run_cli(*args)
+    # a redacted picture is saved as a .pcraft first, scrubbed of every copy of the original
+    # (metadata thumbnails, saved channels), then written as OUT (save_redacted)
+    hide = redacted(steps)
+    stage_dir = Path(tempfile.mkdtemp(prefix="pc-", dir="/tmp")) if hide else None
+    out = stage_dir / "redacted.pcraft" if hide else dst_p
+    try:
+        args += ["--out", str(out)]
+        proc = run_cli(*args)
+        report_run(src_p, steps, ran, proc)
+        if not out.exists():
+            fail(f"PhotoCraft reported success but {out} was not written")
+        for note in save_redacted(out, dst_p) if hide else ():
+            print("ok  " + note)
+    finally:
+        if stage_dir:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+    print(f"saved {dst_p}")
+
+
+def report_run(src_p: Path, steps: list[dict], ran: list[dict], proc) -> None:
+    """Each step's line, the warnings; on a failed step, its line and exit 1."""
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
     for ln in lines:
         print("ok  " + ln[:200])
@@ -942,11 +1139,6 @@ def cmd_run(src: str, dst: str, steps_path: str) -> None:
         where = ran[len(lines)]["_where"] if len(lines) < len(ran) else ran[-1]["_where"]
         print(f"FAILED at {where}: fix that line and run again (nothing was saved)")
         sys.exit(1)
-    if not dst_p.exists():
-        fail(f"PhotoCraft reported success but {dst_p} was not written")
-    if dst_p.suffix.lower() == ".pcraft" and redacted(steps) and (note := forget_original(dst_p)):
-        print("ok  " + note)
-    print(f"saved {dst_p}")
 
 
 def cmd_batch(args: list[str]) -> None:
@@ -1089,8 +1281,9 @@ def cmd_do(args: list[str]) -> None:
             return None
         live.step("edit.undo", {})
         return bounds_at_100((r or {}).get("bounds"), 500)
-    steps = load_steps(read_steps(" ".join(args)), "run", size, measure)
-    remember_inputs(step_inputs(steps))
+    read: list = []
+    steps = load_steps(read_steps(" ".join(args)), "run", size, measure, read)
+    remember_inputs(read)
     if redacted(steps):
         CTL.dir.mkdir(parents=True, exist_ok=True)
         redacted_file().touch()
@@ -1141,15 +1334,21 @@ def write_via_home(out: str, method: str, params: dict, label: str) -> None:
     guard_outputs([dest], inputs)  # never a file the app read; an existing one only with --replace
     inside = HOME in dest.parents
     stage = CTL.dir if HOME in CTL.dir.parents else HOME / ".cache" / "photocraft-lite"  # the app writes only here
-    target = dest if inside else stage / "out" / dest.name
+    # after a redact the app saves a .pcraft, scrubbed of every copy of the original, then saved as OUT
+    hide = method == "app.save" and redacted_file().exists()
+    target = stage / "out" / f".redacted-{os.getpid()}.pcraft" if hide else dest if inside else stage / "out" / dest.name
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not show(label, lambda: live.call(method, {**params, "path": str(target)})):
-        sys.exit(1)
-    if not inside:
-        shutil.move(str(target), str(dest))
-    if method == "app.save" and dest.suffix.lower() == ".pcraft" and redacted_file().exists() \
-            and (note := forget_original(dest)):
-        print("ok  " + note)
+    try:
+        if not show(label, lambda: live.call(method, {**params, "path": str(target)})):
+            sys.exit(1)
+        if hide:
+            for note in save_redacted(target, dest):
+                print("ok  " + note)
+        elif not inside:
+            shutil.move(str(target), str(dest))
+    finally:
+        if hide:
+            target.unlink(missing_ok=True)
     print(f"saved {dest}")
 
 
