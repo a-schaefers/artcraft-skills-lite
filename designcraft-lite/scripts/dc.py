@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (PATH_KEYS, SANDBOX, App, Failed, Mcp, Problems, decode_png, describe, did_you_mean,  # noqa: E402
+from lite import (PATH_KEYS, App, Failed, Mcp, Problems, decode_png, describe, did_you_mean,  # noqa: E402
                   encode_png, fail, fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report,
                   resolve, settings, sheet, step_files, warn)
 
@@ -740,7 +740,7 @@ def page_numbers(spec: str) -> list[int]:
 class Engine:
     def __init__(self, port: int | None = None):
         extra = ["mcp"] + (["--connect", str(port)] if port else [])
-        self.m = Mcp(APP.flatpak(*extra, command=APP.cli_name), APP)
+        self.m = Mcp(APP.launch(*extra), APP)
         self.live = bool(port)
 
     def run(self, cmd: str, **params):
@@ -812,10 +812,14 @@ def check_steps_app(plan: Plan, cat: dict, chk: Problems) -> None:
 
 
 def sandbox_families() -> list[str]:
+    """The font families DesignCraft can use: the Flatpak runtime's fc-list (the sandbox sees no host
+    fonts), or with any other install your system's fc-list (it uses the host's fonts), plus the fonts the
+    app carries itself. No fc-list natively: only those (2026-12-03, any install)."""
     try:
-        out = subprocess.run(["flatpak", "run", "--die-with-parent", *SANDBOX, "--command=fc-list", APP.id,
-                              ":", "family"], capture_output=True, text=True, timeout=60).stdout
-    except (OSError, subprocess.TimeoutExpired):
+        run = APP.launch(":", "family", tool="fc-list")
+        out = subprocess.run(run.argv, env=run.env, capture_output=True, text=True, timeout=60,
+                             stdin=subprocess.DEVNULL).stdout
+    except (Failed, OSError, subprocess.TimeoutExpired):
         out = ""
     fams = {ln.split(",")[0].strip() for ln in out.splitlines() if ln.strip()}
     return sorted(fams | {"Inter", "Source Sans 3", "Source Serif 4", "Noto Sans Hebrew", "Noto Sans Devanagari"})
@@ -2046,8 +2050,8 @@ def cmd_start(file: str | None, port: int) -> None:
     (STATE / "config").mkdir(parents=True, exist_ok=True)
     log = open(STATE / "app.log", "w")
     # Own settings folder; the control port is an argument (DesignCraft's channel has no token).
-    proc = subprocess.Popen(["flatpak", "run", *SANDBOX, f"--env=DESIGNCRAFT_CONFIG_DIR={STATE / 'config'}",
-                             APP.id, "--control", str(port), *extra], stdout=log, stderr=subprocess.STDOUT,
+    run = APP.launch("--control", str(port), *extra, gui=True, env={"DESIGNCRAFT_CONFIG_DIR": STATE / "config"})
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(90):
         try:

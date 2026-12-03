@@ -1,8 +1,8 @@
-"""Tests for craft-anything-lite's ca.py, against the real Craft Anything Flatpak.
+"""Tests for craft-anything-lite's ca.py, against the real Craft Anything (any install).
 
     python3 -m unittest tests.test_ca
 
-Skipped entirely when the Flatpak ai.storyteller.craft-anything isn't installed. Every input is generated
+Skipped entirely when no Craft Anything install is found (tests/installs.py: the tool's own finder). Every input is generated
 here into a temp folder (nothing is read from or written to tests/fixtures): a zip of a red 16x16 PNG, a
 blue 32x8 PNG and a 0.5 s WAV; a Godot 4.2 pack holding them; a SQLite save; two small programs compiled
 from C that differ in one function and one string (those tests skip without gcc). Craft Anything has no
@@ -28,6 +28,9 @@ CA = ROOT / "craft-anything-lite" / "scripts" / "ca.py"
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "tests"))
+import installs  # noqa: E402
+
 RED, BLUE = (255, 0, 0), (0, 0, 255)
 SOURCE = r'''#include <stdio.h>
 #include <string.h>
@@ -38,8 +41,7 @@ int main(int c, char**v){ printf("%s %d\n", GREETING, score(c)); if(c>1 && strcm
 
 
 def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.craft-anything"], capture_output=True).returncode == 0
+    return installs.have_app("craft-anything")
 
 
 def ca(*args, cwd=None) -> subprocess.CompletedProcess:
@@ -114,7 +116,7 @@ def make_inputs(d: Path) -> None:
             subprocess.run(["gcc", "-O1", "-o", str(d / name), str(d / f"{name}.c")], check=True)
 
 
-@unittest.skipUnless(have_app(), "Craft Anything Flatpak not installed")
+@installs.needs_app("craft-anything")
 class Headless(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

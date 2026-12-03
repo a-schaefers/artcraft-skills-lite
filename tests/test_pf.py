@@ -1,9 +1,9 @@
-"""Tests for pdfcraft-lite's pf.py, against the real PdfCraft Flatpak.
+"""Tests for pdfcraft-lite's pf.py, against the real PdfCraft (any install).
 
     python3 -m unittest tests.test_pf                    headless tests (no window)
     PF_LIVE=1 python3 -m unittest tests.test_pf          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.pdfcraft isn't installed. The PDFs are made
+Skipped entirely when no PdfCraft install is found (tests/installs.py: the tool's own finder). The PDFs are made
 here, in a temp folder, from plain text (report.txt: three pages, a name, an email, a phone
 number and a card number on them); figure.png is copied there first, so tests/fixtures is
 never handed to the app.
@@ -22,13 +22,15 @@ FIGURE = ROOT / "tests" / "fixtures" / "figure.png"
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "tests"))
+import installs  # noqa: E402
+
 REPORT = ("Quarterly Report\n\nThis is page one. Contact Ann Example at ann@example.com or 555-123-4567.\f"
           "Page two: the budget is 12,000 dollars.\fPage three: the end. Card 4111 1111 1111 1111.")
 
 
 def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.pdfcraft"], capture_output=True).returncode == 0
+    return installs.have_app("pdfcraft")
 
 
 def pf(*args, env=None, cwd=None) -> subprocess.CompletedProcess:
@@ -41,7 +43,7 @@ def pages_text(path: Path, password=None) -> list[str]:
     return [p.split("\n", 1)[1].strip() if "\n" in p else "" for p in out.split("--- page ")[1:]]
 
 
-@unittest.skipUnless(have_app(), "PdfCraft Flatpak not installed")
+@installs.needs_app("pdfcraft")
 class Headless(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

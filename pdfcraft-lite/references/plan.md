@@ -21,7 +21,8 @@ top-left (72 points = 1 inch; Letter 612x792, A4 595x842). `rect=`/`area=` are X
 | `add FILE [pages=] [at=N] [password=PW] [fit=] [dpi=]` | more pages at the end, or starting at page N. `insert FILE at=N` is the same |
 | `blank [count=1] [at=N] [size=a4\|letter\|legal\|a3\|a5\|WxH]` | empty pages; as the first line it starts a new PDF |
 
-Word and Excel files need LibreOffice, which this Flatpak doesn't have.
+Word and Excel files need LibreOffice, which the Flatpak doesn't have (another install of PdfCraft
+may use the computer's LibreOffice; untested).
 
 ## Pages
 

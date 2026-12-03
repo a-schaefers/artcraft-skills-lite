@@ -180,7 +180,7 @@ class Engine:
 
     def __init__(self, port: int | None = None) -> None:
         args = ["mcp"] + (["--connect", f"127.0.0.1:{port}"] if port else [])
-        self.m = Mcp(APP.flatpak(*args, command=APP.cli_name), APP)
+        self.m = Mcp(APP.launch(*args), APP)
 
     def run(self, cid: str, params: dict | None = None):
         return self.m.tool_json("run_command", {"command": cid, "params": params or {}})
@@ -1703,9 +1703,8 @@ def cmd_start(file: str | None, port: int) -> None:
             fail(str(e))
     STATE.mkdir(parents=True, exist_ok=True)
     log = open(STATE / "app.log", "w")
-    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp",
-                             "--env=DECKCRAFT_NO_RECOVERY=1", "--env=DECKCRAFT_NO_PREFS=1", APP.id,
-                             "--control", str(port)], stdout=log, stderr=subprocess.STDOUT,
+    run = APP.launch("--control", str(port), gui=True, env={"DECKCRAFT_NO_RECOVERY": 1, "DECKCRAFT_NO_PREFS": 1})
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(90):
         if port_open(port):

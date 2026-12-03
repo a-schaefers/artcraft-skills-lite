@@ -1,6 +1,6 @@
 ---
 name: deckcraft-lite
-description: Make slide decks with DeckCraft (ArtCraft's PowerPoint, Flatpak on Linux) through one small tool, deckcraft-lite. Use for any presentation job - pitch decks, class or lecture slides, meme and joke decks, game design pitches, product launches, slides from an outline, speaker notes, charts, tables, diagrams, pictures, transitions and animations - for saving PowerPoint .pptx, PDF (also notes pages and handouts), one PNG per slide or an animated GIF, for reading an existing .pptx back as an outline, or editing one; or when the user mentions DeckCraft, PowerPoint or slides.
+description: Make slide decks with DeckCraft (ArtCraft's PowerPoint, any install on Linux) through one small tool, deckcraft-lite. Use for any presentation job - pitch decks, class or lecture slides, meme and joke decks, game design pitches, product launches, slides from an outline, speaker notes, charts, tables, diagrams, pictures, transitions and animations - for saving PowerPoint .pptx, PDF (also notes pages and handouts), one PNG per slide or an animated GIF, for reading an existing .pptx back as an outline, or editing one; or when the user mentions DeckCraft, PowerPoint or slides.
 metadata:
   upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a deckcraft/
   app: DeckCraft 0.20.0 (92c3ac174)

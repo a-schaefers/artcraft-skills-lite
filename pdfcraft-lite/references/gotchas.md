@@ -7,13 +7,14 @@
    `ocr` line above them (the tool warns when picture pages meet such a line).
 2. **OCR splits some words**: an email came out `ann @example.com`, so `redact
    pattern=email` matched nothing on the scan. Redact the exact words too, and check with
-   `text OUT`. OCR is English only (`ocrs`; Tesseract isn't in the Flatpak).
+   `text OUT`. OCR is English only with the Flatpak (`ocrs`; Tesseract isn't in it; other installs untested).
 3. **A redaction that matches nothing is an error** in PdfCraft: `nothing matched, so nothing
    was marked`. The tool checks the words against the document's text before running.
 4. **Highlights are per page** in PdfCraft (`"Quarterly" was not found on page 2`); the
    `highlight` word finds the pages first and marks every match on them.
-5. **Word/Excel/PowerPoint need LibreOffice**, which this install lacks: `opening Word, Excel
-   and PowerPoint files needs LibreOffice, which isn't installed (get it free from libreoffice.org)`.
+5. **Word/Excel/PowerPoint need LibreOffice**, which the Flatpak lacks (another install may use the
+   computer's, untested): `opening Word, Excel and PowerPoint files needs LibreOffice, which isn't
+   installed (get it free from libreoffice.org)`.
 6. **Pictures come in at 72 dpi**: a 1275-pixel scan became a 1275-point (17.7 inch) page.
    Use `fit=a4`/`fit=letter` (or `dpi=`) on the open/add line.
 7. **Page numbers are drawn when their line runs.** A footer `Page 1 of 3` stayed `of 3`

@@ -1,6 +1,6 @@
 ---
 name: designcraft-lite
-description: Lay out print and screen pages with DesignCraft (ArtCraft's InDesign-like page layout app, Flatpak on Linux) through one small tool, designcraft-lite. Use for flyers, posters, event invites, menus and price lists, brochures and tri-folds, business cards, postcards, magazine and newsletter pages with columns, page numbers and stories that flow across pages, Instagram/Facebook/story posts and banners; print-ready PDF with bleed and crop marks, PNG/JPG of each page, .designcraft/.idml/.pptx files; changing text in an existing .designcraft or .idml - or when the user mentions DesignCraft or InDesign.
+description: Lay out print and screen pages with DesignCraft (ArtCraft's InDesign-like page layout app, any install on Linux) through one small tool, designcraft-lite. Use for flyers, posters, event invites, menus and price lists, brochures and tri-folds, business cards, postcards, magazine and newsletter pages with columns, page numbers and stories that flow across pages, Instagram/Facebook/story posts and banners; print-ready PDF with bleed and crop marks, PNG/JPG of each page, .designcraft/.idml/.pptx files; changing text in an existing .designcraft or .idml - or when the user mentions DesignCraft or InDesign.
 metadata:
   upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a designcraft/
   app: DesignCraft 0.22.0 (1cb148f92)

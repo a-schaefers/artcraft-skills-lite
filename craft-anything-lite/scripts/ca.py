@@ -17,6 +17,7 @@ user's decision, so SKILL.md says to write them only for files the user owns or 
 from __future__ import annotations
 
 import difflib
+import hashlib
 import html
 import json
 import os
@@ -414,17 +415,16 @@ def catalog() -> tuple[dict, set]:
     """Every tool ({name: tool with inputSchema, annotations}) and the Clean-room ones. The full list
     comes from a Deep listing: it only lists tools, it opens no file."""
     if not _TOOLS:
-        commit = subprocess.run(["flatpak", "info", "--show-commit", APP.id], capture_output=True,
-                                text=True).stdout.strip()
-        if not commit:
-            fail(f"{APP.id} is not installed: run install.sh, or flatpak install --user artcraft-oci {APP.id}")
-        cache = STATE / f"tools-{commit[:16]}.json"
+        # Keyed by the install (the Flatpak's commit, else the binary's path, size and time: any install,
+        # 2026-12-03), so an update lists afresh; APP.stamp() fails saying how to install when none is found.
+        key = hashlib.sha256(APP.stamp().encode()).hexdigest()[:16]
+        cache = STATE / f"tools-{key}.json"
         try:
             data = json.loads(cache.read_text())
         except (OSError, ValueError):
             data = {}
             for mode in ("--deep", "--clean-room"):  # tools/list only: no file is named or opened
-                m = Mcp(APP.flatpak(mode, "mcp", "--all-tools", command=APP.cli_name), APP)
+                m = Mcp(APP.launch(mode, "mcp", "--all-tools"), APP)
                 try:
                     data[mode] = m.tools()
                 finally:
@@ -763,7 +763,7 @@ def check_step(s: dict, tools: dict, clean: set, base: Path, out_kind: str, chk:
 class Session:
     def __init__(self, deep: bool, allow_run: bool) -> None:
         flags = ["--deep" if deep else "--clean-room"] + (["--allow-run"] if allow_run else [])
-        self.mcp = Mcp(APP.flatpak(*flags, "mcp", "--all-tools", command=APP.cli_name), APP, timeout=WAIT)
+        self.mcp = Mcp(APP.launch(*flags, "mcp", "--all-tools"), APP, timeout=WAIT)
         self.docs: dict[Path, str] = {}
 
     def call(self, tool: str, args: dict) -> dict:
@@ -1488,7 +1488,7 @@ def out_place(out: str, kind: str, inputs: list[Path]) -> Path | None:
     if not dst.parent.is_dir():
         fail(f"no such folder: {dst.parent}")
     if not in_sandbox(dst.parent):
-        fail(f"{dst.parent} is outside your home folder and /tmp, where Craft Anything can't write")
+        fail(f"{dst.parent} is outside your home folder and /tmp, where Craft Anything's Flatpak can't write")
     guard_outputs([dst], inputs)  # also a hard link to an input; then an existing OUT needs --replace
     if dst.exists() and REPLACE:
         if kind == "folder" and dst.is_dir() and any(dst.iterdir()) and not (dst / MARK).exists():

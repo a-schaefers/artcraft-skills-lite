@@ -22,10 +22,13 @@ The plan words handle all of these. They matter when you write `step` lines.
 - **New boxes get a 1 pt black stroke.** `box` sets `stroke=none` unless you give `stroke=`.
 - **Inter has no Bold.** You get `note: Inter has no "Bold"; DesignCraft uses SemiBold`
   (preflight in the app: "Missing font style: Inter Bold (using Inter SemiBold)").
-  Use `font=Source Sans 3` (no quotes needed), Liberation Sans or Carlito for a real bold (`fonts`).
-- **Only the app's own fonts exist:** Inter, Source Sans 3, Source Serif 4, Noto Hebrew/Devanagari,
-  and the Flatpak runtime's (Liberation, DejaVu, TeX Gyre, Caladea, Carlito, Free*). Fonts installed
-  on the computer are not visible; the tool refuses one that is not in `fonts`: `font "Helvetica" is not installed; list them: designcraft-lite fonts`.
+  Use `font=Source Sans 3` (no quotes needed) for a real bold, or another font `fonts` lists with bold
+  (the Flatpak's Liberation Sans or Carlito).
+- **Only the fonts in `fonts` exist:** the app's own (Inter, Source Sans 3, Source Serif 4, Noto
+  Hebrew/Devanagari), plus, with the Flatpak, its runtime's (Liberation, DejaVu, TeX Gyre, Caladea,
+  Carlito, Free*): fonts installed on the computer are not visible there. Any other install (AppImage,
+  package, tarball) uses the computer's fonts instead, so the list differs per machine. The tool
+  refuses one that is not in `fonts`: `font "Helvetica" is not installed; list them: designcraft-lite fonts`.
 - **Autoflow starts on a new page.** A story set to flow fills its frame, then adds whole pages; it
   does not use the empty columns left on the current page. Put a `more` frame there yourself.
 - **Small pictures print soft:** `warning: line 5: figure.png: effective 66 ppi (< 150)` on PDFs.
@@ -41,5 +44,5 @@ The plan words handle all of these. They matter when you write `step` lines.
   command, `file.saveACopy` too). They read `leave out "ID": REASON; only OUT is saved`. Reading
   steps (`file.place`, `place.load files=[{path}]`, `style.load`) pass, and their files count as
   inputs, so OUT can't be one of them.
-- **The open app:** killing the `flatpak` process alone leaves the window open; `quit` closes the
-  whole process group that `start` began. Never close DesignCraft windows you did not start.
+- **The open app:** with the Flatpak, killing the `flatpak` process alone leaves the window open;
+  `quit` closes the whole process group that `start` began (any install). Never close DesignCraft windows you did not start.
