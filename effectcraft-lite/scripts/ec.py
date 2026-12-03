@@ -1,0 +1,1207 @@
+#!/usr/bin/env python3
+"""effectcraft-lite: motion graphics with EffectCraft (ArtCraft's After Effects) from plain plan lines.
+
+A plan is lines like `comp 1920x1080 seconds=5`, `text SALE at=0.5 animate=typewriter`,
+`move text1 from=off-left to=middle`, `effect Glow on=text1 radius=40`; `make` checks every line
+against EffectCraft's own lists, builds the project in one headless EffectCraft and renders OUT.
+Run with no arguments for help. Standard library only; lite.py sits next to this file.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
+                  fail, fmt, out_path, parse_step, plan_lines, read_plan_text, report, resolve, settings,
+                  sheet)
+
+APP = App("ai.storyteller.effectcraft", "effectcraft-cli")
+STATE = Path(os.environ.get("EFFECTCRAFT_LITE_STATE") or Path.home() / ".cache" / "effectcraft-lite")
+LIVE_PORT = 19881  # not one the user's own EffectCraft would use
+VIDEO_OUT = {".mp4": [], ".mov": ["--prores", "hq"], ".webm": [], ".gif": []}
+OUT_KINDS = (".mp4", ".mov", ".webm", ".gif", ".png", ".ecproj")
+MEDIA = {"image": (".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif", ".tiff", ".bmp", ".svg", ".psd", ".exr"),
+         "video": (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".gif")}
+ANIMATE = {"typewriter": "typewriter", "fade-up": "fadeUpCharacters", "fadeup": "fadeUpCharacters",
+           "bounce": "bounceInWords", "tracking": "trackingIn", "scramble": "scramble", "blur": "blurIn",
+           "jitter": "jitter", "drop": "dropInLines"}
+GRID = {"top-left": (0, 0), "top": (1, 0), "top-right": (2, 0), "left": (0, 1), "middle": (1, 1),
+        "center": (1, 1), "right": (2, 1), "bottom-left": (0, 2), "bottom": (1, 2), "bottom-right": (2, 2)}
+OFF = ("off-left", "off-right", "off-top", "off-bottom")
+SHAPES = ("rect", "rounded", "ellipse", "star", "polygon")
+EASES = ("smooth", "linear", "in", "out", "hold")
+BLENDS = ("Normal", "Multiply", "Screen", "Add", "Overlay", "SoftLight", "HardLight", "Darken", "Lighten",
+          "Difference", "ColorDodge", "ColorBurn")
+REFUSE = ("render", "renderQueue", "file.save", "file.saveAs", "file.saveCopy", "file.saveCopyAsXml",
+          "file.newProject", "file.openDemoProject", "app.quit")
+RANGE = re.compile(r"^(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)$")
+
+USAGE = {
+    "comp": "comp WxH [fps=30] [seconds=5] [background=#000000]",
+    "template": "template ID [CONTROL=value ...] [seconds=]   (IDs and controls: effectcraft-lite templates)",
+    "text": "text WORDS [at=0] [for=] [size=] [color=#ffffff] [font=] [where=middle|top|...|X,Y] "
+            "[animate=typewriter|fade-up|bounce|tracking|scramble|blur|jitter|drop] [outline=#000000] "
+            "[shadow=true] [glow=true] [name=]",
+    "shape": "shape rect|rounded|ellipse|star|polygon [size=WxH] [color=#ffffff] [where=] [outline=#] "
+             "[width=4] [opacity=100] [at=] [for=] [name=]",
+    "solid": "solid #RRGGBB [opacity=100] [at=] [for=] [name=]",
+    "image": "image FILE [size=40|fit|fill] [where=] [opacity=] [at=] [for=] [blend=Screen] [name=]",
+    "video": "video FILE [size=fill|fit|40] [where=] [opacity=] [at=] [for=] [blend=] [name=]",
+    "move": "move LAYER from=WHERE to=WHERE [at=0] [for=1] [ease=smooth|linear|in|out|hold]   "
+            "(WHERE: middle, top-left, ..., off-left, off-right, off-top, off-bottom, or X,Y)",
+    "scale": "scale LAYER FROM-TO [at=] [for=1] [ease=]   (percent, e.g. scale logo 0-100)",
+    "fade": "fade LAYER in|out|FROM-TO [at=] [for=0.5]",
+    "spin": "spin LAYER FROM-TO [at=] [for=1] [ease=]   (degrees, e.g. spin star 0-360)",
+    "wiggle": "wiggle LAYER [speed=3] [amount=20]   (shakes its position the whole time)",
+    "effect": "effect NAME [on=LAYER] [at=] [for=] SETTING=VALUE|FROM-TO ...   (effectcraft-lite effects NAME)",
+    "blend": "blend LAYER " + "|".join(BLENDS),
+    "transparent": "transparent   (no background: .png, .mov and .webm keep the see-through parts)",
+    "step": "step ID key=value ...   (any EffectCraft command: effectcraft-lite commands WORD)",
+}
+
+HELP = """effectcraft-lite: motion graphics with EffectCraft (ArtCraft's After Effects), checked before anything runs.
+
+  make PLAN OUT          build the PLAN (a file, or the lines in quotes) and save OUT: .mp4 .mov .webm
+                         .gif, .png (one frame: add a still SECONDS line), a folder (PNG frames), or .ecproj
+  check PLAN             report every mistake in a PLAN without running it
+  info FILE              size, length and frame rate of a video, picture or .ecproj
+  look FILE SECONDS...   describe frames: brightness, average colour, 3x3 colour grid
+  frame FILE SECONDS OUT.png   save one frame as a picture
+  sheet FILE OUT.png [N] N frames of FILE in one picture; prints the time of each row
+  templates              ready-made animations (lower thirds, titles, logo reveal...) and their controls
+  effects [WORD]         effect names; an exact name lists its settings, ranges and choices
+  fonts [WORD]           font names for font=
+  commands [WORD]        EffectCraft's commands (for step lines)
+  params ID              one command's parameters
+  start                  open EffectCraft with remote control (its own window)
+  show PLAN              build a PLAN in the open app
+  do ID [key=value ...]  run one command in the open app
+  save OUT               render or save what the open app has (as make's OUT)
+  quit                   close the app that start opened
+
+Plan lines (one per line; # comments ok; later lines draw on top):
+  comp 1080x1920 seconds=6 background=#101830
+  text BIG SALE at=0.5 for=4 size=160 animate=bounce glow=true
+  shape rect size=900x12 color=#ff3366 where=bottom name=bar
+  move bar from=off-left to=bottom at=0.3 for=0.8
+  image ~/Pictures/logo.png size=30 where=top
+  effect Gaussian Blur on=image1 blurriness=30-0 at=0 for=1
+  template lower-third name="Ada Lovelace" title=Mathematician bar_color=#ff3366
+Exit status 0 on success, 1 on any problem (the message says what to do next)."""
+
+
+# ---------- what EffectCraft offers ----------
+
+_CAT: dict = {}
+
+
+def app_version() -> str:
+    try:
+        out = subprocess.run(["flatpak", "info", APP.id], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    m = re.search(r"Commit:\s*(\w+)", out) or re.search(r"Version:\s*(\S+)", out)
+    return m.group(1)[:16] if m else "unknown"
+
+
+def catalog() -> dict:
+    """Commands, effects, text animations, fonts and templates, from EffectCraft (cached per app build)."""
+    if _CAT:
+        return _CAT
+    cache = STATE / f"catalog-{app_version()}.json"
+    try:
+        _CAT.update(json.loads(cache.read_text()))
+        return _CAT
+    except (OSError, ValueError):
+        pass
+    cmds = APP.json("commands", "--json")
+    _CAT["commands"] = {c["id"]: c.get("params") for c in cmds}
+    _CAT["effects"] = {e["name"]: {"id": e["id"], "category": e.get("category", ""), "params": e["params"]}
+                       for e in APP.json("exec", "effect.list", "--empty")}
+    _CAT["presets"] = [p["id"] for p in APP.json("exec", "text.presets", "--empty")]
+    _CAT["fonts"] = [f["family"] for f in APP.json("exec", "text.fonts", "--empty")["families"]]
+    temps = {}
+    for t in APP.json("exec", "templates.list", "--empty"):
+        steps = json.dumps([{"command": "templates.create", "params": {"id": t["id"]}},
+                            {"command": "essential.list", "params": {}}])
+        r = json.loads(APP.cli("run", "--commands", "-", "--empty", "--json", input=steps))
+        r = r["result"] if isinstance(r, dict) else r
+        controls = {c["name"]: {"layer": c["layer"], "path": c["path"], "type": c["type"],
+                                "value": c["value"] if isinstance(c["value"], str) else ""}
+                    for c in r[1]["result"]["controls"]}
+        temps[t["id"]] = {"name": t["name"], "description": t.get("description", ""), "width": t["width"],
+                          "height": t["height"], "fps": t["frameRate"], "seconds": t["duration"],
+                          "controls": controls}
+    _CAT["templates"] = temps
+    STATE.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(_CAT))
+    return _CAT
+
+
+def prose_names(doc) -> list[dict] | None:
+    """Parameter names of a prose signature such as `{name? (layer name), position? [x,y], ...}`.
+    (lite.prose_params misses names followed by a parenthesis; this local copy allows it.)"""
+    if not isinstance(doc, str) or not doc.strip().startswith("{"):
+        return None
+    depth, cur, pieces = 0, "", []
+    for ch in doc.strip()[1:]:
+        if ch in "{[(":
+            depth += 1
+        elif ch in "}])":
+            if depth == 0:
+                pieces.append(cur)
+                break
+            depth -= 1
+        if depth == 0 and ch in ",|":
+            pieces.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    if any("..." in p or "\u2026" in p for p in pieces):
+        return None
+    names = [m.group(1) for p in pieces if (m := re.match(r"\s*([A-Za-z_]\w*)\??(?=\s*(?::|\(|\[|$))", p))]
+    return [{"name": n} for n in names] or None
+
+
+_SCHEMAS: dict = {}
+
+
+def schemas() -> dict:
+    """{command id: [{"name"}...] | None} for lite.check_steps."""
+    if not _SCHEMAS:
+        _SCHEMAS.update({k: prose_names(v) for k, v in catalog()["commands"].items()})
+    return _SCHEMAS
+
+
+def key_of(name: str) -> str:
+    """Bar Color, bar_color, barcolor -> barcolor (so control names need no spaces or quotes)."""
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def find_effect(name: str) -> str | None:
+    fx = catalog()["effects"]
+    low = name.lower().strip()
+    for n, e in fx.items():
+        if n.lower() == low or e["id"].lower() == low:
+            return n
+    return None
+
+
+# ---------- small parsers ----------
+
+def pair(s, sep=","):
+    try:
+        parts = [float(v) for v in str(s).split(sep)]
+    except ValueError:
+        return None
+    return parts if len(parts) == 2 else None
+
+
+def size_wh(s):
+    if isinstance(s, (int, float)):
+        return [float(s), float(s)]
+    return pair(s, "x")
+
+
+# ---------- the plan ----------
+
+class Plan:
+    """Plan lines -> EffectCraft steps. Every problem goes into self.chk; nothing raises."""
+
+    def __init__(self, text: str, base: Path, chk: Problems) -> None:
+        self.chk, self.base = chk, base
+        self.items = []          # (where, word, arg, opts)
+        self.steps: list[dict] = []
+        self.layers: dict = {}   # name -> {kind, w, h, start, end, fx}
+        self.counts: dict = {}
+        self.comp = {"w": 1920, "h": 1080, "fps": 30, "seconds": None, "background": "#000000"}
+        self.template = None
+        self.transparent = False
+        self.still = None
+        self.media: dict = {}    # path -> {"size": [w, h], "seconds": s, "type": ...}
+        for where, line in plan_lines(text):
+            opts, rest = settings(" " + line)
+            rest = rest.strip()
+            word, _, arg = rest.partition(" ")
+            self.items.append((where, word.lower(), arg.strip(), opts, line))
+
+    # -- helpers
+    def add(self, where, cmd, **params):
+        self.steps.append({"_where": where, "command": cmd, "params": params})
+
+    def name_for(self, kind: str, opts: dict, where: str) -> str:
+        self.counts[kind] = self.counts.get(kind, 0) + 1
+        name = str(opts.get("name") or f"{kind}{self.counts[kind]}")
+        if name in self.layers:
+            self.chk.add(where, f'there is already a layer named "{name}": give this one another name=')
+        return name
+
+    def timing(self, where, opts, name):
+        """at= / for= -> the layer's start and end (comp seconds)."""
+        at = self.chk.number(opts, "at", where, 0, low=0)
+        dur = self.chk.number(opts, "for", where, None, low=0.04)
+        return at or 0, (at or 0) + dur if dur else None
+
+    def place(self, where, value, kind, w, h, size=0.0):
+        """A position name or X,Y -> the layer's [x, y] (text: its baseline)."""
+        W, H = self.comp["w"], self.comp["h"]
+        if value is None:
+            value = "middle"
+        xy = pair(value)
+        if xy:
+            return xy, None
+        v = str(value).lower()
+        if v in OFF:
+            x, y = {"off-left": (-w / 2 - W * 0.05, H / 2), "off-right": (W + w / 2 + W * 0.05, H / 2),
+                    "off-top": (W / 2, -h / 2 - H * 0.05), "off-bottom": (W / 2, H + h / 2 + H * 0.05)}[v]
+            if kind == "text":
+                y += size * 0.35
+            return [x, y], None
+        if v not in GRID:
+            self.chk.add(where, f'where must be one of: {", ".join(GRID)}, {", ".join(OFF)}, or X,Y '
+                                f'(not "{value}"){did_you_mean(v, list(GRID) + list(OFF))}')
+            return [W / 2, H / 2], None
+        gx, gy = GRID[v]
+        mx, my = W * 0.06, H * 0.08
+        if kind == "text":
+            x = [mx, W / 2, W - mx][gx]
+            y = [my + size * 0.8, H / 2 + size * 0.35, H - my][gy]
+            return [x, y], ["left", "center", "right"][gx]
+        x = [mx + w / 2, W / 2, W - mx - w / 2][gx]
+        y = [my + h / 2, H / 2, H - my - h / 2][gy]
+        return [x, y], None
+
+    def layer(self, where, name):
+        if name in self.layers:
+            return self.layers[name]
+        names = list(self.layers)
+        self.chk.add(where, f'no layer named "{name}"{did_you_mean(name, names)} '
+                            f'(layers so far: {", ".join(names) or "none"}; a line can only use layers made above it)')
+        return None
+
+    def key(self, where, name, path, a, b, t0, t1, ease):
+        self.add(where, "prop.addKey", layer=name, path=path, time=t0, timeBase="comp", value=a)
+        self.add(where, "prop.addKey", layer=name, path=path, time=t1, timeBase="comp", value=b)
+        if ease == "linear":
+            return
+        self.add(where, "keys.select", timeBase="comp",
+                 keys=[{"layer": name, "path": path, "time": t0}, {"layer": name, "path": path, "time": t1}])
+        if ease == "hold":
+            self.add(where, "keys.interpolation", interpolation="hold")
+        else:
+            self.add(where, "keys.easyEase", which={"smooth": "both", "in": "in", "out": "out"}[ease])
+
+    def anim_times(self, where, opts, lay, default_for=1.0):
+        at = self.chk.number(opts, "at", where, lay["start"] if lay else 0, low=0)
+        dur = self.chk.number(opts, "for", where, default_for, low=0.02)
+        ease = self.chk.choice(opts, "ease", where, EASES, "smooth")
+        return at, (at or 0) + (dur or default_for), ease
+
+    # -- static pass: comp/template first, media files
+    def prepare(self):
+        for where, word, arg, opts, line in self.items:
+            if word in ("image", "video"):
+                if not arg:
+                    self.chk.add(where, f"which file? usage: {USAGE[word]}")
+                    continue
+                try:
+                    p = resolve(arg.strip('"'), self.base, word)
+                except Failed as e:
+                    self.chk.add(where, str(e))
+                    continue
+                if p.suffix.lower() not in MEDIA[word]:
+                    self.chk.add(where, f"{p.name} is not a {word} EffectCraft reads ({' '.join(MEDIA[word])})")
+                self.media[str(p)] = None
+        if self.media:
+            self.probe_media()
+
+    def probe_media(self):
+        """Import every file once, in a scratch project, to learn each one's size and length."""
+        tmp = STATE / "tmp"
+        tmp.mkdir(parents=True, exist_ok=True)
+        proj = tmp / f"probe-{os.getpid()}.ecproj"
+        steps = json.dumps([{"command": "file.import", "params": {"paths": list(self.media)}}])
+        try:
+            APP.cli("run", "--commands", "-", "--empty", "--save-as", str(proj), input=steps)
+            info = APP.json("info", str(proj), "--json")
+        except Failed as e:
+            self.chk.add("files", f"EffectCraft could not read the files: {e}")
+            return
+        finally:
+            proj.unlink(missing_ok=True)
+        by_name = {it["name"]: it for it in info["project"]["items"] if it.get("type") != "Composition"}
+        for p in self.media:
+            it = by_name.get(Path(p).name)
+            if it:
+                self.media[p] = {"size": it.get("size") or [100, 100], "seconds": it.get("duration") or 0,
+                                 "type": it.get("type")}
+
+    # -- the compile
+    def build(self) -> list[dict]:
+        cat = catalog()
+        comp_lines = [i for i in self.items if i[1] in ("comp", "template")]
+        if len(comp_lines) > 1:
+            self.chk.add(comp_lines[1][0], "only one comp or template line per plan")
+        if comp_lines and comp_lines[0] is not self.items[0]:
+            self.chk.add(comp_lines[0][0], "put the comp or template line first")
+        if comp_lines and comp_lines[0][1] == "template":
+            c = comp_lines[0]
+            self.template_line(c[0], c[2], c[3])
+        else:
+            if comp_lines:
+                c = comp_lines[0]
+                self.comp_line(c[0], c[2], c[3])
+        self.prepare()
+        ends = []
+        for where, word, arg, opts, line in self.items:
+            if word in ("comp", "template"):
+                continue
+            fn = getattr(self, "w_" + word, None)
+            if word == "steps":
+                fn = self.w_step
+            if not fn:
+                self.chk.add(where, f'"{word}" is not a plan word{did_you_mean(word, USAGE)}. '
+                                    f'Words: {", ".join(USAGE)}')
+                continue
+            fn(where, arg, opts, line)
+        for lay in self.layers.values():
+            ends.append(lay["end"] or lay["start"])
+        if not self.template:
+            secs = self.comp["seconds"] or max([5.0] + [e + 0.5 for e in ends if e])
+            bg = self.comp["background"]
+            self.steps.insert(0, {"_where": "comp", "command": "comp.new", "params": {
+                "name": "Main", "width": self.comp["w"], "height": self.comp["h"], "frameRate": self.comp["fps"],
+                "duration": secs, "background": bg}})
+        if self.media:
+            first = 1 if self.template is None else next(
+                (i + 1 for i, st in enumerate(self.steps) if st["command"] == "templates.create"), 0)
+            self.steps.insert(first, {"_where": "files", "command": "file.import",
+                                      "params": {"paths": list(self.media)}})
+        if self.still is not None:
+            total = self.comp["seconds"] or 5
+            if self.still >= total:
+                self.chk.add("still", f"still={fmt(self.still)} is past the end ({fmt(total)} s)")
+        return self.steps
+
+    def comp_line(self, where, arg, opts):
+        self.chk.keys(opts, ("fps", "seconds", "background"), where, USAGE["comp"])
+        wh = size_wh(arg) if arg else [1920, 1080]
+        if not wh or not all(16 <= v <= 8192 for v in wh):
+            self.chk.add(where, f"usage: {USAGE['comp']}  (e.g. comp 1080x1920 for a vertical video)")
+            wh = [1920, 1080]
+        self.comp.update(w=int(wh[0]), h=int(wh[1]))
+        self.comp["fps"] = self.chk.number(opts, "fps", where, 30, low=1, high=120)
+        self.comp["seconds"] = self.chk.number(opts, "seconds", where, None, low=0.1, high=3600)
+        self.comp["background"] = self.chk.color(opts, "background", where, "#000000")
+
+    def template_line(self, where, arg, opts):
+        temps = catalog()["templates"]
+        if arg not in temps:
+            self.chk.add(where, f'no template "{arg}"{did_you_mean(arg, temps)}; list them: effectcraft-lite templates')
+            return
+        t = temps[arg]
+        self.template = arg
+        self.comp.update(w=t["width"], h=t["height"], fps=t["fps"], seconds=t["seconds"])
+        self.add(where, "templates.create", id=arg)
+        controls = {key_of(n): (n, c) for n, c in t["controls"].items()}
+        for k, v in opts.items():
+            if k == "seconds":
+                s = self.chk.number(opts, "seconds", where, None, low=0.5, high=600)
+                if s:
+                    self.comp["seconds"] = s
+                    self.add(where, "comp.settings", duration=s)
+                continue
+            if key_of(k) not in controls:
+                names = ", ".join(n.lower().replace(" ", "_") for n in t["controls"])
+                self.chk.add(where, f'{arg} has no control "{k}"{did_you_mean(key_of(k), list(controls))} '
+                                    f"(its controls: {names})")
+                continue
+            name, c = controls[key_of(k)]
+            if c["type"] == "color":
+                if not (isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", v)):
+                    self.chk.add(where, f"{k} must look like #ff3366, not {json.dumps(v)}")
+                    continue
+            else:
+                v = str(v).replace("\\n", "\n")
+            self.add(where, "prop.set", layer=c["layer"], path=c["path"], value=v)
+
+    # -- words that make layers
+    def w_text(self, where, arg, opts, line):
+        self.chk.keys(opts, ("at", "for", "size", "color", "font", "where", "animate", "outline", "shadow", "glow",
+                             "name", "opacity"), where, USAGE["text"])
+        words = arg.strip().strip('"').replace("\\n", "\n")
+        if not words:
+            self.chk.add(where, f"what text? usage: {USAGE['text']}")
+            return
+        name = self.name_for("text", opts, where)
+        W, H = self.comp["w"], self.comp["h"]
+        size = self.chk.number(opts, "size", where, round(H / 10), low=4, high=2000)
+        longest = max(len(ln) for ln in words.split("\n"))
+        em = 0.68 if sum(c.isupper() for c in words) > sum(c.islower() for c in words) else 0.56  # measured, Inter
+        if size and em * size * longest > 0.92 * W:
+            smaller = max(4, int(0.92 * W / (em * longest)))
+            if "size" in opts:
+                print(f"warning: {where}: size={fmt(size)} would run off the picture; using size={smaller}")
+            size = smaller
+        size = size or round(H / 10)
+        color = self.chk.color(opts, "color", where, "#ffffff")
+        font = opts.get("font")
+        if font and font not in catalog()["fonts"]:
+            self.chk.add(where, f'no font "{font}"{did_you_mean(str(font), catalog()["fonts"])}; '
+                                f"list them: effectcraft-lite fonts")
+            font = None
+        start, end = self.timing(where, opts, name)
+        lines = words.count("\n") + 1
+        pos, justify = self.place(where, opts.get("where"), "text", em * size * longest, size * lines, size)
+        params = {"text": words, "name": name, "size": size, "fill": color, "position": pos,
+                  "justify": justify or "center"}
+        if font:
+            params["font"] = font
+        if "outline" in opts and (oc := self.chk.color(opts, "outline", where)):
+            params.update(stroke=oc, applyStroke=True, strokeWidth=max(1, round(size / 24)))
+        self.add(where, "layer.newText", **params)
+        self.layers[name] = {"kind": "text", "w": em * size * longest, "h": size * lines, "start": start,
+                             "end": end, "fx": 0, "size": size}
+        self.after_layer(where, name, opts, start, end)
+        if "animate" in opts:
+            a = opts["animate"]
+            preset = ANIMATE.get(str(a).lower()) or (a if a in catalog()["presets"] else None)
+            if not preset:
+                self.chk.add(where, f'animate must be one of: {", ".join(k for k in ANIMATE if k != "fadeup")} (not "{a}")'
+                                    f"{did_you_mean(str(a), ANIMATE)}")
+            else:
+                self.add(where, "time.set", time=start)
+                self.add(where, "layer.applyTextPreset", layer=name, preset=preset)
+                self.add(where, "time.set", time=0)
+
+    def after_layer(self, where, name, opts, start, end):
+        """Timing, opacity, shadow and glow: shared by every layer word."""
+        if start or end:
+            self.add(where, "layer.timing", layers=[name], start=start)
+            t = {"in": start}
+            if end:
+                t["out"] = end
+            self.add(where, "layer.timing", layers=[name], **t)
+        if "opacity" in opts:
+            o = self.chk.number(opts, "opacity", where, 100, low=0, high=100)
+            self.add(where, "layer.setTransform", layers=[name], prop="opacity", value=o)
+        for k, cmd in (("shadow", "layer.style.dropShadow"), ("glow", "layer.style.outerGlow")):
+            if k in opts and self.chk.flag(opts, k, where):
+                self.add(where, cmd, layers=[name])
+        if "blend" in opts:
+            mode = self.blend_mode(where, opts["blend"])
+            if mode:
+                self.add(where, "layer.setBlendMode", layers=[name], mode=mode)
+
+    def blend_mode(self, where, v):
+        mode = {b.lower(): b for b in BLENDS}.get(str(v).lower().replace("-", "").replace(" ", ""))
+        if not mode:
+            self.chk.add(where, f'blend must be one of: {", ".join(BLENDS)} (not "{v}"){did_you_mean(str(v), BLENDS)}')
+        return mode
+
+    def w_shape(self, where, arg, opts, line):
+        self.chk.keys(opts, ("size", "color", "where", "outline", "width", "opacity", "at", "for", "name", "shadow",
+                             "glow", "blend"), where, USAGE["shape"])
+        kind = arg.strip().lower() or "rect"
+        if kind not in SHAPES:
+            self.chk.add(where, f'shape must be one of: {", ".join(SHAPES)} (not "{kind}"){did_you_mean(kind, SHAPES)}')
+            return
+        name = self.name_for("shape", opts, where)
+        side = round(self.comp["h"] / 5)
+        wh = size_wh(opts.get("size", side))
+        if not wh or not all(v > 0 for v in wh):
+            self.chk.add(where, f"size must be WxH in pixels (e.g. size=600x80) or one number, not {opts.get('size')}")
+            wh = [side, side]
+        start, end = self.timing(where, opts, name)
+        pos, _ = self.place(where, opts.get("where"), "shape", wh[0], wh[1])
+        params = {"kind": kind, "name": name, "size": wh, "fill": self.chk.color(opts, "color", where, "#ffffff"),
+                  "position": pos}
+        if "outline" in opts and (oc := self.chk.color(opts, "outline", where)):
+            params.update(stroke=oc, strokeWidth=self.chk.number(opts, "width", where, 4, low=0.5, high=500))
+        self.add(where, "layer.newShape", **params)
+        self.layers[name] = {"kind": "shape", "w": wh[0], "h": wh[1], "start": start, "end": end, "fx": 0}
+        self.after_layer(where, name, opts, start, end)
+
+    def w_solid(self, where, arg, opts, line):
+        self.chk.keys(opts, ("opacity", "at", "for", "name", "blend"), where, USAGE["solid"])
+        color = arg.strip()
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            self.chk.add(where, f"usage: {USAGE['solid']}")
+            return
+        name = self.name_for("solid", opts, where)
+        start, end = self.timing(where, opts, name)
+        W, H = self.comp["w"], self.comp["h"]
+        self.add(where, "layer.newSolid", name=name, color=color, width=W, height=H)
+        self.layers[name] = {"kind": "solid", "w": W, "h": H, "start": start, "end": end, "fx": 0}
+        self.after_layer(where, name, opts, start, end)
+
+    def media_layer(self, kind, where, arg, opts):
+        self.chk.keys(opts, ("size", "where", "opacity", "at", "for", "name", "shadow", "glow", "blend"),
+                      where, USAGE[kind])
+        try:
+            p = str(resolve(arg.strip('"'), self.base, kind))
+        except Failed:
+            return  # already reported in prepare()
+        info = self.media.get(p)
+        if not info:
+            return
+        name = self.name_for(kind, opts, where)
+        W, H = self.comp["w"], self.comp["h"]
+        sw, sh = info["size"]
+        size = opts.get("size", "fill" if kind == "video" else 40)
+        if size == "fit":
+            scale = 100 * min(W / sw, H / sh)
+        elif size == "fill":
+            scale = 100 * max(W / sw, H / sh)
+        else:
+            pct = self.chk.number({"size": size}, "size", where, 40, low=1, high=400)
+            scale = 100 * min(W * (pct or 40) / 100 / sw, H / sh) if pct and pct <= 100 else \
+                100 * W * (pct or 40) / 100 / sw
+        w, h = sw * scale / 100, sh * scale / 100
+        start, end = self.timing(where, opts, name)
+        pos, _ = self.place(where, opts.get("where"), kind, w, h)
+        item = Path(p).name
+        params = {"item": item, "time": start, "position": pos}
+        if end:
+            params["out"] = end
+        if kind == "image":
+            total = self.comp["seconds"] or 5
+            params["duration"] = (end or max(total, 30)) - start
+        self.add(where, "layer.addItem", **params)
+        self.steps[-1]["_rename"] = name
+        self.add(where, "layer.setTransform", layers=[name], prop="scale", value=[scale, scale])
+        if kind == "video" and not end:
+            end = start + (info["seconds"] or 0)
+        self.layers[name] = {"kind": kind, "w": w, "h": h, "start": start, "end": end, "fx": 0, "scale": scale}
+        self.after_layer(where, name, {k: v for k, v in opts.items() if k not in ("at", "for")}, 0, None)
+
+    def w_image(self, where, arg, opts, line):
+        if arg:
+            self.media_layer("image", where, arg, opts)
+
+    def w_video(self, where, arg, opts, line):
+        if arg:
+            self.media_layer("video", where, arg, opts)
+
+    # -- words that animate layers
+    def target(self, where, arg, usage):
+        name, _, rest = arg.strip().partition(" ")
+        if not name:
+            self.chk.add(where, f"which layer? usage: {usage}")
+            return None, None, rest
+        return name, self.layer(where, name), rest.strip()
+
+    def w_move(self, where, arg, opts, line):
+        self.chk.keys(opts, ("from", "to", "at", "for", "ease"), where, USAGE["move"])
+        name, lay, _ = self.target(where, arg, USAGE["move"])
+        if not lay:
+            return
+        if "to" not in opts:
+            self.chk.add(where, f"move needs to= ; usage: {USAGE['move']}")
+            return
+        t0, t1, ease = self.anim_times(where, opts, lay)
+        a, _ = self.place(where, opts.get("from", "middle"), lay["kind"], lay["w"], lay["h"], lay.get("size", 0))
+        b, _ = self.place(where, opts["to"], lay["kind"], lay["w"], lay["h"], lay.get("size", 0))
+        self.key(where, name, "transform/position", a, b, t0, t1, ease)
+
+    def ramp_word(self, where, arg, opts, word, path, low, high, conv):
+        self.chk.keys(opts, ("at", "for", "ease"), where, USAGE[word])
+        name, lay, rest = self.target(where, arg, USAGE[word])
+        if not lay:
+            return
+        m = RANGE.match(rest)
+        if not m:
+            self.chk.add(where, f"usage: {USAGE[word]}")
+            return
+        a, b = float(m.group(1)), float(m.group(2))
+        if not (low <= a <= high and low <= b <= high):
+            self.chk.add(where, f"{word} values must be from {fmt(low)} to {fmt(high)}")
+            return
+        t0, t1, ease = self.anim_times(where, opts, lay)
+        self.key(where, name, path, conv(a), conv(b), t0, t1, ease)
+
+    def w_scale(self, where, arg, opts, line):
+        self.ramp_word(where, arg, opts, "scale", "transform/scale", 0, 10000,
+                       lambda v: [v * self.layers.get(arg.split()[0], {}).get("scale", 100) / 100] * 2)
+
+    def w_spin(self, where, arg, opts, line):
+        self.ramp_word(where, arg, opts, "spin", "transform/rotation", -36000, 36000, lambda v: v)
+
+    def w_fade(self, where, arg, opts, line):
+        self.chk.keys(opts, ("at", "for", "ease"), where, USAGE["fade"])
+        name, lay, rest = self.target(where, arg, USAGE["fade"])
+        if not lay:
+            return
+        dur = self.chk.number(opts, "for", where, 0.5, low=0.02) or 0.5
+        if rest == "in":
+            a, b, t0 = 0, 100, self.chk.number(opts, "at", where, lay["start"], low=0)
+        elif rest == "out":
+            end = lay["end"] or self.comp["seconds"]
+            if not end and "at" not in opts:
+                self.chk.add(where, "fade out needs to know when the layer ends: give the layer for=, "
+                                    "the comp seconds=, or this line at=")
+                return
+            end = end or 0
+            a, b, t0 = 100, 0, self.chk.number(opts, "at", where, end - dur, low=0)
+        elif (m := RANGE.match(rest)) and all(0 <= float(v) <= 100 for v in m.groups()):
+            a, b, t0 = float(m.group(1)), float(m.group(2)), self.chk.number(opts, "at", where, lay["start"], low=0)
+        else:
+            self.chk.add(where, f"usage: {USAGE['fade']}")
+            return
+        ease = self.chk.choice(opts, "ease", where, EASES, "linear")
+        self.key(where, name, "transform/opacity", a, b, t0 or 0, (t0 or 0) + dur, ease)
+
+    def w_wiggle(self, where, arg, opts, line):
+        self.chk.keys(opts, ("speed", "amount"), where, USAGE["wiggle"])
+        name, lay, _ = self.target(where, arg, USAGE["wiggle"])
+        if not lay:
+            return
+        speed = self.chk.number(opts, "speed", where, 3, low=0.1, high=60)
+        amount = self.chk.number(opts, "amount", where, 20, low=0, high=5000)
+        self.add(where, "prop.setExpression", layer=name, path="transform/position",
+                 expression=f"wiggle({fmt(speed or 3)},{fmt(amount or 20)})")
+
+    def w_blend(self, where, arg, opts, line):
+        name, lay, rest = self.target(where, arg, USAGE["blend"])
+        if lay and (mode := self.blend_mode(where, rest)):
+            self.add(where, "layer.setBlendMode", layers=[name], mode=mode)
+
+    def w_effect(self, where, arg, opts, line):
+        fx_name = find_effect(arg)
+        if not arg:
+            self.chk.add(where, f"which effect? usage: {USAGE['effect']}")
+            return
+        if not fx_name:
+            self.chk.add(where, f'no effect "{arg}"{did_you_mean(arg, catalog()["effects"])}; '
+                                f"look it up with: effectcraft-lite effects WORD")
+            return
+        on = opts.get("on") or (list(self.layers)[-1] if self.layers else None)
+        if not on:
+            self.chk.add(where, "effect needs a layer above it, or on=LAYER")
+            return
+        lay = self.layer(where, str(on))
+        if not lay:
+            return
+        lay["fx"] += 1
+        path = f"effects/#{lay['fx']}"
+        self.add(where, "effect.apply", effect=fx_name, layers=[str(on)])
+        params = {p["id"]: p for p in catalog()["effects"][fx_name]["params"]}
+        by_key = {key_of(p["id"]): p for p in params.values()} | {key_of(p["name"]): p for p in params.values()}
+        t0 = self.chk.number(opts, "at", where, lay["start"], low=0) or 0
+        t1 = t0 + (self.chk.number(opts, "for", where, 1, low=0.02) or 1)
+        for k, v in opts.items():
+            if k in ("on", "at", "for"):
+                continue
+            p = by_key.get(key_of(k))
+            if not p:
+                self.chk.add(where, f'{fx_name} has no setting "{k}"{did_you_mean(k, list(params))} '
+                                    f'(its settings: {", ".join(params)}; details: effectcraft-lite effects "{fx_name}")')
+                continue
+            val = self.effect_value(where, fx_name, p, v)
+            if val is None:
+                continue
+            if isinstance(val, tuple):
+                self.key(where, str(on), f"{path}/{p['id']}", val[0], val[1], t0, t1, "smooth")
+            else:
+                self.add(where, "prop.set", layer=str(on), path=f"{path}/{p['id']}", value=val)
+
+    def effect_value(self, where, fx, p, v):
+        t, label = p["type"], f'{fx} {p["id"]}'
+        if t == "scalar":
+            m = RANGE.match(str(v)) if isinstance(v, str) else None
+            vals = [float(m.group(1)), float(m.group(2))] if m else [v]
+            out = []
+            for x in vals:
+                if isinstance(x, bool) or not isinstance(x, (int, float)):
+                    self.chk.add(where, f"{label} must be a number or FROM-TO, not {json.dumps(v)}")
+                    return None
+                lo, hi = p.get("min"), p.get("max")
+                if (lo is not None and x < lo) or (hi is not None and x > hi):
+                    self.chk.add(where, f"{label} must be from {fmt(lo)} to {fmt(hi)}, not {fmt(x)}")
+                    return None
+                out.append(x)
+            return tuple(out) if len(out) == 2 else out[0]
+        if t == "enum":
+            opts = {key_of(o["label"]): o["value"] for o in p.get("options", [])}
+            if isinstance(v, int) and v in opts.values():
+                return v
+            if key_of(v) in opts:
+                return opts[key_of(v)]
+            labels = [o["label"] for o in p.get("options", [])]
+            self.chk.add(where, f'{label} must be one of: {", ".join(labels)} (not "{v}"){did_you_mean(str(v), labels)}')
+            return None
+        if t == "bool":
+            if isinstance(v, bool):
+                return v
+            self.chk.add(where, f"{label} must be true or false")
+            return None
+        if t == "color":
+            if isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", v):
+                return v
+            self.chk.add(where, f"{label} must look like #ff3366, not {json.dumps(v)}")
+            return None
+        if t in ("vec2", "vec3"):
+            xy = pair(v)
+            if not xy:
+                self.chk.add(where, f"{label} must be X,Y (e.g. 960,540), not {json.dumps(v)}")
+                return None
+            return xy
+        if t == "layer":
+            if str(v) not in self.layers:
+                self.chk.add(where, f'{label} needs a layer name{did_you_mean(str(v), self.layers)}')
+                return None
+            return str(v)
+        return str(v)
+
+    def w_transparent(self, where, arg, opts, line):
+        self.transparent = True
+
+    def w_still(self, where, arg, opts, line):
+        try:
+            self.still = float(arg) if arg else 0.0
+        except ValueError:
+            self.chk.add(where, f"usage: {USAGE['still']}")
+            return
+        if self.still < 0:
+            self.chk.add(where, "still must be 0 or more seconds")
+
+    def w_step(self, where, arg, opts, line):
+        s = parse_step(where, line.partition(" ")[2], self.chk)
+        if not s:
+            return
+        check_steps([s], schemas(), self.chk, refuse=REFUSE,
+                    refuse_msg="OUT's ending decides how it is saved", lookup="effectcraft-lite commands WORD")
+        self.steps.append({"_where": where, "command": s["id"], "params": s["params"]})
+
+
+USAGE["still"] = "still SECONDS   (with a .png OUT: which frame to save)"
+
+
+def fix_renames(steps: list[dict]) -> list[dict]:
+    """layer.addItem names the layer after the file; rename it right after to the plan's name."""
+    out = []
+    for s in steps:
+        name = s.pop("_rename", None)
+        out.append(s)
+        if name:
+            out.append({"_where": s["_where"], "command": "layer.rename",
+                        "params": {"layer": s["params"]["item"], "name": name}})
+    return out
+
+
+def load_plan(arg: str) -> Plan:
+    text, base = read_plan_text(arg, words=set(USAGE))
+    chk = Problems()
+    plan = Plan(text, base, chk)
+    plan.build()
+    plan.steps = fix_renames(plan.steps)
+    report(chk)
+    return plan
+
+
+# ---------- building and rendering ----------
+
+def run_build(plan: Plan, proj: Path) -> None:
+    """All steps in one headless EffectCraft; a failure names the plan line."""
+    data = "".join(json.dumps({"command": s["command"], "params": s["params"]}) + "\n" for s in plan.steps)
+    try:
+        APP.cli("run", "--commands", "-", "--empty", "--save-as", str(proj), input=data)
+    except Failed as e:
+        msg = str(e)
+        m = re.search(r"\(step (\d+)\)", msg)
+        if m and int(m.group(1)) < len(plan.steps):
+            where = plan.steps[int(m.group(1))]["_where"]
+            msg = re.sub(r"^effectcraft-cli run: ", "", msg)
+            msg = re.sub(r"\s*\(step \d+\)", "", msg)
+            print(f"FAILED at {where}: {msg}")
+            print("nothing was saved; fix that line and run again.")
+            sys.exit(1)
+        fail(msg)
+
+
+def render(proj: Path, dst: Path, transparent: bool, still: float | None, comp_w: int) -> str:
+    ext = dst.suffix.lower()
+    if dst.is_dir() or str(dst).endswith("/") or not ext:
+        dst.mkdir(parents=True, exist_ok=True)
+        if any(dst.iterdir()):
+            fail(f"{dst} is not empty: PNG frames go into a new or empty folder")
+        args = ["--out", str(dst / "frame.png"), "--format", "png"] + (["--channels", "rgba"] if transparent else [])
+        APP.cli("render", *args, str(proj))
+        n = len(list(dst.glob("frame_*.png")))
+        return f"saved {dst}/ ({n} PNG frames, frame_00000.png ...)"
+    tmp = dst.with_name(f".{dst.stem}.part{ext}")
+    if ext == ".png":
+        args = ["render-frame", "--time", str(still or 0), "--out", str(tmp)] + (["--transparent"] if transparent else [])
+        APP.cli(*args, str(proj))
+    else:
+        args = ["render", "--out", str(tmp)] + VIDEO_OUT[ext]
+        if ext == ".gif" and comp_w > 640:
+            args += ["--resolution", fmt(round(640 / comp_w, 3))]
+        if transparent and ext == ".mov":
+            args = ["render", "--out", str(tmp), "--prores", "4444", "--channels", "rgba"]
+        elif transparent and ext == ".webm":
+            args += ["--channels", "rgba"]
+        APP.cli(*args, str(proj))
+    if not tmp.exists():
+        fail(f"EffectCraft reported success but wrote no {ext} file")
+    tmp.replace(dst)
+    return f"saved {dst} ({dst.stat().st_size // 1024} KB)"
+
+
+def cmd_make(plan_arg: str, out: str, check_only=False) -> None:
+    plan = load_plan(plan_arg)
+    if check_only:
+        print(f"ok: {len(plan.steps)} step(s), nothing wrong found")
+        return
+    inputs = [Path(p) for p in plan.media]
+    seq = out.endswith("/") or Path(out).expanduser().is_dir() or not Path(out).suffix  # a folder: PNG frames
+    if seq:
+        dst = Path(out).expanduser().resolve()
+        if not any(r == dst or r in dst.parents for r in (Path.home(), Path("/tmp"))):
+            fail(f"{dst} is outside your home folder and /tmp, where EffectCraft can't write")
+    else:
+        dst = out_path(out, inputs, OUT_KINDS)
+    if plan.still is not None and dst.suffix.lower() != ".png":
+        print("note: still= only matters for a .png OUT")
+    if dst.suffix.lower() == ".ecproj":
+        run_build(plan, dst)
+        print(f"saved {dst} (open it in EffectCraft, or: effectcraft-lite make PLAN OUT.mp4)")
+        return
+    tmpdir = STATE / "tmp"
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    proj = tmpdir / f"build-{os.getpid()}.ecproj"
+    try:
+        run_build(plan, proj)
+        try:
+            print(render(proj, dst, plan.transparent, plan.still, plan.comp["w"]))
+        except Failed as e:
+            fail(f"rendering failed: {e}")
+    finally:
+        proj.unlink(missing_ok=True)
+
+
+# ---------- seeing results without vision ----------
+
+def as_project(path: str, tmp: Path) -> tuple[Path, dict]:
+    """A .ecproj as is, or a video/picture wrapped in a scratch project; plus its comp facts."""
+    try:
+        p = resolve(path, Path.cwd(), "FILE")
+    except Failed as e:
+        fail(str(e))
+    if p.suffix.lower() != ".ecproj":
+        proj = tmp / "look.ecproj"
+        steps = json.dumps([{"command": "file.import", "params": {"paths": [str(p)]}},
+                            {"command": "file.newCompFromSelection", "params": {"duration": 5}}])
+        APP.cli("run", "--commands", "-", "--empty", "--save-as", str(proj), input=steps)
+        p = proj
+    info = APP.json("info", str(p), "--json")
+    c = info.get("activeComp") or {}
+    return p, {"w": c.get("width"), "h": c.get("height"), "fps": c.get("frameRate"), "seconds": c.get("duration"),
+               "name": c.get("name"), "layers": len(c.get("layers", []))}
+
+
+def frame_png(proj: Path, t: float, out: Path, max_side: int | None = None) -> None:
+    args = ["render-frame", "--time", str(t), "--out", str(out)]
+    if max_side:
+        args += ["--max-side", str(max_side)]
+    APP.cli(*args, str(proj))
+
+
+def times_ok(ts: list[str], seconds: float) -> list[float]:
+    out = []
+    for t in ts:
+        try:
+            v = float(t)
+        except ValueError:
+            fail(f"{t} is not a time in seconds")
+        if v < 0 or (seconds and v > seconds):
+            fail(f"{t} s is outside the video (0 to {fmt(seconds)} s)")
+        out.append(v)
+    return out
+
+
+def with_tmp(fn):
+    STATE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=str(STATE)) as t:
+        return fn(Path(t))
+
+
+def cmd_info(path: str) -> None:
+    def go(tmp):
+        _, c = as_project(path, tmp)
+        print(f"{Path(path).name}: {c['w']}x{c['h']}, {fmt(c['seconds'] or 0)} s, {fmt(c['fps'] or 0)} fps")
+    with_tmp(go)
+
+
+def cmd_look(path: str, ts: list[str]) -> None:
+    def go(tmp):
+        proj, c = as_project(path, tmp)
+        for t in times_ok(ts, c["seconds"]):
+            png = tmp / "f.png"
+            frame_png(proj, t, png, 480)
+            w, h, px = decode_png(png.read_bytes())
+            describe(f"{fmt(t)} s", w, h, px)
+    with_tmp(go)
+
+
+def cmd_frame(path: str, t: str, out: str) -> None:
+    dst = out_path(out, [Path(path).expanduser().resolve()], (".png",))
+
+    def go(tmp):
+        proj, c = as_project(path, tmp)
+        frame_png(proj, times_ok([t], c["seconds"])[0], dst)
+        print(f"saved {dst} ({c['w']}x{c['h']})")
+    with_tmp(go)
+
+
+def cmd_sheet(path: str, out: str, count: int) -> None:
+    dst = out_path(out, [Path(path).expanduser().resolve()], (".png",))
+
+    def go(tmp):
+        proj, c = as_project(path, tmp)
+        secs = c["seconds"] or 1
+        ts = [secs * (i + 0.5) / count for i in range(count)]
+        frames = []
+        for i, t in enumerate(ts):
+            png = tmp / f"{i}.png"
+            frame_png(proj, t, png, 320)
+            frames.append(decode_png(png.read_bytes()))
+        cols = 4 if count <= 12 else 6
+        W, H, px = sheet(frames, cols)
+        dst.write_bytes(encode_png(W, H, px))
+        print(f"saved {dst} ({count} frames, {cols} per row, left to right):")
+        for r in range(0, count, cols):
+            print(f"  row {r // cols + 1}: " + ", ".join(f"{fmt(round(t, 2))} s" for t in ts[r:r + cols]))
+    with_tmp(go)
+
+
+# ---------- lookups ----------
+
+def cmd_templates() -> None:
+    for tid, t in catalog()["templates"].items():
+        ctl = " ".join(f"{n.lower().replace(' ', '_')}=" for n in t["controls"])
+        print(f"{tid:15} {t['width']}x{t['height']} {fmt(t['seconds'])} s  {ctl}")
+        print(f"{'':15} {t['description']}")
+    print('use: template ID control="new text" ...   (colours as #ff3366; later lines can add more layers)')
+
+
+def cmd_effects(word: str | None) -> None:
+    fx = catalog()["effects"]
+    exact = find_effect(word) if word else None
+    if exact:
+        e = fx[exact]
+        print(f"{exact} ({e['category']}): effect {exact} on=LAYER SETTING=VALUE")
+        for p in e["params"]:
+            t = p["type"]
+            if t == "scalar":
+                rng = f"number {fmt(p['min'])} to {fmt(p['max'])}" if "min" in p and "max" in p else "number"
+                usual = f" (usual {fmt(p['sliderMin'])}-{fmt(p['sliderMax'])})" if "sliderMax" in p else ""
+                print(f"  {p['id']:22} {rng}{usual}, default {fmt(p['default'])}; FROM-TO animates")
+            elif t == "enum":
+                print(f"  {p['id']:22} one of: " + ", ".join(o["label"] for o in p.get("options", [])))
+            elif t == "color":
+                print(f"  {p['id']:22} colour #rrggbb")
+            elif t == "bool":
+                print(f"  {p['id']:22} true or false, default {str(p['default']).lower()}")
+            elif t in ("vec2", "vec3"):
+                print(f"  {p['id']:22} X,Y in pixels")
+            else:
+                print(f"  {p['id']:22} {t}")
+        return
+    names = [n for n, e in fx.items() if not word or word.lower() in n.lower() or word.lower() in e["category"].lower()]
+    if not names:
+        fail(f'no effect matches "{word}"{did_you_mean(word, fx)}')
+    by_cat: dict = {}
+    for n in names:
+        by_cat.setdefault(fx[n]["category"], []).append(n)
+    for c, ns in sorted(by_cat.items()):
+        print(f"{c}: {', '.join(sorted(ns))}")
+    print('settings of one: effectcraft-lite effects "Gaussian Blur"')
+
+
+def cmd_fonts(word: str | None) -> None:
+    fonts = [f for f in catalog()["fonts"] if not word or word.lower() in f.lower()]
+    print(", ".join(fonts) if fonts else f'no font matches "{word}"')
+
+
+def cmd_commands(word: str | None) -> None:
+    ids = [c for c in catalog()["commands"] if not word or word.lower() in c.lower()]
+    if not ids:
+        fail(f'no command matches "{word}"')
+    print("\n".join(ids))
+
+
+def cmd_params(ident: str) -> None:
+    cmds = catalog()["commands"]
+    if ident not in cmds:
+        fail(f'no command "{ident}"{did_you_mean(ident, cmds)}')
+    print(f"{ident} {cmds[ident] or '{}'}")
+
+
+# ---------- the open app ----------
+
+def state() -> dict:
+    try:
+        return json.loads((STATE / "state.json").read_text())
+    except (OSError, ValueError):
+        fail("the app is not started: run effectcraft-lite start")
+
+
+class Live:
+    def __init__(self) -> None:
+        st = state()
+        try:
+            self.sock = socket.create_connection(("127.0.0.1", st["port"]), timeout=600)
+        except OSError:
+            fail("the app is not running: run effectcraft-lite start")
+        self.file, self.n = self.sock.makefile("r", encoding="utf-8"), 0
+
+    def call(self, method: str, params: dict):
+        self.n += 1
+        self.sock.sendall((json.dumps({"id": self.n, "method": method, "params": params}) + "\n").encode())
+        while True:
+            line = self.file.readline()
+            if not line:
+                fail("the app closed the connection")
+            if line.strip():
+                break
+        r = json.loads(line)
+        if not r.get("ok", True) or r.get("error"):
+            err = r.get("error")
+            raise Failed(err.get("message", json.dumps(err)) if isinstance(err, dict) else str(err))
+        return r.get("result")
+
+    def run(self, cmd: str, params: dict):
+        return self.call("engine.execute", {"command": cmd, "params": params})
+
+
+def cmd_start(port: int) -> None:
+    try:
+        st = json.loads((STATE / "state.json").read_text())
+        socket.create_connection(("127.0.0.1", st["port"]), timeout=1).close()
+        print(f"already running on port {st['port']}")
+        return
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        fail(f"port {port} is busy: pick another with --port N")
+    except OSError:
+        pass
+    STATE.mkdir(parents=True, exist_ok=True)
+    log = open(STATE / "app.log", "w")
+    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp",
+                             "--command=effectcraft", APP.id, "--control", str(port), "--empty"],
+                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(120):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            (STATE / "state.json").write_text(json.dumps({"port": port, "pid": proc.pid}))
+            print(f"EffectCraft is open, remote control on port {port}")
+            return
+        except OSError:
+            if proc.poll() is not None:
+                fail(f"EffectCraft stopped at once; see {STATE / 'app.log'}")
+            time.sleep(0.5)
+    fail(f"EffectCraft did not start in 60 s; see {STATE / 'app.log'}")
+
+
+def cmd_show(plan_arg: str) -> None:
+    plan = load_plan(plan_arg)
+    live = Live()
+    for s in plan.steps:
+        try:
+            live.run(s["command"], s["params"])
+        except Failed as e:
+            fail(f"FAILED at {s['_where']}: {e}")
+    print(f"ok: {len(plan.steps)} step(s) built in the open app")
+
+
+def cmd_do(ident: str, rest: list[str]) -> None:
+    chk = Problems()
+    s = parse_step("do", " ".join([ident, *rest]), chk)
+    if s:
+        check_steps([s], schemas(), chk, lookup="effectcraft-lite commands WORD")
+    report(chk, then="run")
+    print(json.dumps(Live().run(s["id"], s["params"]))[:2000])
+
+
+def cmd_save(out: str) -> None:
+    dst = out_path(out, [], OUT_KINDS)
+    live = Live()
+    if dst.suffix.lower() == ".ecproj":
+        live.run("file.saveCopy", {"path": str(dst)})
+        print(f"saved {dst}")
+        return
+    tmpdir = STATE / "tmp"
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    proj = tmpdir / f"live-{os.getpid()}.ecproj"
+    try:
+        live.run("file.saveCopy", {"path": str(proj)})
+        info = APP.json("info", str(proj), "--json")
+        print(render(proj, dst, False, 0, (info.get("activeComp") or {}).get("width") or 1920))
+    finally:
+        proj.unlink(missing_ok=True)
+
+
+def cmd_quit() -> None:
+    try:
+        st = json.loads((STATE / "state.json").read_text())
+    except (OSError, ValueError):
+        fail("no app was started by effectcraft-lite")
+    try:
+        Live().call("app.quit", {})
+    except (Failed, SystemExit):
+        pass
+    time.sleep(1)
+    try:
+        os.killpg(st["pid"], signal.SIGTERM)
+    except (ProcessLookupError, KeyError, PermissionError):
+        pass
+    (STATE / "state.json").unlink(missing_ok=True)
+    print("closed")
+
+
+def main(argv: list[str]) -> None:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(HELP)
+        return
+    cmd, args = argv[0], list(argv[1:])
+    need = {"make": 2, "check": 1, "info": 1, "look": 2, "frame": 3, "sheet": 2, "templates": 0, "effects": 0,
+            "fonts": 0, "commands": 0, "params": 1, "start": 0, "show": 1, "do": 1, "save": 1, "quit": 0}
+    if cmd not in need:
+        fail(f'no command "{cmd}"{did_you_mean(cmd, need)}; run effectcraft-lite with no arguments for help')
+    port = LIVE_PORT
+    if "--port" in args:
+        i = args.index("--port")
+        if i + 1 >= len(args) or not args[i + 1].isdigit():
+            fail("--port needs a number")
+        port = int(args[i + 1])
+        del args[i:i + 2]
+    if len(args) < need[cmd]:
+        fail(f"{cmd} needs {need[cmd]} argument(s); run effectcraft-lite with no arguments for help")
+    try:
+        {"make": lambda: cmd_make(args[0], args[1]), "check": lambda: cmd_make(args[0], "", check_only=True),
+         "info": lambda: cmd_info(args[0]), "look": lambda: cmd_look(args[0], args[1:]),
+         "frame": lambda: cmd_frame(*args[:3]),
+         "sheet": lambda: cmd_sheet(args[0], args[1], int(args[2]) if len(args) > 2 and args[2].isdigit() else 8),
+         "templates": cmd_templates, "effects": lambda: cmd_effects(" ".join(args) or None),
+         "fonts": lambda: cmd_fonts(args[0] if args else None),
+         "commands": lambda: cmd_commands(args[0] if args else None), "params": lambda: cmd_params(args[0]),
+         "start": lambda: cmd_start(port), "show": lambda: cmd_show(args[0]),
+         "do": lambda: cmd_do(args[0], args[1:]), "save": lambda: cmd_save(args[0]), "quit": cmd_quit}[cmd]()
+    except Failed as e:
+        fail(str(e))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
