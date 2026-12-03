@@ -19,8 +19,9 @@
    (`color`, `mortar`...), which `export PKG OUT name=value` and the app can change.
 7. **tif is refused** even though MaterialCraft's help lists it. The tool takes png, tga,
    jpg, exr and webp, and refuses the rest (bmp and hdr have no use as game maps here).
-8. **Outputs must be under your home folder or /tmp.** The sandbox writes elsewhere
-   (/var/tmp) into a private copy you never see.
+8. **The Flatpak's outputs must be under your home folder or /tmp.** Its sandbox writes
+   elsewhere (/var/tmp) into a private copy you never see, so the tool refuses such an OUT.
+   A native MaterialCraft (AppImage, package, tarball) writes wherever you can.
 9. **Unreal wants DirectX normals** (green flipped); `engine unreal` does that, the others
    are OpenGL.
 10. **`tiles` judges by numbers:** a seam is a jump across the border bigger than any edge

@@ -1,10 +1,10 @@
-"""Tests for materialcraft-lite's mc.py, against the real MaterialCraft Flatpak.
+"""Tests for materialcraft-lite's mc.py, against the real MaterialCraft, any install the tool finds.
 
     python3 -m unittest tests.test_mc                    headless tests (no window)
     MC_LIVE=1 python3 -m unittest tests.test_mc          also the live-app test (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.materialcraft isn't installed. Small sizes
-(128/256 px) keep it quick; the recipes in references/recipes.md ran at full size.
+Skipped entirely when MaterialCraft isn't installed (tests/installs.py: the tool's own finder). Small
+sizes (128/256 px) keep it quick; the recipes in references/recipes.md ran at full size.
 """
 import hashlib
 import os
@@ -19,14 +19,13 @@ ROOT = Path(__file__).resolve().parent.parent
 MC = ROOT / "materialcraft-lite" / "scripts" / "mc.py"
 sys.path.insert(0, str(ROOT / "shared"))
 import lite  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from installs import found, have_app, needs_app  # noqa: E402
 
 MATERIALS = ("bricks", "tiles", "planks", "cobble", "hex", "plates", "brushed", "weave", "ground", "concrete",
              "checker", "stripes", "sand")
 
 
-def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.materialcraft"], capture_output=True).returncode == 0
 
 
 def mc(*args, env=None) -> subprocess.CompletedProcess:
@@ -43,7 +42,7 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-@unittest.skipUnless(have_app(), "MaterialCraft Flatpak not installed")
+@needs_app("materialcraft")
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="mc-test-"))
@@ -162,7 +161,8 @@ class Headless(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("tiles: NO", r.stdout)
         self.assertIn("can't save .jpg", mc("make", "material bricks", self.tmp / "x.jpg").stdout)
-        self.assertIn("outside your home folder", mc("make", "material bricks", "/var/tmp/mc-x").stdout)
+        if found("materialcraft").sandboxed:  # only the Flatpak can't write there; natively it's the user's call
+            self.assertIn("outside your home folder", mc("make", "material bricks", "/var/tmp/mc-x").stdout)
 
     def test_existing_outputs_are_refused_unless_replace(self):
         out, pkg = self.tmp / "o", self.tmp / "o" / "bricks.sbs"
@@ -258,7 +258,7 @@ class Headless(unittest.TestCase):
         self.assertIn('did you mean "graph.exposed.set"', mc("params", "graph.exposed.st").stdout)
 
 
-@unittest.skipUnless(have_app() and os.environ.get("MC_LIVE"), "set MC_LIVE=1 to open MaterialCraft")
+@unittest.skipUnless(have_app("materialcraft") and os.environ.get("MC_LIVE"), "set MC_LIVE=1 to open MaterialCraft")
 class Live(unittest.TestCase):
     def test_start_show_do_snap_quit(self):
         tmp = Path(tempfile.mkdtemp(prefix="mc-live-"))

@@ -974,6 +974,7 @@ def render(pkg: Path, out: Path, preview: dict, sets: list[str] = ()) -> None:
 
 
 def inside_sandbox(p: Path) -> bool:
+    """Only the Flatpak is held to home and /tmp; a native install writes wherever the user can (lite)."""
     return in_sandbox(p)
 
 
@@ -1076,7 +1077,7 @@ def cmd_make(plan: str, out: str) -> None:
         old = own_files(dst, [name], (f"{name}.sbs", "preview.png"))
         guard_outputs([dst, *new, *old], spec["_inputs"])
     if not inside_sandbox(dst.parent if dst.suffix else dst):
-        fail(f"{dst} is outside your home folder and /tmp, where MaterialCraft can't write")
+        fail(f"{dst} is outside your home folder and /tmp, where the MaterialCraft Flatpak can't write")
     work = tmpdir()
     try:
         if dst.suffix.lower() == ".png":
@@ -1362,12 +1363,11 @@ def cmd_start(pkg: str | None, port: int) -> None:
     old = os.umask(0o077)
     (STATE / "control.token").write_text(secrets.token_hex(32))
     os.umask(old)
-    env = {**os.environ, "MATERIALCRAFT_CONTROL_TOKEN": (STATE / "control.token").read_text(),
-           "MATERIALCRAFT_NO_PREFS": "1"}
+    # any install (2026-12-03): the found one's window; the token only in the environment, never argv
+    run = APP.launch(*extra, "--control", str(port), gui=True, env={"MATERIALCRAFT_NO_PREFS": "1"},
+                     secret_env={"MATERIALCRAFT_CONTROL_TOKEN": (STATE / "control.token").read_text()})
     log = open(STATE / "app.log", "w")
-    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp",
-                             "--env=MATERIALCRAFT_NO_PREFS=1", "--command=materialcraft", APP.id, *extra,
-                             "--control", str(port)], env=env, stdout=log, stderr=subprocess.STDOUT,
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(120):
         try:

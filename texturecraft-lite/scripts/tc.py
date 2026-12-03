@@ -615,7 +615,7 @@ def load(plan_arg: str) -> tuple[Plan, dict, list[dict]]:
 def out_kind(out: str, plan: Plan) -> tuple[Path, str]:
     dst = Path(out).expanduser().resolve()
     if not in_sandbox(dst.parent):
-        fail(f"{dst.parent} is outside your home folder and /tmp, where TextureCraft can't write")
+        fail(f"{dst.parent} is outside your home folder and /tmp, where the TextureCraft Flatpak can't write")
     suf = dst.suffix.lower()
     if suf == ".tcraft":
         kind = "project"
@@ -1007,10 +1007,11 @@ def cmd_start(f: str | None, port: int) -> None:
     token = secrets.token_hex(32)
     (STATE / "control.token").write_text(token)
     os.umask(old)
-    env = {**os.environ, "TEXTURECRAFT_CONTROL_TOKEN": token, "TEXTURECRAFT_NO_PREFS": "1"}
+    # any install (2026-12-03): the found one's window; the token only in the environment, never argv
+    run = APP.launch(*extra, "--control", str(port), gui=True, env={"TEXTURECRAFT_NO_PREFS": "1"},
+                     secret_env={"TEXTURECRAFT_CONTROL_TOKEN": token})
     log = open(STATE / "app.log", "w")
-    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp", APP.id, *extra,
-                             "--control", str(port)], env=env, stdout=log, stderr=subprocess.STDOUT,
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(90):
         try:

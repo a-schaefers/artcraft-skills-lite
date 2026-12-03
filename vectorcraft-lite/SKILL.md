@@ -1,6 +1,6 @@
 ---
 name: vectorcraft-lite
-description: Draw vector art with VectorCraft (ArtCraft's Illustrator-like app, Flatpak on Linux) through one small tool, vectorcraft-lite. Use for logos and wordmarks, icons and icon sets, stickers and badges, posters, flyers and meme graphics, game UI art (buttons, coins, health bars) and simple 2D game assets, shapes with fills, strokes and gradients, text in any installed font (also around a circle or along a curve), cutting and joining shapes, aligning and spacing, tracing a picture into vectors, recolouring an SVG, converting between SVG, PNG, PDF, EPS and AI, PNGs at @2x/@3x or every icon size - or when the user mentions VectorCraft, Illustrator or SVG.
+description: Draw vector art with VectorCraft (ArtCraft's Illustrator-like app, on Linux: Flatpak, AppImage, package or tarball) through one small tool, vectorcraft-lite. Use for logos and wordmarks, icons and icon sets, stickers and badges, posters, flyers and meme graphics, game UI art (buttons, coins, health bars) and simple 2D game assets, shapes with fills, strokes and gradients, text in any installed font (also around a circle or along a curve), cutting and joining shapes, aligning and spacing, tracing a picture into vectors, recolouring an SVG, converting between SVG, PNG, PDF, EPS and AI, PNGs at @2x/@3x or every icon size - or when the user mentions VectorCraft, Illustrator or SVG.
 metadata:
   upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a vectorcraft/
   app: VectorCraft 0.25.1 (513f45a44)
@@ -68,8 +68,9 @@ text ACME size=120 font=Inter style=SemiBold color=#222222 at=500,150
   X,Y is the MIDDLE of the letters (default: the canvas centre). `width=W` sets the size so it
   is exactly W wide. `arc=top radius=R` / `arc=bottom radius=R` curves it round the centre (a
   badge); `on=PATHNAME` runs it along a drawn path; `box=W,H` with at= (top-left) wraps a
-  paragraph. `fonts` lists fonts (Inter, Source Sans 3, TeX Gyre Adventor, Nimbus Sans...);
-  each has only a few styles: `fonts Inter` prints them (Regular, Medium, SemiBold).
+  paragraph. `fonts` lists this install's fonts (the Flatpak: Inter, Source Sans 3, TeX Gyre
+  Adventor, Nimbus Sans...; natively your system's too); each has only a few styles:
+  `fonts Inter` prints them (Regular, Medium, SemiBold).
 - Combine: `unite A B`, `subtract A B` (A minus B), `intersect A B`, `exclude A B`,
   `group A B name=G`, `clip A B with=SHAPE`, `sticker NAME border=12 shadow=true` (white die-cut edge).
 - Place: `align NAME... center|hcenter|vcenter|left|right|top|bottom [to=canvas|together|NAME]`,

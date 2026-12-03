@@ -219,20 +219,13 @@ class Doc:
     """One WordCraft process: `wordcraft-cli mcp` headless, or bridged to the app `start` opened."""
 
     def __init__(self, live: bool = False) -> None:
-        env = None
+        secret = None
         args = ["mcp"]
         if live:
             st = live_state()
-            env = dict(os.environ, WORDCRAFT_CONTROL_KEY=st["key"])  # the key only through the environment
+            secret = {"WORDCRAFT_CONTROL_KEY": st["key"]}  # the key only through the environment
             args += ["--connect", f"127.0.0.1:{st['port']}"]
-        old = dict(os.environ)
-        if env:
-            os.environ.update(env)
-        try:
-            self.mcp = Mcp(APP.flatpak(*args, command=APP.cli_name), APP)
-        finally:
-            os.environ.clear()
-            os.environ.update(old)
+        self.mcp = Mcp(APP.launch(*args, secret_env=secret), APP)
         self.live = live
         self._cache: dict = {}
         self.macros: set = set()  # macros the step lines checked so far define
@@ -1953,9 +1946,10 @@ def cmd_start(file: str | None, port: int) -> None:
     for k in prof.glob("control-key.*"):
         k.unlink()
     log = open(STATE / "app.log", "w")
-    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp",
-                             f"--env=WORDCRAFT_PROFILE_DIR={prof}", APP.id, "--control", str(port), *extra],
-                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    run = APP.launch("--control", str(port), *extra, gui=True,
+                     env={"WORDCRAFT_PROFILE_DIR": str(prof)})  # any install's window (2026-12-03)
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            start_new_session=True)
     for _ in range(90):
         if list(prof.glob("control-key.*")):
             try:
