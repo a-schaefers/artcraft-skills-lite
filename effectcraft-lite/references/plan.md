@@ -1,7 +1,8 @@
 # effectcraft-lite plan words
 
-A plan is lines; `#` starts a comment. Settings are `key=value` at the end of a line (a
-value with spaces in quotes; `\n` in text makes a new line). Times are seconds. Later
+A plan is lines; `#` starts a comment. Settings are `key=value` at the end of a line (the
+last one's value may have spaces, `title=Chief Baker`; others need quotes; `\n` in text
+makes a new line). Times are seconds. Later
 lines draw on top of earlier ones. `effectcraft-lite check PLAN` reports every mistake.
 
 ## The canvas (first line)
@@ -9,7 +10,7 @@ lines draw on top of earlier ones. `effectcraft-lite check PLAN` reports every m
 | Line | Does |
 |---|---|
 | `comp WxH [fps=30] [seconds=] [background=#000000]` | the picture: 1920x1080 wide, 1080x1920 story, 1080x1080 square. Without `seconds`, it lasts until the last layer ends + 0.5 s (at least 5 s). Without a comp line: 1920x1080 |
-| `template ID [control=value ...] [seconds=]` | a ready-made animation instead of a comp (`templates` lists IDs and controls). Control names: lower case, spaces as `_` (`bar_color=#ff3366`, `call_to_action="Shop now"`). Text controls take words, colour controls `#rrggbb` |
+| `template ID [control=value ...] [seconds=]` | a ready-made animation instead of a comp (`templates` lists IDs and controls). Control names: lower case, spaces as `_` (`bar_color=#ff3366`, `call_to_action="Shop now"`). Text controls take words, colour controls `#rrggbb`. `scale=150` makes it bigger (the lower third grows from its bottom-left corner, others from the middle). Its backdrop layer is deleted with `transparent`, a `video` line (which goes under it) or `background=none`. Templates are finished designs: change words and colours, add layers on top; for your own layout use `comp` |
 
 ## Layers
 
@@ -18,16 +19,17 @@ Every layer gets a name: `text1`, `text2`, `shape1`, `image1`, `video1`, `solid1
 
 | Line | Settings |
 |---|---|
-| `text WORDS` | `size=` (pixels, default height/10; shrunk with a warning if it would run off), `color=#ffffff`, `font=` (`fonts`), `outline=#000000`, `animate=typewriter\|fade-up\|bounce\|tracking\|scramble\|blur\|jitter\|drop` (starts at `at`, lasts about 1.5-2 s) |
+| `text WORDS` | `size=` (pixels, default height/10; shrunk with a warning if it would run off), `color=#ffffff`, `font=` (`fonts`), `outline=#000000`, `animate=typewriter\|fade-up\|bounce\|tracking\|scramble\|blur\|jitter\|drop` (starts at `at`; typewriter/scramble 2 s, tracking 1.6, fade-up/bounce 1.5, blur/drop 1.4), `speed=2` (twice as fast) |
 | `shape rect\|rounded\|ellipse\|star\|polygon` | `size=WxH` or `size=N` (default height/5), `color=#ffffff`, `outline=#` + `width=4` |
 | `solid #RRGGBB` | the whole picture in one colour (use `opacity=` to darken a video under text) |
-| `image FILE` | `size=40` (percent of the width, kept inside the height), `size=fit`, `size=fill` |
-| `video FILE` | `size=fill` (default), `fit`, or a percent; its sound is kept |
+| `image FILE` | `size=40` (percent of the width, kept inside the height), `size=fit`, `size=fill`, `under=true` (below every layer above it) |
+| `video FILE` | `size=fill` (default), `fit`, or a percent; its sound is kept; `under=true` (the default after a template) |
 
-Shared settings: `at=0` (when it appears), `for=` (how long; default to the end),
+Shared settings: `at=0` (when it appears), `for=` (how long; default to the end, and
+after it the layer is gone: `make` notes one that vanishes with nothing after it),
 `where=` (`middle` default, `top`, `bottom`, `left`, `right`, `top-left`, `top-right`,
 `bottom-left`, `bottom-right`, or `X,Y` pixels: the centre, or for text the middle of its
-baseline), `opacity=0-100`, `shadow=true`, `glow=true`, `blend=Normal|Multiply|Screen|Add|
+baseline), `opacity=0-100`, `shadow=true`, `glow=true` (a white halo behind it) or `glow=#66ccff`, `blend=Normal|Multiply|Screen|Add|
 Overlay|SoftLight|HardLight|Darken|Lighten|Difference|ColorDodge|ColorBurn`.
 
 ## Animation
@@ -41,16 +43,18 @@ All take `at=` (default: when the layer appears), `for=` (default 1 s; fade 0.5 
 | `scale NAME FROM-TO` | percent of its size (`0-100` pops in, `140-100` punches in) |
 | `spin NAME FROM-TO` | degrees (`0-360` one turn, `-90-0` swings in) |
 | `fade NAME in`, `fade NAME out`, `fade NAME FROM-TO` | opacity; `out` ends when the layer ends |
-| `wiggle NAME [speed=3] [amount=20]` | shakes its position for its whole life (speed: shakes a second, amount: pixels) |
+| `wiggle NAME [speed=3] [amount=20] [what=position\|rotation\|scale]` | drifts (speed: moves a second, amount: pixels/degrees/percent): its whole life, or only from `at` for `for` seconds when either is given |
+| `shake NAME [at=] [for=0.4] [amount=] [speed=18]` | a quick jolt, as on an impact (amount default height/40) |
+| `slam NAME [at=] [for=0.35] [from=400]` | crashes in: from 400% to 88% at 55% of the time, then settles at 100% |
 | `blend NAME MODE` | blend mode, as the `blend=` setting |
-| `effect NAME [on=LAYER] SETTING=VALUE ...` | any EffectCraft effect (`effects WORD`; `effects "Glow"` lists settings with ranges and choices). Default layer: the one on the line above. A `FROM-TO` number animates over `at`..`at+for`. Choices by their label (`operation="On Top"`), colours `#rrggbb`, points `X,Y` |
+| `effect NAME [on=LAYER] SETTING=VALUE ...` | any EffectCraft effect (`effects WORD`; `effects "Glow"` lists settings with ranges and choices). Default layer: the one on the line above. A `FROM-TO` number animates over `at`..`at+for`. Choices by their label (`operation="On Top"`), colours `#rrggbb`, points `X,Y`. A number far above the usual range gets a warning |
 
 ## Output
 
 | Line | Does |
 |---|---|
-| `transparent` | no background colour: `.png`, a frames folder and `.mov` (ProRes 4444) keep the see-through parts |
-| `still SECONDS` | which frame a `.png` OUT is |
+| `transparent` | no background colour: OUT must be `.mov` (ProRes 4444), `.webm` (VP9 alpha), `.png` or a frames folder; `.mp4`/`.gif` are refused |
+| `still SECONDS` | which frame a `.png` OUT is (default the middle one) |
 | `step ID key=value` / `step ID {json}` | any EffectCraft command (`commands WORD`, `params ID`); layers by name. Rendering and saving steps are refused (OUT's ending decides) |
 
 OUT: `.mp4` (H.264, with the video's sound), `.mov` (ProRes 422 HQ; 4444 with

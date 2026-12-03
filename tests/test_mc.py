@@ -106,7 +106,7 @@ class Headless(unittest.TestCase):
         r = self.make("material plates\nsize 128\nengine unity", u)
         self.assertIn("plates_MetallicSmoothness.png", r.stdout)
         ms = u / "plates_MetallicSmoothness.png"
-        alpha = lite._alphas(ms.read_bytes(), 128, 128, 4)
+        alpha = lite.png_alphas(ms.read_bytes())
         smooth = sum(alpha) / len(alpha)
         self.assertAlmostEqual(smooth / 255, 0.7, delta=0.1)  # smoothness = 1 - roughness (about 0.3), in alpha
         self.assertAlmostEqual(mean(ms)[0], smooth, delta=3)  # metal = 1 in RGB (lite drops alpha over black)

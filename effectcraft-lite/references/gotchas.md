@@ -1,8 +1,10 @@
 # effectcraft-lite gotchas (met in testing, EffectCraft 0.26.0)
 
-1. **Text animations start at the layer's `at`** and take about 1.5-2 s (typewriter
-   about 2 s). EffectCraft puts a text animation at its current time, so the tool moves
-   that time to `at` first; a text shown for less than 2 s may not finish animating.
+1. **Text animations start at the layer's `at`** and take, at `speed=1`: typewriter
+   and scramble 2 s, tracking 1.6 s, fade-up and bounce 1.5 s, blur and drop 1.4 s
+   (jitter never stops). EffectCraft puts a text animation at its current time, so the
+   tool moves that time to `at` first. `speed=2` halves the time; `make` notes an
+   animation longer than the text's `for=`.
 2. **Text width is estimated, not measured.** Capital letters are about 0.68 x size wide,
    lower case about 0.56. A text that would run off is shrunk with a warning; still
    check the result with `frame` or `sheet`.
@@ -12,11 +14,28 @@
    `op=trimInToTime`); the tool sets `in`/`out` directly. Use `at=`/`for=`, not steps.
 5. **Effect settings are checked against EffectCraft's list**: out-of-range numbers,
    unknown choices and colour words such as `red` are refused before anything runs.
-   `effects "NAME"` shows what each setting takes.
+   `effects "NAME"` shows what each setting takes. The allowed range is often huge
+   (Gaussian Blur blurriness 0-30000), so a value far above the usual one gets a
+   warning (blurriness=5000 blurs the picture away).
 6. **`.gif` is made at most 640 pixels wide** (a 1920 GIF is huge); `info` on a GIF
    reports a frame rate of 100 (the GIF timing unit), not the real one.
-7. **See-through output only in `.png`, frame folders and `.mov`.** `.mp4` and `.gif`
-   always have a background; `.webm` came out without alpha in testing.
+7. **See-through output only in `.mov`, `.webm`, `.png` and frame folders**, so
+   `transparent` with `.mp4` or `.gif` is refused. The `.webm` is VP9 with an alpha
+   track: ffprobe says `yuv420p` (plus `alpha_mode=1`), and ffmpeg's default decoder
+   drops the alpha; `-c:v libvpx-vp9` before `-i` keeps it. `info`/`look` report
+   "N% see-through".
 8. **Existing outputs are replaced** (inputs never are); a frames folder must be new or empty.
 9. **A template's own layers can't be named in a plan**; change them through the
    template's controls, and add your own layers on top.
+10. **Templates have an opaque backdrop** (a solid called Background, or "Preview
+   Background (delete over footage)"). The tool deletes it for `transparent`, a `video`
+   line, or `background=none`; `transparent` alone used to leave it there.
+   Template text is small (the lower third's title is about 30 px at 1080p):
+   `scale=150` precomposes the template and scales it from its corner.
+11. **`for=` hides a layer after that time.** A trial lost its brand name at 3 s of a
+   5 s video; `make` now notes a layer that vanishes with nothing after it.
+12. **The Glow effect on top burns pictures to white** (intensity 2 solid white, 0.6
+   still washed out, on Color Channels). `glow=true` uses Alpha Channel, Behind, which
+   keeps the layer as it is and adds a halo.
+13. **`info` on a picture** reads it through a scratch 5 s comp; it now says
+   `400x300 picture`. A `.png` OUT with no `still` line is the middle frame.

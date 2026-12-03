@@ -597,13 +597,18 @@ def decode_png(data: bytes) -> tuple[int, int, list[tuple[int, int, int]]]:
     return w, h, out
 
 
-def png_alpha(data: bytes) -> float | None:
-    """Fraction of fully transparent pixels in an RGBA/grey+alpha PNG (None when it has no alpha)."""
+def png_alphas(data: bytes) -> list[int] | None:
+    """Every pixel's alpha (0-255) of an RGBA/grey+alpha PNG, or None when it has no alpha."""
     w, h, chans, rows = _png_rows(data)
     if chans not in (2, 4):
         return None
-    alphas = [a for line in rows for a in line[chans - 1::chans]]
-    return sum(1 for a in alphas if a == 0) / max(1, len(alphas))
+    return [a for line in rows for a in line[chans - 1::chans]]
+
+
+def png_alpha(data: bytes) -> float | None:
+    """Fraction of fully transparent pixels in an RGBA/grey+alpha PNG (None when it has no alpha)."""
+    alphas = png_alphas(data)
+    return None if alphas is None else sum(1 for a in alphas if a == 0) / max(1, len(alphas))
 
 
 def encode_png(w: int, h: int, px: list) -> bytes:

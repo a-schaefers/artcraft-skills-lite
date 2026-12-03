@@ -33,19 +33,24 @@ effectcraft-lite fonts [WORD] | commands [WORD] | params ID
 ```
 
 OUT's ending decides the file: `.mp4`, `.mov` (ProRes, for editors), `.webm`, `.gif`,
-`.png` (one frame; add a line `still 2` for the time), a name with no ending (a folder of
-PNG frames), or `.ecproj` (a project the user can open in EffectCraft).
+`.png` (one frame; add a line `still 2` for the time, else the middle one), a name with no
+ending (a folder of PNG frames), or `.ecproj` (a project the user can open in EffectCraft).
+See-through results (a `transparent` line) only work as `.mov`, `.webm`, `.png` or a
+folder; `.mp4` and `.gif` are refused.
 
 ## The plan
 
 One thing per line; later lines draw on top. Settings are `key=value` at the end of the
-line; a value with spaces goes in quotes. Times are seconds. `#` starts a comment.
+line; the last setting's value may have spaces (`name=Ann Example`), others need quotes.
+Times are seconds. `#` starts a comment.
 
 ```
 comp 1080x1920 seconds=5 background=#0b1020
 video ~/Videos/beach.mp4 size=fill
 solid #000000 opacity=40
-text NEW DROP size=180 animate=bounce at=0.3 glow=true
+text NEW DROP size=180 animate=bounce at=0.3 glow=true name=title
+slam title at=0.3
+shake title at=0.65 for=0.4
 shape rect size=700x14 color=#ff3366 name=bar
 move bar from=off-left to=540,1150 at=0.5 for=0.8
 image ~/Pictures/logo.png size=25 where=top name=logo
@@ -55,21 +60,28 @@ fade logo in
 
 - `comp WxH [fps=30] [seconds=] [background=#]`, or `template ID control=value ...`
   first (`templates` lists them: lower-third, title-card, logo-reveal, kinetic-type,
-  social-square, vertical-story, slideshow, text-orbit-3d). Lines after a template add
-  layers on top of it.
+  social-square, vertical-story, slideshow, text-orbit-3d). A template is a finished
+  animated design where you only change its words and colours, and `scale=150` for
+  bigger. Its own backdrop is removed when the plan has `transparent` or a `video`
+  line (the video goes under it). For anything else, build from `comp`.
 - Layers (named text1, shape1, image1, video1, solid1 unless `name=`):
   `text WORDS`, `shape rect|rounded|ellipse|star|polygon`, `solid #RRGGBB`,
-  `image FILE`, `video FILE`. They take `at=` `for=` (when they show), `where=`
+  `image FILE`, `video FILE`. They take `at=` `for=` (when they show: after `for=`
+  the layer is GONE; leave `for=` out to keep it to the end), `where=`
   (middle, top, bottom-left, ... or X,Y pixels), `opacity=`, `shadow=true`,
-  `glow=true`, `blend=Screen`. Text: `size= color= font= outline=#000000
-  animate=typewriter|fade-up|bounce|tracking|scramble|blur|jitter|drop`.
+  `glow=true` (or `glow=#66ccff`), `blend=Screen`. Text: `size= color= font=
+  outline=#000000 animate=typewriter|fade-up|bounce|tracking|scramble|blur|jitter|drop`
+  (they take 1.2-2 s; `speed=2` plays one twice as fast).
   Image/video: `size=40` (% of the width), `size=fit`, `size=fill`.
 - Animation: `move NAME from=WHERE to=WHERE` (also off-left, off-right, off-top,
   off-bottom), `scale NAME 0-100`, `spin NAME 0-360`, `fade NAME in|out|0-100`,
   `wiggle NAME [speed=3] [amount=20]`. All take `at= for=` and `ease=smooth|linear|in|out|hold`.
+  `slam NAME` crashes it in from 4x its size (0.35 s); `shake NAME` jolts it (0.4 s).
+  Wiggle and shake move only between `at=` and `at=`+`for=` when given.
 - `effect NAME on=LAYER setting=value`: any of 308 effects (`effects glow`); a FROM-TO
-  value (`blurriness=40-0`) animates it over `at=`..`for=`.
-- `transparent` (no background, for .png, folders and .mov), `still SECONDS`.
+  value (`blurriness=40-0`) animates it over `at=`..`for=`. For a glow use `glow=true`,
+  not the Glow effect (it washes pictures out to white).
+- `transparent` (no background; OUT `.mov`, `.webm`, `.png` or a folder), `still SECONDS`.
 - `step ID key=value`: any EffectCraft command (`commands WORD`, `params ID`).
 
 More: `references/plan.md` (every word), `references/recipes.md` (tested jobs),
@@ -82,7 +94,10 @@ More: `references/plan.md` (every word), `references/recipes.md` (tested jobs),
 3. `effectcraft-lite info OUT` must print OUT's size and length. If it says "no such
    file", the job failed: read the error and fix the plan.
 4. `effectcraft-lite look OUT 0.5 2` (or `sheet OUT /tmp/s.png` if you can see images)
-   to check things appear when they should.
+   to check things appear when they should. For a see-through result `look` must say
+   "N% see-through"; if it doesn't, the background is still there.
+5. Read every `note:` and `warning:` line `make` prints; they flag layers that vanish
+   early and effect values that look broken.
 
 ## The open app (when the user wants to watch)
 

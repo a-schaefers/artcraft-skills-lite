@@ -145,6 +145,61 @@ class Headless(unittest.TestCase):
         self.assertIn("can't save .mkv", ec("make", "text hi", self.tmp / "a.mkv").stdout)
         self.assertIn("never overwritten", ec("make", f"image {FIGURE}", FIGURE).stdout)
 
+    def test_template_goes_see_through_over_video(self):
+        pink = lambda p: p[0] > 230 and 30 < p[1] < 80 and 80 < p[2] < 130  # noqa: E731
+        png = self.make("template lower-third name=Ada Lovelace title=Chief Baker bar_color=#ff3366\n"
+                        "transparent\nstill 3", "lt.png")
+        self.assertGreater(lite.png_alpha(png.read_bytes()), 0.8)  # its backdrop is gone
+        self.assertGreater(count(lite.decode_png(png.read_bytes())[2], pink), 20000)
+        big = self.make("template lower-third bar_color=#ff3366 scale=150\ntransparent\nstill 3", "big.png")
+        self.assertGreater(count(lite.decode_png(big.read_bytes())[2], pink), 40000)  # 1.5 x 1.5 the bar
+        proj = self.make(f"template lower-third bar_color=#ff3366\nvideo {COLORS}", "ltv.ecproj")
+        _, _, px = self.frame(proj, 0.5)
+        self.assertGreater(count(px, pink), 20000)                                    # the bar on top
+        self.assertGreater(count(px, lambda p: p[0] > 150 and p[1] < 60 and p[2] < 40), 100000)  # red video under
+
+    def test_transparent_needs_an_ending_that_keeps_it(self):
+        r = ec("make", "transparent\ntext hi", self.tmp / "a.mp4")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("transparent can't be kept in .mp4: save as .mov", r.stdout)
+        png = self.make("comp 200x100 seconds=1\ntransparent\nshape ellipse size=50 color=#ff0000", "dot.png")
+        self.assertIn("dot.png: 200x100 picture", ec("info", png).stdout)
+        self.assertRegex(ec("look", png).stdout, r"\d+% see-through")
+        r = ec("make", "comp 200x100 seconds=3\ntext hi", self.tmp / "mid.png")
+        self.assertIn("using the one at 1.5 s", r.stdout)
+
+    def test_shake_only_in_its_window_and_slam(self):
+        proj = self.make("comp 320x180 seconds=3\nshape rect size=40x40 color=#ff0000 name=box\n"
+                         "shake box at=1 for=1 amount=30", "sh.ecproj")
+        xs = [centroid_x(self.frame(proj, t)[0], self.frame(proj, t)[2], RED) for t in (0.5, 1.2, 1.4, 1.6, 2.5)]
+        self.assertAlmostEqual(xs[0], 160, delta=1)
+        self.assertAlmostEqual(xs[4], 160, delta=1)
+        self.assertGreater(max(abs(x - 160) for x in xs[1:4]), 3)
+        proj = self.make("comp 320x180 seconds=2\nshape rect size=40x40 color=#ff0000 name=box\nslam box at=0.5",
+                         "sl.ecproj")
+        sizes = [count(self.frame(proj, t)[2], RED) for t in (0.55, 1.5)]
+        self.assertGreater(sizes[0], 4 * sizes[1])          # crashes in from big
+        self.assertAlmostEqual(sizes[1], 1600, delta=200)   # settles at its own size
+
+    def test_glow_shows_and_effect_values_are_sanity_checked(self):
+        plain = self.make("comp 320x180 seconds=1 background=#0a1a3a\ntext NOVA size=60", "p.png")
+        glow = self.make("comp 320x180 seconds=1 background=#0a1a3a\ntext NOVA size=60 glow=true", "g.png")
+        halo = lambda p: 40 < p[0] < 200 and p[2] > 70  # noqa: E731  lighter than the background, not white
+        a, b = (count(lite.decode_png(f.read_bytes())[2], halo) for f in (plain, glow))
+        self.assertGreater(b, a + 1500)
+        self.assertLess(count(lite.decode_png(glow.read_bytes())[2], WHITE), 4000)  # not burnt to white
+        r = ec("check", "shape rect\neffect Gaussian Blur blurriness=5000")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("blurriness=5000 is far above the usual 0-100", r.stdout)
+
+    def test_animate_speed_and_hidden_layers_noted(self):
+        proj = self.make("comp 320x180 seconds=3\ntext HELLO size=60 animate=fade-up speed=3", "a.ecproj")
+        self.assertGreater(count(self.frame(proj, 0.6)[2], WHITE), 300)  # 1.5 s / 3: done by 0.5 s
+        r = ec("check", "comp 320x180 seconds=5\ntext BRAND for=3\ntext Hi at=1 for=1 animate=typewriter")
+        self.assertIn("note: text1 disappears at 3 s (its for=) and nothing replaces it", r.stdout)
+        self.assertIn("note: line 3: animate=typewriter takes 2 s but the text shows for 1 s", r.stdout)
+        self.assertIn("ok:", r.stdout)
+
     def test_lookups_and_seeing(self):
         self.assertIn("bar_color=", ec("templates").stdout)
         self.assertIn("blurriness", ec("effects", "Gaussian Blur").stdout)

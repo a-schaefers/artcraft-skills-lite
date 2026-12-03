@@ -976,47 +976,9 @@ def picture(path: str):
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         fail(f"{p.name} is not a PNG: export maps as png to check them")
     try:
-        return p, decode_png(data)
-    except Failed:  # 16-bit maps: let MaterialCraft-free code read the high bytes
-        return p, decode_png16(data)
-
-
-def decode_png16(data: bytes):
-    """16-bit grey/RGB/RGBA PNG -> (w, h, [(r, g, b)]) using each sample's high byte."""
-    import zlib
-    pos, idat = 8, b""
-    while pos < len(data):
-        n = int.from_bytes(data[pos:pos + 4], "big")
-        kind, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + n]
-        if kind == b"IHDR":
-            w, h, depth, ctype = int.from_bytes(body[:4], "big"), int.from_bytes(body[4:8], "big"), body[8], body[9]
-        elif kind == b"IDAT":
-            idat += body
-        pos += 12 + n
-    chans = {0: 1, 2: 3, 4: 2, 6: 4}.get(ctype)
-    if depth != 16 or not chans:
-        fail("unsupported PNG (palette or interlaced)")
-    bpp, stride = chans * 2, w * chans * 2
-    raw, prev, out = zlib.decompress(idat), bytearray(w * chans * 2), []
-    for yy in range(h):
-        ft, line = raw[yy * (stride + 1)], bytearray(raw[yy * (stride + 1) + 1:(yy + 1) * (stride + 1)])
-        for i in range(stride):
-            a = line[i - bpp] if i >= bpp else 0
-            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
-            if ft == 1:
-                line[i] = (line[i] + a) & 255
-            elif ft == 2:
-                line[i] = (line[i] + b) & 255
-            elif ft == 3:
-                line[i] = (line[i] + (a + b) // 2) & 255
-            elif ft == 4:
-                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
-                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
-        prev = line
-        for xx in range(w):
-            p = line[xx * bpp:(xx + 1) * bpp:2]
-            out.append((p[0], p[0], p[0]) if chans < 3 else (p[0], p[1], p[2]))
-    return w, h, out
+        return p, decode_png(data)  # 8- or 16-bit
+    except Failed as e:
+        fail(f"{p.name}: {e}")
 
 
 def cmd_look(path: str) -> None:
