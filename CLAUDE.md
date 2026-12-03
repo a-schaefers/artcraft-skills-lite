@@ -10,9 +10,14 @@ only. The goal is expert-level use of everything the creative apps can do. Skill
 tested version): `photocraft-lite` (pc.py, 0.23.1), `filmcraft-lite` (fc.py, 0.21.0),
 `lightcraft-lite` (lc.py, 0.22.0), `effectcraft-lite` (ec.py, 0.26.0), `anicraft-lite`
 (ac.py, 0.3.0), `soundcraft-lite` (sc.py, 0.21.0), `texturecraft-lite` (tc.py, 0.6.1),
-`materialcraft-lite` (mc.py, 0.4.1); each app is Flatpak `ai.storyteller.<app>`. Scope:
-apps for films, music, ads, memes, photos and 2D/3D games; office, CAD, PDF, vector and
-layout apps are skipped for now (the README table lists which apps have skills). Each is a
+`materialcraft-lite` (mc.py, 0.4.1), `vectorcraft-lite` (vc.py, 0.25.1), `designcraft-lite`
+(dc.py, 0.22.0), `figcraft-lite` (gc.py, 0.19.0), `pdfcraft-lite` (pf.py, 0.23.2),
+`wordcraft-lite` (wc.py, 0.19.1), `deckcraft-lite` (kc.py, 0.20.0), `gridcraft-lite` (gr.py,
+0.20.0), `cadcraft-lite` (cd.py, 0.21.0), `craft-anything-lite` (ca.py, 0.6.1); each app is
+Flatpak `ai.storyteller.<app>`. Scope: every app in ArtCraft's Flatpak remote (the README
+table lists them). craft-anything-lite inspects only what the user owns: clean room by
+default, `deep`/`allow-run` only as explicit plan lines, and it never runs chat, rebuild,
+setup or engine installs. Each is a
 slimmed-down cut of the upstream midasmatterhorn/artcraft-skills (MIT, a sibling checkout
 at `../artcraft-skills` is the reference for app internals); credit it in the README when
 borrowing from it.
@@ -37,7 +42,10 @@ There is no build or lint step. The tools are Python 3.11+, **standard library o
    the word's one-line `USAGE`, ranges and names from the app's own lists, `step ID
    key=value` checked by `check_steps`/`prose_params`, export/save steps refused) →
    `report()` → one app process → output by OUT's ending → `saved OUT (facts)`. A runtime
-   failure names the plan line (`FAILED at line N`).
+   failure names the plan line (`FAILED at line N`). `make` takes PLAN and OUT in either
+   order (`lite.plan_and_out()` in `main`; the older tools document PLAN OUT, the document
+   tools OUT PLAN to match `edit IN OUT PLAN`). Apps silently ignore unknown params and
+   names in many places (DeckCraft, GridCraft, WordCraft, VectorCraft): the tool checks.
 3. **Commands every tool has**: `make`/`edit`, `check`, lookups of the names a plan can
    use, `commands [WORD]`, `params ID`, a no-vision check (`look`: lite.describe 3x3
    colours; `levels` for sound), a `sheet`/`frame` for models that see, and live
@@ -47,7 +55,10 @@ There is no build or lint step. The tools are Python 3.11+, **standard library o
    tool, The plan, A job start to finish ending with an output-exists check, The open
    app); references `plan.md`, `recipes.md` (only what ran), `gotchas.md` (only traps met).
 5. **Tests** `tests/test_<x>.py`: headless against the real Flatpak, skip if missing,
-   `<X>_LIVE=1` gates the live test; assert on pixels/levels, not just exit codes.
+   `<X>_LIVE=1` gates the live test (its own port, not any tool's default); assert on
+   pixels/levels/read-back text, not just exit codes. Never hand a file in `tests/fixtures`
+   to an app or use it as OUT: copy it to a temp folder first (a test once overwrote
+   figure.png through `--replace`).
 6. **Trial** with a Sonnet subagent that reads only SKILL.md and does 4–5 realistic jobs
    plus deliberate mistakes (never the Workbench plugin); fix what it hits.
 7. Add it to `install.sh`'s `all_skills`, the README table and this file.
@@ -57,7 +68,8 @@ There is no build or lint step. The tools are Python 3.11+, **standard library o
 ```sh
 python3 -m unittest discover -s tests                       # headless, every app (minutes)
 PC_LIVE=1 FC_LIVE=1 python3 -m unittest discover -s tests   # also live apps (opens windows);
-                                                            # LC_ EC_ AC_ SC_ TC_ MC_LIVE too
+                                                            # LC_ EC_ AC_ SC_ TC_ MC_ VC_ DC_ GC_
+                                                            # PF_ WC_ KC_ GR_ CD_LIVE too
 python3 -m unittest tests.test_fc.Headless.test_a_cut_keeps_only_the_part_asked_for  # one test
 ```
 
@@ -163,7 +175,8 @@ Pipeline:
 
 ## Shared rules
 
-- Never overwrite an input; refuse OUT == any input.
+- Never overwrite an input; refuse OUT == any input (checked before `--replace`). An
+  existing OUT is refused unless `--replace` (`lite.out_path`/`refuse_existing`).
 - Flatpak sandbox: tools pass `--filesystem=home --filesystem=/tmp`; paths elsewhere fail
   with a "copy it into your home folder" error.
 - Output contract: a few plain lines, exit 0 or 1, errors naming the next thing to do.

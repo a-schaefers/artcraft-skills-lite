@@ -20,7 +20,16 @@ effectcraft-lite:ai.storyteller.effectcraft:ec.py
 anicraft-lite:ai.storyteller.anicraft:ac.py
 soundcraft-lite:ai.storyteller.soundcraft:sc.py
 texturecraft-lite:ai.storyteller.texturecraft:tc.py
-materialcraft-lite:ai.storyteller.materialcraft:mc.py"
+materialcraft-lite:ai.storyteller.materialcraft:mc.py
+vectorcraft-lite:ai.storyteller.vectorcraft:vc.py
+designcraft-lite:ai.storyteller.designcraft:dc.py
+figcraft-lite:ai.storyteller.figcraft:gc.py
+pdfcraft-lite:ai.storyteller.pdfcraft:pf.py
+wordcraft-lite:ai.storyteller.wordcraft:wc.py
+deckcraft-lite:ai.storyteller.deckcraft:kc.py
+gridcraft-lite:ai.storyteller.gridcraft:gr.py
+cadcraft-lite:ai.storyteller.cadcraft:cd.py
+craft-anything-lite:ai.storyteller.craft-anything:ca.py"
 
 claude=false; opencode=false; skip_app=false; force=false; wanted=()
 for arg in "$@"; do

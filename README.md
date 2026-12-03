@@ -6,8 +6,8 @@ expert's level, before anyone reaches for a hosted image or video generator.
 
 ## Which apps have a skill
 
-The suite covers the apps for making things to look at and listen to: films, music, ads,
-memes, photos and 2D/3D games. Office, CAD and print apps are skipped for now.
+Every app ArtCraft ships as a Flatpak has one: films, music, ads, memes, photos, 2D/3D
+games, vector art, layout, UI design, PDFs, office documents, CAD, and inspecting files.
 
 | App | Like | Skill | For |
 |---|---|---|---|
@@ -19,13 +19,15 @@ memes, photos and 2D/3D games. Office, CAD and print apps are skipped for now.
 | SoundCraft | Audition / Logic Pro | **soundcraft-lite** | audio and music: podcasts, beats and melodies, game sounds, loudness |
 | TextureCraft | Substance 3D Painter | **texturecraft-lite** | texture 3D models for game engines: smart materials, wear, decals |
 | MaterialCraft | Substance 3D Designer | **materialcraft-lite** | tileable PBR materials for games: bricks, tiles, wood, stone... |
-| VectorCraft | Illustrator | none yet | vector graphics |
-| DesignCraft | InDesign | none yet | page layout, flyers |
-| PdfCraft | Acrobat Pro | none yet | PDFs |
-| FigCraft | Figma | none yet | UI design |
-| WordCraft, DeckCraft, GridCraft | Word, PowerPoint, Excel | none yet | office documents |
-| CADCraft | AutoCAD | none yet | technical drawing |
-| Craft Anything | | none yet | rebuilding how software works |
+| VectorCraft | Illustrator | **vectorcraft-lite** | vector art: logos, icon sets, stickers, traced pictures, @2x/@3x exports |
+| DesignCraft | InDesign | **designcraft-lite** | page layout: flyers, posters, menus, newsletters, business cards, print PDFs |
+| FigCraft | Figma | **figcraft-lite** | UI design: app screens, game menus and HUDs, components, design tokens |
+| PdfCraft | Acrobat Pro | **pdfcraft-lite** | PDFs: merge, split, stamp, number, fill forms, sign, redact, OCR, protect |
+| WordCraft | Word | **wordcraft-lite** | documents: letters, CVs, reports with contents, screenplays, mail merge |
+| DeckCraft | PowerPoint | **deckcraft-lite** | slide decks from an outline: charts, tables, diagrams, notes, transitions |
+| GridCraft | Excel | **gridcraft-lite** | spreadsheets: budgets, trackers, checked formulas, charts, pivots, CSV cleanup |
+| CADCraft | AutoCAD | **cadcraft-lite** | 2D drafting: floor plans, laser-cut DXF parts, dimensioned drawings, level blockouts |
+| Craft Anything | | **craft-anything-lite** | inspect your own files, builds, game packs and saves; extract your assets; reports |
 
 ## Built on midasmatterhorn/artcraft-skills
 
@@ -67,7 +69,7 @@ before any work starts, then has to speak the control protocol by hand. So here:
   text-only model can see enough to verify its own work.
 - **Tested recipes, not a manual.** `references/recipes.md` has step lists that ran;
   `references/gotchas.md` has the app's traps, each one met in testing.
-- **Small.** Each SKILL.md is 3–6 KB; the references are read on demand.
+- **Small.** Each SKILL.md is 3–7 KB; the references are read on demand.
 - **Trialled.** Each skill was tried by a separate, smaller model reading only its
   SKILL.md, and the gaps it hit were fixed.
 
@@ -142,7 +144,21 @@ anicraft-lite make plan.txt coin.png            # a sprite sheet + coin.json fra
 soundcraft-lite make plan.txt intro.wav         # then: soundcraft-lite levels intro.wav
 texturecraft-lite make plan.txt ~/game/textures # textures for the plan's engine
 materialcraft-lite make "material bricks rows=8" ~/game/bricks
+vectorcraft-lite make logo.txt logo.svg logo@2x.png
+designcraft-lite make flyer.txt flyer.pdf       # then: designcraft-lite look flyer.pdf
+figcraft-lite make menu.txt menu.png            # a game title menu with its HUD
+pdfcraft-lite make "open a.pdf
+add b.pdf
+numbers" both.pdf
+wordcraft-lite make cv.txt cv.docx              # then: wordcraft-lite read cv.docx
+deckcraft-lite make pitch.txt pitch.pptx        # then: deckcraft-lite outline pitch.pptx
+gridcraft-lite make budget.txt budget.xlsx      # `expect B10 1250` lines check the sums
+cadcraft-lite make plate.txt plate.dxf          # then: cadcraft-lite info plate.dxf
+craft-anything-lite make "deep
+extract" ~/game/build.pck ~/game/assets   # your own pack only
 ```
+
+(Plans are files or quoted lines; `<skill> help` shows each tool's exact arguments.)
 
 ## Layout
 
@@ -151,7 +167,8 @@ install.sh                       installer
 <skill>/SKILL.md                 what the model reads first
 <skill>/references/              recipes.md, gotchas.md (read on demand); filmcraft-lite
                                  also plan.md (every plan word) and live.md (the open app)
-<skill>/scripts/                 the tool (pc.py, fc.py, lc.py, ec.py, ac.py, sc.py, tc.py, mc.py;
+<skill>/scripts/                 the tool (pc.py, fc.py, lc.py, ec.py, ac.py, sc.py, tc.py, mc.py, vc.py,
+                                 dc.py, gc.py, pf.py, wc.py, kc.py, gr.py, cd.py, ca.py;
                                  Python 3.11+, standard library only) and lite.py
 shared/lite.py                   the core every tool but fc.py shares (plan lines, collected problems,
                                  did-you-mean, MCP/control channels, PNG/WAV checks); copied
@@ -166,13 +183,17 @@ tests/fixtures/                  original test media: figure.png (a drawing), co
 ```sh
 python3 -m unittest discover -s tests          # headless, a few minutes for all apps
 FC_LIVE=1 python3 -m unittest tests.test_fc    # also one app's live test (opens a window);
-                                               # PC_ LC_ EC_ AC_ SC_ TC_ MC_LIVE likewise
+                                               # PC_ LC_ EC_ AC_ SC_ TC_ MC_ VC_ DC_ GC_ PF_
+                                               # WC_ KC_ GR_ CD_LIVE likewise (Craft Anything
+                                               # has no live control)
 ```
 
 Each app's tests skip when its Flatpak isn't installed; live tests run their own copy of
 the app on their own port, never the one you have open. Tested with PhotoCraft 0.23.1,
 FilmCraft 0.21.0, LightCraft 0.22.0, EffectCraft 0.26.0, AniCraft 0.3.0, SoundCraft 0.21.0,
-TextureCraft 0.6.1 and MaterialCraft 0.4.1.
+TextureCraft 0.6.1, MaterialCraft 0.4.1, VectorCraft 0.25.1, DesignCraft 0.22.0,
+FigCraft 0.19.0, PdfCraft 0.23.2, WordCraft 0.19.1, DeckCraft 0.20.0, GridCraft 0.20.0,
+CADCraft 0.21.0 and Craft Anything 0.6.1.
 
 ## When an app updates
 
