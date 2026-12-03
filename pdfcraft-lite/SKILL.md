@@ -34,13 +34,15 @@ pdfcraft-lite text FILE [PAGE]       the text, page by page
 pdfcraft-lite look FILE [PAGE...]    each page: brightness, ink and colours in a 3x3 grid
 pdfcraft-lite sheet FILE OUT.png     all pages as thumbnails in one picture (if you can see images)
 pdfcraft-lite names                  stamps, redact patterns, places, page sizes, field types
-pdfcraft-lite newid NAME OUT.p12 PASSWORD   a digital ID for `digital` lines (password 8+ characters)
+pdfcraft-lite newid NAME OUT.p12 [PASSWORD]   a digital ID for `digital` lines (password 8+ characters)
 pdfcraft-lite commands [WORD] | params TOOL   PdfCraft's own tools, for step lines
 ```
 
 OUT's ending decides the file: `.pdf`; `.png` `.jpg` `.tif` (one picture per page:
 OUT-1.png, OUT-2.png...; a one-page result is OUT itself); `.txt`; `.docx` `.pptx`
-`.html` `.rtf` `.md`. A protected IN or FILE needs `--password PW` at the end of the command.
+`.html` `.rtf` `.md`. A protected IN or FILE needs `--password PW` at the end of the command;
+to keep a password out of `ps` and shell history use `--password-file FILE` (the password on its
+first line) or the variable `PDFCRAFT_PASSWORD=PW` (both work for `newid` too).
 
 ## The plan
 
@@ -80,12 +82,15 @@ watermark DRAFT
   where=`): a real digital signature, always done last.
 - Privacy: `redact TEXT`, `redact pattern=email|phone|ssn|credit-card|date|iban`, `redact
   regex=RE`, `redact page=N area=X0,Y0,X1,Y1`, `redact pages=4`; `page=N`/`pages=` on a TEXT or
-  pattern line redacts only there (removed for good, then audited), `sanitize` (hidden data). Scans have no text: put `ocr` above redact lines, and
+  pattern line redacts only there (removed for good, also from bookmark titles, comments, fields and
+  metadata, then audited: a WARNING names what is left, e.g. an attachment's name), `sanitize`
+  (hidden data). Scans have no text: put `ocr` above redact lines, and
   redact the exact words too (OCR can split an email: `ann @example.com`).
 - `ocr [force=true]` (English scans become searchable), `password OPEN [owner=PW
   printing=none copy=false]` (owner must be a different password: tell the user both), `unlock` (open with `password=PW`), `title`/`author TEXT`,
-  `pdfa`, `compress [target=2MB] [quality=50]`, `dpi 200` (for .png/.jpg output).
-- `step TOOL key=value`: any PdfCraft tool (`commands WORD`, `params TOOL`); doc= is filled in.
+  `pdfa`, `compress [target=2MB] [quality=50]` (.pdf OUT, not with split), `dpi 200` (for .png/.jpg output).
+- `step TOOL key=value`: any PdfCraft tool (`commands WORD`, `params TOOL`); doc= is filled in;
+  a tool that writes files is refused (OUT is the only file saved).
 
 More: `references/plan.md` (every word), `references/recipes.md` (tested jobs),
 `references/gotchas.md` (traps).

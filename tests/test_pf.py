@@ -278,6 +278,119 @@ class Headless(unittest.TestCase):
         self.assertIn("ok: 2 line(s), nothing wrong found; the result will have 4 page(s)",
                       pf("check", f"open {self.report}\nadd {self.report} pages=1").stdout)
 
+    def test_redaction_audit_searches_bookmarks_comments_attachments_and_patterns(self):
+        src, note = self.tmp / "src.pdf", self.tmp / "Ann Example.txt"
+        note.write_text("notes")
+        plan = (f"open {self.report}\nbookmark Ann Example notes page=2\n"
+                "note Ask Ann Example or ann@example.com page=1 where=top-right")
+        self.assertEqual(pf("make", src, plan).returncode, 0)
+        out = self.tmp / "r.pdf"
+        r = pf("edit", src, out, "redact Ann Example\nredact pattern=email")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("redaction audit clean", r.stdout)
+        self.assertIn("line 1: took Ann Example out of 1 bookmark title, 1 comment (now [redacted])", r.stdout)
+        info = pf("info", out).stdout
+        self.assertIn("bookmarks: [redacted] notes (p2)", info)
+        self.assertIn('p1 Text "Ask [redacted] or [redacted]"', info)
+        # what can't be taken out is a WARNING, never "clean": an attachment's name, a pattern added later
+        withatt = self.tmp / "att.pdf"
+        self.assertEqual(pf("edit", src, withatt, f'step attachment_add path="{note}"').returncode, 0)
+        r = pf("edit", withatt, self.tmp / "r2.pdf", "redact Ann Example")
+        self.assertNotIn("redaction audit clean", r.stdout)
+        self.assertIn('WARNING: redaction audit: still found "Ann Example" in attachment name "Ann Example.txt"', r.stdout)
+        r = pf("edit", self.report, self.tmp / "r3.pdf", "redact pattern=email\ntext mail bob@example.org page=2 where=top")
+        self.assertNotIn("redaction audit clean", r.stdout)
+        self.assertIn("WARNING: redaction audit: still in the text: pattern=email (page(s) 2)", r.stdout)
+
+    def test_numeric_passwords_are_used_as_written_and_never_shown(self):
+        out = self.tmp / "n.pdf"
+        r = pf("edit", self.report, out, "step doc_protect open_password=1.50")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("password-protected", r.stdout)
+        self.assertTrue(pages_text(out, "1.50")[0].startswith("Quarterly Report"))
+        self.assertIn("wrong password", pf("text", out, "--password", "1.5").stdout)
+        r = pf("check", f"open {self.report}\nstep doc_protect open_password=1.50 printing=never")
+        self.assertIn("doc_protect printing: must be one of: none, low, high", r.stdout)
+        self.assertNotIn("1.5", r.stdout)
+        r = pf("check", f"open {out} password=2.75")
+        self.assertIn("the password is wrong", r.stdout)
+        self.assertNotIn("2.75", r.stdout)
+
+    def test_passwords_can_stay_off_the_command_line(self):
+        locked, pw = self.tmp / "l.pdf", self.tmp / "pw.txt"
+        self.assertEqual(pf("edit", self.report, locked, "password open1234").returncode, 0)
+        pw.write_text("open1234\n")
+        self.assertIn("password-protected (AES", pf("info", locked, "--password-file", pw).stdout)
+        r = pf("text", locked, "2", env={"PDFCRAFT_PASSWORD": "open1234"})
+        self.assertIn("12,000 dollars", r.stdout)
+        r = pf("edit", locked, self.tmp / "o.pdf", "unlock", env={"PDFCRAFT_PASSWORD": "open1234"})
+        self.assertEqual(r.returncode, 0, r.stdout)
+        r = pf("edit", self.tmp / "o.pdf", self.tmp / "p.pdf", "numbers", env={"PDFCRAFT_PASSWORD": "open1234"})
+        self.assertEqual(r.returncode, 0, r.stdout)  # set for the shell, it does no harm to an open file
+        pw.write_text("pw123456\n")
+        r = pf("newid", "Ann Example", self.tmp / "id.p12", "--password-file", pw)
+        self.assertIn("self-signed digital ID", r.stdout)
+        self.assertIn("newid needs the ID's password", pf("newid", "Ann Example", self.tmp / "id2.p12").stdout)
+        self.assertIn("can't read --password-file", pf("info", locked, "--password-file", self.tmp / "none").stdout)
+
+    def test_a_protect_step_is_read_back_with_its_password(self):
+        out = self.tmp / "ps.pdf"
+        r = pf("edit", self.report, out, "step doc_protect open_password=abcd1234 permissions_password=boss5678\n"
+                                         "split every=2")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(r.stdout.count("password-protected"), 2, r.stdout)
+        self.assertIn("is password-protected: add --password PW", pf("text", self.tmp / "ps-2.pdf").stdout)
+        self.assertTrue(pages_text(self.tmp / "ps-2.pdf", "boss5678")[0].startswith("Page three"))  # copy=false
+
+    def test_lines_that_would_do_nothing_are_refused(self):
+        r = pf("check", f"open {self.report}\ncompress\nsplit every=1")
+        self.assertIn("line 2: compress and split can't go together", r.stdout)
+        for out, plan, msg in (("c.txt", "compress", "line 1: compress makes a smaller PDF: OUT ends in .txt"),
+                               ("c.png", "compress\ndpi 18", "line 1: compress makes a smaller PDF: OUT ends in .png"),
+                               ("c.pdf", "dpi 100", "line 1: dpi sets the size of .png/.jpg/.tif pages"),
+                               ("c.png", "quality 50", "line 1: quality is for .jpg pages")):
+            r = pf("edit", self.report, self.tmp / out, plan)
+            self.assertEqual(r.returncode, 1, (plan, r.stdout))
+            self.assertIn(msg, r.stdout)
+        self.assertEqual(list(self.tmp.glob("c*")), [])
+
+    def test_open_pages_may_not_repeat_a_page(self):
+        r = pf("check", f"open {self.report} pages=1,1")
+        self.assertIn("open pages= lists a page twice", r.stdout)
+        self.assertEqual(pf("make", self.tmp / "d.pdf", f"open {self.report} pages=1,1").returncode, 1)
+        r = pf("make", self.tmp / "d.pdf", f"open {self.report} pages=1\nduplicate 1")
+        self.assertIn("(2 page(s)", r.stdout)
+
+    def test_steps_and_menu_commands_that_write_files_are_refused(self):
+        dic = self.tmp / "ocr-dictionary-en.txt"
+        r = pf("check", f"open {self.report}\nstep ocr_dictionary path={dic} add=[\"secret\"]\n"
+                        f'step command_run id=export.text params={{"doc":2,"path":"{self.tmp / "leak.txt"}"}}\n'
+                        f"step ocr_recognize out={self.tmp / 'e.pdf'} output_mode=editable\n"
+                        "step page_rotate degrees=90 pages=1")
+        self.assertIn("FAILED: 3 problem(s)", r.stdout)
+        for text in ('line 2: leave out "ocr_dictionary": it writes the OCR dictionary file at path; only OUT is '
+                     'saved, and no other file is changed', 'line 3: leave out "command_run"',
+                     'line 4: leave out "ocr_recognize": with out='):
+            self.assertIn(text, r.stdout)
+        self.assertFalse(dic.exists())
+        extra = self.tmp / "extra.pdf"
+        shutil.copy(self.appendix, extra)
+        r = pf("edit", self.report, extra, f"step page_insert_file path={extra} at=1", "--replace")
+        self.assertIn("is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(extra.read_bytes(), self.appendix.read_bytes())
+        env = {"PDFCRAFT_LITE_STATE": str(self.tmp / "state")}  # no app is started: refused before asking it
+        r = pf("do", "file.save_as", env=env)
+        self.assertIn('not running "file.save_as": it writes files', r.stdout)
+        self.assertIn("the app is not started", pf("do", "view.next_page", env=env).stdout)
+        sys.path.insert(0, str(PF.parent))
+        try:
+            import pf as tool
+        finally:
+            sys.path.remove(str(PF.parent))
+        self.assertEqual(tool.do_refusal("page.extract", {}, {"tool": "page_extract", "label": "Extract pages"}),
+                         "it runs page_extract, which writes files")
+        self.assertIsNone(tool.do_refusal("view.zoom.in", {}, {"tool": None, "label": "Zoom in"}))
+
 
 @unittest.skipUnless(have_app() and os.environ.get("PF_LIVE"), "set PF_LIVE=1 to open PdfCraft")
 class Live(unittest.TestCase):

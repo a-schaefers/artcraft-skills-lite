@@ -25,9 +25,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (App, Failed, Mcp, Problems, decode_png, describe, did_you_mean, encode_png, fail, fmt,  # noqa: E402
-                  guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report, resolve,
-                  settings, sheet, unquote)
+from lite import (PATH_KEYS, App, Failed, Mcp, Problems, decode_png, describe, did_you_mean,  # noqa: E402
+                  encode_png, fail, fmt, guard_outputs, out_path, parse_step, plan_lines, raw_value,
+                  read_plan_text, report, resolve, settings, sheet, step_files, unquote)
 
 APP = App("ai.storyteller.pdfcraft", "pdfcraft-cli")
 STATE = Path(os.environ.get("PDFCRAFT_LITE_STATE") or Path.home() / ".cache" / "pdfcraft-lite")
@@ -66,6 +66,35 @@ NO_STEP = ("doc_save", "doc_open", "doc_close", "doc_create", "doc_combine", "do
            "doc_bates_multi", "action_run", "ocr_recognize_files", "form_merge_data", "comments_summarize",
            "bookmark_export", "measure_export", "accessibility_report", "accessibility_review_save",
            "doc_compare_report", "image_save", "ocr_review_apply", "doc_rename", "doc_open_revision")
+# Tools that write a file their descriptions don't say in a way lite.step_files can read ("write a JSON
+# record to path" after "two open versions", "add/remove words in a dictionary file").
+STEP_WRITES = {"ocr_dictionary": "it writes the OCR dictionary file at path",
+               "accessibility_review_record": "it writes a JSON record to path",
+               "accessibility_review_html": "it writes an HTML summary to path"}
+# Tools that run other tools (and so would skip every check here).
+WRAPPERS = ("command_run", "command_batch")
+# Tools whose path/file settings only name a picture, PDF or data file they read (step_files would guess
+# they change it), and tools that hand back a picture over MCP and write nothing.
+STEP_READS = ("attachment_add", "bookmark_copy", "bookmark_import", "comment_add", "content_update",
+              "doc_background", "doc_import_data", "doc_watermark", "fill_sign_add", "form_set_image",
+              "image_edit", "model_add", "page_add_image", "page_insert_file", "page_replace", "sign_trust",
+              "stamp_custom", "text_font_import")
+NO_FILES = ("page_render", "model_render", "render_preview", "comment_image_preview")
+PASSWORD_ENV = "PDFCRAFT_PASSWORD"
+REDACTED = "[redacted]"
+# What redact pattern= matches, for the places outside the page text (bookmarks, comments, fields,
+# metadata, attachments); the page text itself is searched by PdfCraft's own patterns.
+MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+PY_PATTERNS = {
+    "email": r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}",
+    "phone": r"(?<!\d)(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)",
+    "ssn": r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)",
+    "credit-card": r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)",
+    "date": rf"(?<!\d)(?:\d{{1,2}}[/.-]\d{{1,2}}[/.-]\d{{2,4}}|\d{{4}}-\d{{1,2}}-\d{{1,2}})(?!\d)"
+            rf"|\b{MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b|\b\d{{1,2}}\s+{MONTH}\s+\d{{4}}\b",
+    "iban": r"\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){11,30}\b",
+}
+SECRETS: set[str] = set()  # every password this run was given: never shown in a message
 
 USAGE = {
     "open": "open FILE [pages=1-3,7] [password=PW] [fit=a4|letter] [dpi=N]   (a PDF, picture or .txt)",
@@ -135,7 +164,8 @@ HELP = """pdfcraft-lite: PDFs with PdfCraft, every line checked before anything 
   look FILE [PAGE...]    page pictures described: brightness, ink, 3x3 colours (no vision needed)
   sheet FILE OUT.png     every page as a thumbnail, in one picture (for models that see)
   names                  stamps, redact patterns, field types, places, page sizes, sanitize names
-  newid NAME OUT.p12 PASSWORD   make a self-signed digital ID for `digital` lines
+  newid NAME OUT.p12 [PASSWORD]   make a self-signed digital ID for `digital` lines (the password: the
+                         third word, or --password-file FILE / PDFCRAFT_PASSWORD, kept out of ps)
   commands [WORD]        PdfCraft's tools (for `step` lines)
   params TOOL            one tool's settings, with types and ranges
   start [FILE]           open PdfCraft with remote control (its own window)
@@ -145,7 +175,9 @@ HELP = """pdfcraft-lite: PDFs with PdfCraft, every line checked before anything 
   quit                   close the app that start opened
 
 OUT's ending decides the file: .pdf, .png/.jpg/.tif (one per page: OUT-1.png...), .txt,
-.docx .pptx .html .rtf .md. --password PW opens a protected IN/FILE; --replace lets OUT replace a file.
+.docx .pptx .html .rtf .md. --password PW opens a protected IN/FILE (--password-file FILE, or the
+environment variable PDFCRAFT_PASSWORD, keep it out of ps and shell history); --replace lets OUT
+replace a file.
 
 Plan lines (one per line; # comments ok):
   open report.pdf             add appendix.pdf pages=1-3     delete 2       rotate 90 pages=3
@@ -178,8 +210,10 @@ class Engine:
         self.mcp = Mcp(APP.flatpak("mcp", command=APP.cli_name), APP)
 
     def __call__(self, tool: str, **args):
-        res = self.mcp.tool_json(tool, args)
-        return res
+        try:
+            return self.mcp.tool_json(tool, args)
+        except Failed as e:
+            raise Failed(hide(str(e))) from None
 
     def render(self, doc: int, page: int, dpi: float) -> bytes:
         return self.mcp.image("page_render", {"doc": doc, "page": page, "dpi": dpi})
@@ -190,6 +224,26 @@ class Engine:
             self.mcp.proc.wait(timeout=10)
         except (OSError, subprocess.TimeoutExpired):
             self.mcp.proc.kill()
+
+
+def secret(v) -> str:
+    """A password, as text exactly as written; remembered so no message ever shows it."""
+    s = str(v)
+    if s:
+        SECRETS.add(s)
+    return s
+
+
+def hide(msg: str) -> str:
+    """msg with every password this run was given put out of sight (as a whole word: ***)."""
+    for s in sorted(SECRETS, key=len, reverse=True):
+        msg = re.sub(rf"(?<![\w]){re.escape(s)}(?![\w])", "***", msg)
+    return msg
+
+
+def password_setting(o: dict, key: str) -> str | None:
+    """A password setting (password=, owner=) exactly as written: 1.50 stays "1.50", true stays "true"."""
+    return None if key not in o else secret(raw_value(o, key))
 
 
 def tmpdir() -> Path:
@@ -356,6 +410,7 @@ class Plan:
         self.chk, self.base = chk, base
         self.lines: list[Line] = []
         self.out_opts: dict = {}  # compress, split, dpi, quality, digital: done when saving
+        self.step_reads: list[Path] = []  # existing files step lines read: inputs, never outputs
         if first:
             self.lines.append(Line("IN", "open", first, {"password": password} if password else {}, f"open {first}"))
         for where, raw in plan_lines(text):
@@ -616,6 +671,7 @@ class Plan:
                                       f"usage: {USAGE['digital']}")
                 else:
                     d["id"] = self.file(ln, o["id"], "id", (".p12", ".pfx"))
+                    d["password"] = password_setting(o, "password")
                 if "page" in o:
                     self.check_place(ln)
                 if "certify" in o:
@@ -641,7 +697,7 @@ class Plan:
                     color(o["color"], ln.where, chk)
                 if "regex" in o:
                     try:
-                        re.compile(str(o["regex"]))
+                        re.compile(raw_value(o, "regex"))
                     except re.error as e:
                         chk.add(ln.where, f"regex is broken ({e})")
             elif w == "sanitize":
@@ -663,7 +719,8 @@ class Plan:
                 if not ln.arg and "owner" not in o:
                     chk.add(ln.where, f"which password? usage: {USAGE['password']}")
                 restrict = [k for k in ("printing", "copy", "changes") if k in o]
-                if ln.arg and str(o.get("owner", "")) == ln.arg:
+                d["open"], d["owner"] = (secret(ln.arg) if ln.arg else None), password_setting(o, "owner")
+                if ln.arg and d["owner"] == ln.arg:
                     chk.add(ln.where, "owner= must differ from the open password (PdfCraft refuses the same one): "
                                       "pick a second password and tell the user both")
                 if restrict and "owner" not in o:
@@ -706,7 +763,7 @@ class Plan:
                 s = parse_step(ln.where, ln.arg, chk)
                 d["step"] = s
                 if s:
-                    check_tool(s["id"], s["params"], ln.where, chk, step=True)
+                    check_tool(s["id"], s["params"], ln.where, chk, step=True, inputs=self.step_reads, base=self.base)
             elif w in HINTS:
                 chk.add(ln.where, f'"{ln.word}" is not a plan word: {HINTS[w]}')
             else:
@@ -756,6 +813,7 @@ class Plan:
             d["dpi"] = num(o["dpi"], ln.where, "dpi", self.chk, 1, 1200)
         if "password" in o and d["kind"] != "pdf":
             self.chk.add(ln.where, "password= is for PDFs")
+        d["password"] = password_setting(o, "password")
 
     def check_place(self, ln: Line, need_page: bool = True) -> None:
         o, d = ln.opts, ln.data
@@ -836,6 +894,10 @@ class Plan:
                 src = info.get("sizes")
                 if src is not None and "pages" in o:
                     sel = parse_pages(o["pages"], len(src), ln.where, chk)
+                    if w == "open" and sel and len(set(sel)) != len(sel):
+                        chk.add(ln.where, "open pages= lists a page twice: open each page once, then copy one "
+                                          "with duplicate N (or add FILE pages=N)")
+                        sel = None
                     d["pages"] = sel
                     src = None if sel is None else [src[p - 1] for p in sel]
                 elif "pages" in o:
@@ -975,7 +1037,8 @@ class Plan:
                     self.check_fill(ln, fields)
             elif w == "flatten" and fields is not None and d.get("fields"):
                 fields = {}
-            if w in ("unlock", "password"):
+            if w in ("unlock", "password") or (w == "step" and (d.get("step") or {}).get("id") in
+                                               ("doc_protect", "doc_unprotect")):
                 input_pw = None  # removed, or replaced by protection pdfcraft-lite applies itself
             if w == "unlock" and encrypted is False:
                 chk.add(ln.where, "the file has no password to remove")
@@ -1045,15 +1108,25 @@ def move_order(n: int, sel: list[int], to: int) -> list[int]:
     return rest[:i] + sel + rest[i:]
 
 
-def check_tool(name: str, args: dict, where: str, chk: Problems, step: bool = False) -> None:
-    """A tool's name and settings against its JSON Schema: names, required, types, choices, ranges."""
+def check_tool(name: str, args: dict, where: str, chk: Problems, step: bool = False, inputs: list | None = None,
+               base: Path | None = None) -> None:
+    """A tool's name and settings against its JSON Schema: names, required, types, choices, ranges. A step
+    (step=True) that may write or change a file is refused; the existing files a reading step names are
+    added to inputs (so no output may replace them)."""
     cat = tools()
     if step and name in NO_STEP:
         chk.add(where, f'leave out "{name}": OUT\'s ending decides what is saved, and open/add lines '
                        "choose the files (split, compress, dpi lines change how it saves)")
         return
+    if step and name in WRAPPERS:
+        chk.add(where, f'leave out "{name}": it runs other tools without these checks; write each tool as its '
+                       "own line: step TOOL key=value")
+        return
     if name not in cat:
         chk.add(where, f'no tool "{name}"{did_you_mean(name, cat) or "; look it up with: pdfcraft-lite commands WORD"}')
+        return
+    if step and (why := step_refusal(name, args, inputs, base)):
+        chk.add(where, f'leave out "{name}": {why}; only OUT is saved, and no other file is changed')
         return
     schema = cat[name]["schema"]
     props = schema.get("properties", {})
@@ -1064,10 +1137,44 @@ def check_tool(name: str, args: dict, where: str, chk: Problems, step: bool = Fa
             chk.add(where, f"{name} needs {k}=... (pdfcraft-lite params {name})")
     for k, v in list(args.items()):
         if k in props:
+            if props[k].get("type") == "string" and not isinstance(v, str) and not isinstance(v, (list, dict)):
+                v = raw_value(args, k)  # text as written: password=1.50 stays "1.50", value=true stays "true"
+            if "password" in k and isinstance(v, str):
+                secret(v)
             v = args[k] = coerce(v, props[k])
             bad = schema_problem(v, props[k])
             if bad:
-                chk.add(where, f"{name} {k}: {bad}")
+                chk.add(where, f"{name} {k}: " + ("must be text (a password)" if "password" in k else bad))
+
+
+def step_refusal(name: str, args: dict, inputs: list | None = None, base: Path | None = None) -> str | None:
+    """Why a raw step may write or change a file (None: it doesn't). PdfCraft's own list first (tools whose
+    descriptions don't say it plainly, tools that only read the files they name), then lite.step_files.
+    The existing files a reading step names go into inputs."""
+    if name in STEP_WRITES:
+        return STEP_WRITES[name]
+    if name == "ocr_recognize" and ("out" in args or args.get("output_mode") == "editable"):
+        return "with out= (output_mode editable) it writes a new document there"
+    if name in NO_FILES:
+        return None
+    base = base or Path.cwd()
+    if name in STEP_READS:
+        reads = []
+        for k, v in args.items():
+            for x in (v if isinstance(v, list) else [v]):
+                if PATH_KEYS.search(k) and isinstance(x, str) and x.strip():
+                    f = Path(os.path.expanduser(x))
+                    f = (f if f.is_absolute() else base / f).resolve()
+                    if f.exists():
+                        reads.append(f)
+    else:
+        files = step_files(name, args, tools()[name]["description"], inputs or (), base)
+        if files.writes:
+            return files.writes
+        reads = files.reads
+    if inputs is not None:
+        inputs.extend(f for f in reads if f not in inputs)
+    return None
 
 
 def coerce(v, s: dict):
@@ -1130,8 +1237,8 @@ class Prober:
         try:
             if kind == "pdf":
                 args = {"path": str(p)}
-                if "password" in o:
-                    args["password"] = str(o["password"])
+                if d.get("password") is not None:
+                    args["password"] = d["password"]
                 try:
                     doc = self.eng("doc_open", **args)
                 except Failed as e:
@@ -1194,8 +1301,9 @@ def create_args(d: dict) -> dict:
     return args
 
 
-def load(text: str, base: Path, first=None, password=None) -> tuple[Plan, Engine]:
-    """Every check, then the engine left open for the job (one PdfCraft process for both)."""
+def load(text: str, base: Path, first=None, password=None, out_ext: str | None = None) -> tuple[Plan, Engine]:
+    """Every check, then the engine left open for the job (one PdfCraft process for both). out_ext (OUT's
+    ending, when there is an OUT) also refuses lines that would do nothing for that kind of file."""
     chk = Problems()
     plan = Plan(text, base, chk, first, password)
     if not any(ln.word in ("open", "add", "blank") for ln in plan.lines):
@@ -1209,15 +1317,85 @@ def load(text: str, base: Path, first=None, password=None) -> tuple[Plan, Engine
     out = plan.out_opts
     if "split" in out and "digital" in out:
         chk.add(out["split"].where, "split and digital can't go together: sign each part on its own")
+    if "split" in out and "compress" in out:
+        chk.add(out["compress"].where, "compress and split can't go together (the parts would not be compressed): "
+                                       "make one compressed PDF first, then split that file in a second job")
+    if out_ext:
+        out_lines(plan, out_ext, chk)
     if chk.items:
         eng.close()
+    chk.items = [hide(i) for i in chk.items]
     report(chk)
     for w in plan.warnings:
         print("warning: " + w)
     return plan, eng
 
 
+def out_lines(plan: Plan, ext: str, chk: Problems) -> None:
+    """Lines that only change how a PDF (or a picture) is saved, refused when OUT is another kind of file:
+    run, they would do nothing."""
+    for ln in plan.lines:
+        w = ln.word
+        protect = w == "step" and (ln.data.get("step") or {}).get("id") == "doc_protect"
+        if ext != ".pdf" and w == "split":
+            chk.add(ln.where, "split makes PDFs: OUT must end in .pdf (the parts are saved as OUT-1.pdf, OUT-2.pdf...)")
+        elif ext != ".pdf" and (w == "password" or protect):
+            chk.add(ln.where, f"a password protects PDFs only: OUT must end in .pdf, or leave the password line "
+                              f"out of a {ext} job")
+        elif ext != ".pdf" and w == "compress":
+            chk.add(ln.where, f"compress makes a smaller PDF: OUT ends in {ext}, so it would do nothing; leave it out "
+                              "(for smaller pictures use a lower dpi line)" if ext in IMAGE_OUT else
+                    f"compress makes a smaller PDF: OUT ends in {ext}, so it would do nothing; leave it out")
+        elif ext != ".pdf" and w == "digital":
+            chk.add(ln.where, f"a digital signature is for PDFs: OUT ends in {ext}; save a .pdf, or leave it out")
+        elif ext not in IMAGE_OUT and w == "dpi":
+            chk.add(ln.where, f"dpi sets the size of .png/.jpg/.tif pages: OUT ends in {ext}, so leave it out")
+        elif IMAGE_OUT.get(ext) != "jpeg" and w == "quality":
+            chk.add(ln.where, f"quality is for .jpg pages: OUT ends in {ext}, so leave it out")
+
+
 # ---------- doing the job ----------
+
+class Target:
+    """One text, pattern= or regex= redact line, as a Python regex for the places PdfCraft's redaction
+    leaves alone (bookmark titles, comments, form fields, metadata, attachments)."""
+
+    def __init__(self, ln: Line, pages: list[int] | None) -> None:
+        o = ln.opts
+        self.where, self.kind, self.pages, self.ln = ln.where, ln.data["kind"], pages, ln
+        if self.kind == "text":
+            self.label = ln.arg
+            rx = r"\s+".join(map(re.escape, ln.arg.split()))
+            if o.get("whole") is True:
+                rx = rf"(?<!\w){rx}(?!\w)"
+            self.rx = re.compile(rx, 0 if o.get("case") is True else re.I)
+        elif self.kind == "pattern":
+            name = str(o["pattern"]).lower()
+            self.label = f"pattern={name}"
+            self.rx = re.compile(PY_PATTERNS[name], re.I if name == "date" else 0)
+        else:
+            self.label = f"regex={raw_value(o, 'regex')}"
+            self.rx = re.compile(raw_value(o, "regex"))
+
+    def finds(self, text) -> list[str]:
+        if not isinstance(text, str) or not text:
+            return []
+        hits = [m.group(0) for m in self.rx.finditer(text) if m.group(0)]
+        if self.kind == "pattern" and self.label == "pattern=credit-card":
+            hits = [h for h in hits if luhn(h)]
+        return hits
+
+    def sub(self, text: str) -> str:
+        if self.label == "pattern=credit-card":
+            return self.rx.sub(lambda m: REDACTED if luhn(m.group(0)) else m.group(0), text)
+        return self.rx.sub(REDACTED, text)
+
+
+def luhn(number: str) -> bool:
+    digits = [int(c) for c in number if c.isdigit()]
+    total = sum(d if i % 2 == 0 else (d * 2 - 9 if d > 4 else d * 2) for i, d in enumerate(reversed(digits)))
+    return len(digits) >= 13 and total % 10 == 0
+
 
 class Job:
     def __init__(self, plan: Plan, eng: Engine) -> None:
@@ -1229,8 +1407,8 @@ class Job:
         self.passwords: dict = {}
         self.protect: dict | None = None  # the last password line's doc_protect settings (unlock clears them)
         self.locked_input = False  # the open line's file is protected and no unlock/password line changed that
-        self.gone: list[str] = []  # words redacted on every page: the saved file must not have them
-        self.left: list[str] = []  # words a page=/pages= redaction left on its pages
+        self.targets: list[Target] = []  # text/pattern/regex redactions of every page: audited in the saved file
+        self.left = ([], [], [])  # (text, places, not checked) a page=/pages= redaction left, checked as it ran
         self.inputs = plan_inputs(plan)
         self.tmp = tmpdir()
 
@@ -1252,6 +1430,181 @@ class Job:
                 self.eng.close()
                 sys.exit(1)
 
+    def protected(self, args: dict) -> None:
+        """doc_protect ran (a password line or a step): saving checks the file needs its password, split
+        parts get the same protection, and the read-back opens OUT with these passwords."""
+        self.protect = {k: v for k, v in args.items() if k != "doc"}
+        self.passwords = {k: args[a] for k, a in (("open", "open_password"), ("owner", "permissions_password"))
+                          if args.get(a)}
+        self.locked_input = False
+
+    def unprotected(self) -> None:
+        self.passwords.pop("open", None)
+        self.protect, self.locked_input = None, False
+
+    # --- what a redaction leaves: bookmarks, comments, fields, metadata, attachments ---
+
+    def holders(self, doc: int, pages: list[int] | None, unchecked: list[str]):
+        """(kind, where, text, fix) for every place outside the page text that holds text: fix(new_text) takes the
+        redacted words out (None: it can't be changed, only reported). With pages, only the bookmarks,
+        comments and fields on those pages. A place that can't be read goes into unchecked."""
+        e = self.eng
+        on = (lambda p: True) if pages is None else (lambda p: p in pages)
+        try:
+            off, marks = 0, []
+            while off is not None:
+                r = e("bookmark_list", doc=doc, offset=off, limit=1000)
+                todo = list(r.get("bookmarks", []))
+                while todo:
+                    b = todo.pop(0)
+                    todo += b.get("children") or []
+                    marks.append(b)
+                off = r.get("next")
+            for b in marks:
+                if on(b.get("page")) and b.get("title"):
+                    yield ("bookmark title", f'bookmark title "{b["title"]}"', b["title"],
+                           lambda new, b=b: e("bookmark_rename", doc=doc, path=b["path"], title=new))
+        except Failed as err:
+            unchecked.append(f"bookmarks ({err})")
+        try:
+            for c in e("comment_list", doc=doc).get("comments", []):
+                if not on(c.get("page")):
+                    continue
+                for x in (c.get("replies") or []) + [c]:  # replies first: deleting a comment takes its replies
+                    kind = "reply" if x is not c else f"{str(c.get('type', '')).lower() or 'comment'} comment"
+                    place = f"{kind} on page {c.get('page')}"
+                    for key in ("contents", "subject", "rich_text"):
+                        if isinstance(x.get(key), str) and key == "contents":
+                            yield ("comment", place, x[key],
+                                   lambda new, x=x: e("comment_edit", doc=doc, id=x["id"], contents=new))
+                        elif isinstance(x.get(key), str):
+                            yield ("comment (deleted)", f"{place} ({key})", x[key],
+                                   lambda new, x=x: e("comment_delete", doc=doc, id=x["id"]))
+                    if isinstance(x.get("author"), str):
+                        yield ("comment (deleted)", f"{place} (author)", x["author"],
+                               lambda new, x=x: e("comment_delete", doc=doc, id=x["id"]))
+        except Failed as err:
+            unchecked.append(f"comments ({err})")
+        try:
+            for f in e("form_fields", doc=doc).get("fields", []):
+                if not on(f.get("page")):
+                    continue
+                yield "form field name", f'form field name "{f["name"]}"', f["name"], None
+                v = f.get("value")
+                if isinstance(v, str) and f.get("type") == "text":
+                    yield ("form field", f'form field "{f["name"]}"', v,
+                           lambda new, f=f: e("form_fill", doc=doc, values={f["name"]: new}))
+                elif v is not None:
+                    yield "form field", f'form field "{f["name"]}"', json.dumps(v, ensure_ascii=False), None
+                for opt in f.get("options") or []:
+                    yield "form field choice", f'a choice of form field "{f["name"]}"', json.dumps(opt, ensure_ascii=False), None
+        except Failed as err:
+            unchecked.append(f"form fields ({err})")
+        if pages is not None:
+            return  # the document's metadata and attachments belong to no page
+        try:
+            info = e("doc_info", doc=doc)
+            for key in ("title", "author", "subject", "keywords", "creator", "producer"):
+                if isinstance(info.get(key), str):
+                    yield ("metadata entry", f"the document's {key}", info[key],
+                           lambda new, key=key: e("doc_set_info", doc=doc, key=key.capitalize(), value=new))
+            for c in info.get("custom") or []:
+                yield "metadata name", f'the name of custom property "{c.get("name")}"', str(c.get("name", "")), None
+                if isinstance(c.get("value"), str):
+                    yield ("metadata entry", f'custom property "{c.get("name")}"', c["value"],
+                           lambda new, c=c: e("doc_set_info", doc=doc, key=c["name"], value=new))
+            for a in info.get("attachments") or []:
+                yield "attachment name", f'attachment name "{a.get("name")}"', str(a.get("name", "")), None
+                if a.get("name") != a.get("key"):
+                    yield "attachment name", f'attachment "{a.get("name")}"', str(a.get("key", "")), None
+                if isinstance(a.get("description"), str):
+                    yield ("attachment description", f'attachment "{a.get("name")}" (description)', a["description"],
+                           lambda new, a=a: e("attachment_edit", doc=doc, key=a["key"], description=new))
+        except Failed as err:
+            unchecked.append(f"metadata and attachments ({err})")
+
+    def scrub(self, t: Target) -> None:
+        """Take what a redaction removed from the page out of the places it leaves alone."""
+        fixed: list[str] = []
+        for kind, _, text, fix in list(self.holders(self.doc, t.pages, [])):
+            if t.finds(text) and fix is not None:
+                try:
+                    fix(t.sub(text))
+                    fixed.append(kind)
+                except Failed:
+                    pass  # reported by the audit
+        if fixed:
+            kinds = {k: fixed.count(k) for k in dict.fromkeys(fixed)}
+            self.notes.append(f'{t.where}: took {t.label} out of ' + ", ".join(f"{n} {k}" for k, n in kinds.items())
+                              + f" (now {REDACTED})")
+
+    def page_text_left(self, doc: int, t: Target) -> list[int]:
+        """Pages whose text still has what t redacted (t.pages only, when set)."""
+        e = self.eng
+        if t.kind == "text":
+            found = e("text_find", doc=doc, query=t.ln.arg, limit=10000).get("matches", [])
+            return sorted({m["page"] for m in found if not t.pages or m["page"] in t.pages})
+        args = {"doc": doc, t.kind: str(t.ln.opts[t.kind]).lower() if t.kind == "pattern" else raw_value(t.ln.opts, "regex")}
+        if t.pages:
+            args["pages"] = t.pages
+        try:
+            r = e("redact_mark", **args)  # PdfCraft's own search, as the redaction did it
+        except Failed as err:
+            if "nothing matched" in str(err):
+                return []
+            pages = e("text_extract", doc=doc).get("pages", [])  # e.g. a protected file: search in Python
+            return [pg["page"] for pg in pages if (not t.pages or pg["page"] in t.pages)
+                    and t.finds(re.sub(r"\s+", " ", pg.get("text", "")))]
+        e("redact_clear", doc=doc)
+        return list(r.get("pages_marked") or ["?"])
+
+    def audit_target(self, doc: int, t: Target) -> tuple[list[str], list[str], list[str]]:
+        """(left in the page text, left in other places, couldn't be checked) of one redaction, in doc."""
+        text, places, unchecked = [], [], []
+        try:
+            if on := self.page_text_left(doc, t):
+                text.append(f"{t.label} (page(s) {', '.join(map(str, on))})")
+        except Failed as err:
+            unchecked.append(f"the page text for {t.label} ({err})")
+        for _, place, value, _ in self.holders(doc, t.pages, unchecked):
+            for hit in dict.fromkeys(t.finds(value)):
+                places.append(f'"{hit}"' + ("" if t.kind == "text" else f" ({t.label})") + f" in {place}")
+        return text, places, unchecked
+
+    def audit(self, doc: int) -> str:
+        """The saved file's redaction audit: faux or unapplied redactions (PdfCraft's audit), then every
+        text/pattern/regex redaction searched for in the page text, bookmarks, comments, form fields,
+        metadata and attachments. "clean" only when every one of those was checked and holds nothing."""
+        e = self.eng
+        faux, (text, places, unchecked) = 0, [list(x) for x in self.left]
+        try:
+            faux = e("doc_audit_redactions", doc=doc).get("count") or 0
+        except Failed as err:
+            unchecked.append(f"faux redactions ({err})")
+        for t in self.targets:
+            for mine, found in zip((text, places, unchecked), self.audit_target(doc, t)):
+                mine += [x for x in found if x not in mine]
+        if self.targets:  # picture pages have no text to search: the words may still show on them
+            try:
+                for pg in e("text_extract", doc=doc).get("pages", []):
+                    if not pg.get("text", "").strip() and e("page_images", doc=doc, page=pg["page"]).get("count"):
+                        unchecked.append(f"page {pg['page']} (a picture with no text: put an ocr line above the redact lines)")
+            except Failed as err:
+                unchecked.append(f"picture pages ({err})")
+        if not faux and not text and not places and not unchecked:
+            return "redaction audit clean"
+        parts = []
+        if faux:
+            parts.append(f"{faux} faux or unapplied redaction(s)")
+        if text:
+            parts.append("still in the text: " + "; ".join(text))
+        if places:
+            parts.append("still found " + "; ".join(places) + " (a sanitize line removes bookmarks, comments, "
+                         "attachments and metadata)")
+        if unchecked:
+            parts.append("not checked: " + "; ".join(unchecked))
+        return "WARNING: redaction audit: " + " | ".join(parts)
+
     def pages_now(self) -> list[tuple[float, float]]:
         return [shown(pg) for pg in self.eng("doc_info", doc=self.doc).get("pages", [])]
 
@@ -1272,7 +1625,7 @@ class Job:
         if d["kind"] != "pdf" or "password" in o:
             path = self.tmp / f"src{len(os.listdir(self.tmp))}.pdf"
             if d["kind"] == "pdf":
-                n = self.eng("doc_open", path=str(d["file"]), password=str(o["password"]))["doc"]
+                n = self.eng("doc_open", path=str(d["file"]), password=d["password"])["doc"]
                 self.eng("doc_unprotect", doc=n)
             elif d["kind"] == "office":
                 n = self.eng("doc_create_multiple", paths=[str(d["file"])], open=True)["document"]["doc"]
@@ -1307,9 +1660,8 @@ class Job:
         if w == "open":
             if d["kind"] == "pdf":
                 args = {"path": str(d["file"])}
-                if "password" in o:
-                    args["password"] = str(o["password"])
-                    self.passwords["open"] = str(o["password"])
+                if d.get("password") is not None:
+                    args["password"] = self.passwords["open"] = d["password"]
                 r = e("doc_open", **args)
             elif d["kind"] == "office":
                 r = e("doc_create_multiple", paths=[str(d["file"])], open=True)["document"]
@@ -1391,7 +1743,7 @@ class Job:
             r = d["range"]
             args = {"doc": doc, "from": r[0], "to": r[-1], "style": d["style"]}
             if "prefix" in o:
-                args["prefix"] = str(o["prefix"])
+                args["prefix"] = raw_value(o, "prefix")
             if d.get("start"):
                 args["start"] = d["start"]
             e("page_number", **args)
@@ -1420,7 +1772,7 @@ class Job:
             x, y = self.place(ln, box)
             e("page_add_image", doc=doc, page=d["page"], path=str(d["file"]), rect=[x, y, x + box[0], y + box[1]])
         elif w == "replace":
-            r = e("text_replace", doc=doc, find=ln.arg, replace=str(o["with"]), all=True,
+            r = e("text_replace", doc=doc, find=ln.arg, replace=raw_value(o, "with"), all=True,
                   case_sensitive=bool(d.get("case")), whole_words=bool(d.get("whole")))
             if not r.get("replaced"):
                 skipped = r.get("skipped_by") or {}
@@ -1440,7 +1792,7 @@ class Job:
                 if d.get("color"):
                     args["color"] = d["color"]
                 if "note" in o:
-                    args["contents"] = str(o["note"])
+                    args["contents"] = raw_value(o, "note")
                 e("comment_add", **args)
             self.notes.append(f"{ln.where}: marked \"{ln.arg}\" on page(s) {', '.join(map(str, on))}")
         elif w == "note":
@@ -1477,7 +1829,7 @@ class Job:
             elif k == "pattern":
                 args["pattern"] = str(o["pattern"]).lower()
             elif k == "regex":
-                args["regex"] = str(o["regex"])
+                args["regex"] = raw_value(o, "regex")
             elif k == "area":
                 args.update(page=d["page"], rect=d["rect"])
             else:
@@ -1485,18 +1837,20 @@ class Job:
             if k != "area" and (d.get("pages") or d.get("page")):
                 args["pages"] = d.get("pages") or [d["page"]]
             if "overlay" in o:
-                args["overlay"] = str(o["overlay"])
+                args["overlay"] = raw_value(o, "overlay")
             if "color" in o:
                 args["fill"] = str(o["color"])
             r = e("redact_mark", **args)
             e("redact_apply", doc=doc)
             self.redacted.append(f"{r.get('marked', '?')} mark(s) for {ln.arg or o.get('pattern') or o.get('regex') or 'area'}")
-            if k == "text" and "pages" in args:  # only those pages: prove it now, while their numbers still hold
-                found = e("text_find", doc=doc, query=ln.arg, limit=10000).get("matches", [])
-                if on := sorted({m["page"] for m in found if m["page"] in args["pages"]}):
-                    self.left.append(f"{ln.arg} (page(s) {', '.join(map(str, on))})")
-            elif k == "text":
-                self.gone.append(ln.arg)
+            if k in ("text", "pattern", "regex"):
+                t = Target(ln, args.get("pages"))
+                self.scrub(t)
+                if t.pages:  # only those pages: prove it now, while their numbers still hold
+                    for mine, found in zip(self.left, self.audit_target(doc, t)):
+                        mine += [x for x in found if x not in mine]
+                else:
+                    self.targets.append(t)
         elif w == "sanitize":
             args = {"doc": doc}
             if d["categories"]:
@@ -1517,12 +1871,10 @@ class Job:
                               " - nothing: pages that already have text are skipped (force=true redoes them)"))
         elif w == "password":
             args = {"doc": doc}
-            if ln.arg:
-                args["open_password"] = ln.arg
-                self.passwords["open"] = ln.arg
-            if "owner" in o:
-                args["permissions_password"] = str(o["owner"])
-                self.passwords["owner"] = str(o["owner"])
+            if d.get("open"):
+                args["open_password"] = d["open"]
+            if d.get("owner") is not None:
+                args["permissions_password"] = d["owner"]
             if "printing" in o:
                 args["printing"] = str(o["printing"])
             if d.get("copy") is not None:
@@ -1530,12 +1882,10 @@ class Job:
             if "changes" in o:
                 args["changes"] = str(o["changes"])
             e("doc_protect", **args)
-            self.protect = {k: v for k, v in args.items() if k != "doc"}
-            self.locked_input = False
+            self.protected(args)
         elif w == "unlock":
             e("doc_unprotect", doc=doc)
-            self.passwords.pop("open", None)
-            self.protect, self.locked_input = None, False
+            self.unprotected()
         elif w in ("title", "author", "subject", "keywords"):
             e("doc_set_info", doc=doc, key=w.capitalize(), value=ln.arg)
         elif w == "pdfa":
@@ -1549,6 +1899,10 @@ class Job:
             if "doc" in tools()[s["id"]]["schema"].get("properties", {}) and "doc" not in args:
                 args["doc"] = doc
             r = e(s["id"], **args)
+            if s["id"] == "doc_protect":  # as a password line: the save checks it, split parts get it
+                self.protected(args)
+            elif s["id"] == "doc_unprotect":
+                self.unprotected()
             short = json.dumps(r)
             self.notes.append(f"{ln.where}: {s['id']} -> {short[:300]}{'...' if len(short) > 300 else ''}")
         # dpi, quality, compress, split, digital: done when saving
@@ -1655,7 +2009,7 @@ class Job:
 
     def sign(self, ln: Line, src: int, part: Path) -> None:
         d, o = ln.data, ln.opts
-        args = {"doc": src, "id": str(d["id"]), "password": str(o["password"]), "out": str(part)}
+        args = {"doc": src, "id": str(d["id"]), "password": d["password"], "out": str(part)}
         if "field" in o:
             args["field"] = str(o["field"])
         elif d.get("page"):
@@ -1663,7 +2017,7 @@ class Job:
             args.update(page=d["page"], rect=[x, y, x + 200, y + 50])
         for k in ("reason", "location"):
             if k in o:
-                args[k] = str(o[k])
+                args[k] = raw_value(o, k)
         if d.get("certify"):
             args["certify"] = "form_fill"
         r = self.eng("sign_document", **args)
@@ -1685,10 +2039,7 @@ class Job:
                 if r.get("encrypted"):
                     extra.append("password-protected")
                 if self.redacted:
-                    audit = e("doc_audit_redactions", doc=r["doc"])
-                    left = self.left + [g for g in self.gone if e("text_find", doc=r["doc"], query=g, limit=1).get("count")]
-                    extra.append("redaction audit clean" if not audit.get("count") and not left else
-                                 f"WARNING: redaction audit found {audit.get('count')} problem(s); still in the text: {left}")
+                    extra.append(self.audit(r["doc"]))
                 if getattr(self, "compressed", None):
                     c = self.compressed
                     before, after = c.get("bytes_before", 0), c.get("bytes_after", 0)
@@ -1732,13 +2083,7 @@ def cmd_make(out: str, plan_arg: str, first: str | None = None, password: str | 
             p = p if p.is_absolute() else (base / p if (base / p).exists() else Path.cwd() / p)
             inputs.append(p.resolve())
     dst = out_path(out, inputs, KINDS)
-    plan, eng = load(text, base, first, password)
-    if "split" in plan.out_opts and dst.suffix.lower() != ".pdf":
-        eng.close()
-        fail("split makes PDFs: OUT must end in .pdf (the parts are saved as OUT-1.pdf, OUT-2.pdf...)")
-    if dst.suffix.lower() != ".pdf" and any(ln.word == "password" for ln in plan.lines):
-        eng.close()
-        fail(f"a password protects PDFs only: OUT must end in .pdf, or leave the password line out of a {dst.suffix} job")
+    plan, eng = load(text, base, first, password, dst.suffix.lower())
     job = Job(plan, eng)
     job.guard(planned_targets(plan, dst))  # every file it will write, before anything is written
     job.run()
@@ -1749,8 +2094,10 @@ def cmd_make(out: str, plan_arg: str, first: str | None = None, password: str | 
 
 
 def plan_inputs(plan: Plan) -> list[Path]:
-    """Every file the plan reads: open/add files, pictures (image lines, image= settings) and digital IDs."""
-    return [p for ln in plan.lines for p in (ln.data.get("file"), ln.data.get("id")) if isinstance(p, Path)]
+    """Every file the plan reads: open/add files, pictures (image lines, image= settings), digital IDs and
+    the existing files step lines read."""
+    return [p for ln in plan.lines for p in (ln.data.get("file"), ln.data.get("id")) if isinstance(p, Path)] + \
+        plan.step_reads
 
 
 def planned_targets(plan: Plan, dst: Path) -> list[Path]:
@@ -2106,7 +2453,7 @@ def cmd_show(arg: str) -> None:
         fail("the plan opens no file and the app was started without one: add an open FILE line")
     n = int(st.get("previews", 0)) + 1
     prev = STATE / f"preview-{n}.pdf"
-    plan, eng = load(text, base, first)
+    plan, eng = load(text, base, first, out_ext=".pdf")
     job = Job(plan, eng)
     job.run()
     made = job.save(prev, prev.stem)
@@ -2117,10 +2464,34 @@ def cmd_show(arg: str) -> None:
     print(f"showing the result ({made[0].name}); keep it with: pdfcraft-lite save OUT.pdf")
 
 
+def do_refusal(ident: str, params: dict, entry: dict | None = None) -> str | None:
+    """Why a menu command for `do` may write or change a file (None: it doesn't): its tool is one a step
+    may not use, or lite.step_files says so from its id, label and settings."""
+    tool = (entry or {}).get("tool")
+    if (tool in NO_STEP and tool not in ("doc_open", "doc_close", "doc_create", "doc_open_revision")) or \
+            tool in WRAPPERS:  # opening or closing a window in the app writes no file
+        return f"it runs {tool}, which writes files"
+    if tool in STEP_WRITES:
+        return STEP_WRITES[tool]
+    label = (entry or {}).get("label")
+    return step_files(ident, params, label if isinstance(label, str) else None).writes
+
+
 def cmd_do(ident: str, rest: list[str]) -> None:
+    params, left = settings(" " + " ".join(rest))
+    if left.strip():
+        fail(f'"{left.strip()}" is not key=value: write do ID key=value ...')
+
+    def refuse(why: str) -> None:
+        fail(f'not running "{ident}": {why}; save files with pdfcraft-lite save OUT (or make/edit), '
+             "and no other file is changed")
+    if why := do_refusal(ident, params):  # by its name, before the app is asked
+        refuse(why)
     cmds = {c["id"]: c for c in ui("ui.commands").get("commands", [])}
     if ident not in cmds:
         fail(f'no menu command "{ident}"{did_you_mean(ident, cmds)}; for edits write a plan and use show PLAN')
+    if why := do_refusal(ident, params, cmds[ident]):
+        refuse(why)
     r = ui("ui.command", f"id={ident}", *rest)
     print(json.dumps(r)[:500])
 
@@ -2147,6 +2518,17 @@ def cmd_quit() -> None:
     print("closed")
 
 
+def read_password_file(name: str) -> str:
+    """The password on a file's first line (its line ending taken off): kept out of ps and shell history."""
+    try:
+        lines = Path(name).expanduser().read_text().splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        fail(f"can't read --password-file {name}: {getattr(e, 'strerror', None) or e}")
+    if not lines or not lines[0]:
+        fail(f"--password-file {name} is empty: put the password on its first line")
+    return lines[0]
+
+
 def take(args: list[str], flag: str) -> str | None:
     if flag in args:
         i = args.index(flag)
@@ -2163,11 +2545,18 @@ def main(argv: list[str]) -> None:
         print(HELP)
         return
     cmd, args = argv[0], list(argv[1:])
-    need = {"make": 2, "edit": 3, "check": 1, "info": 1, "text": 1, "look": 1, "sheet": 2, "names": 0, "newid": 3,
+    need = {"make": 2, "edit": 3, "check": 1, "info": 1, "text": 1, "look": 1, "sheet": 2, "names": 0, "newid": 2,
             "commands": 0, "params": 1, "start": 0, "show": 1, "do": 1, "save": 1, "quit": 0}
     if cmd not in need:
         fail(f'no command "{cmd}"{did_you_mean(cmd, need)}; run pdfcraft-lite with no arguments for help')
-    password = take(args, "--password")
+    password, given = take(args, "--password"), True
+    pw_file = take(args, "--password-file")
+    if password is None and pw_file is not None:
+        password = read_password_file(pw_file)
+    elif password is None and os.environ.get(PASSWORD_ENV):
+        password, given = os.environ[PASSWORD_ENV], False  # set for the shell: only for a protected PDF
+    if password is not None:
+        secret(password)
     port = take(args, "--port")
     if port is not None and not port.isdigit():
         fail("--port needs a number")
@@ -2175,6 +2564,14 @@ def main(argv: list[str]) -> None:
         fail(f"{cmd} needs {need[cmd]} argument(s); run pdfcraft-lite with no arguments for help")
     if cmd == "make":
         args = plan_and_out(args, plan_first=False)  # either order works
+    if cmd == "edit" and not given and Path(args[0]).suffix.lower() != ".pdf":
+        password = None
+    if cmd == "newid":
+        if len(args) < 3 and password is None:
+            fail("newid needs the ID's password: put it on the first line of a file and add --password-file FILE "
+                 f"(or set {PASSWORD_ENV}, or give it as the third word)")
+        args = args[:2] + [args[2] if len(args) > 2 else password]
+        secret(args[2])
     try:
         {"make": lambda: cmd_make(args[0], args[1]),
          "edit": lambda: cmd_make(args[1], args[2], first=args[0], password=password),
@@ -2187,7 +2584,7 @@ def main(argv: list[str]) -> None:
          "show": lambda: cmd_show(args[0]), "do": lambda: cmd_do(args[0], args[1:]),
          "save": lambda: cmd_save(args[0]), "quit": cmd_quit}[cmd]()
     except Failed as e:
-        fail(str(e))
+        fail(hide(str(e)))
 
 
 if __name__ == "__main__":

@@ -49,3 +49,12 @@
     a protected IN alike: the parts opened with no password. The tool protects each part again and
     checks it won't open without the password before saving; a protected IN with no `unlock` +
     `password` lines is refused (its owner restrictions can't be copied).
+19. **Redaction leaves bookmark titles, comments and attachments alone**: after `redact Ann
+    Example` the page and the document title were clean, but the bookmark `Ann Example notes`, a
+    note's text and an attachment named `Ann Example.txt` still held the name (PdfCraft's
+    `still_holding`), and the audit said clean. The tool now puts `[redacted]` in bookmark titles,
+    comments, text fields and metadata, and the audit WARNS about what can't change (attachment
+    names: add `sanitize attachments`).
+20. **Some PdfCraft tools write files their descriptions hide**: `step ocr_dictionary path=...
+    add=[...]` wrote a dictionary file and `step command_run id=export.text params={...}` wrote a
+    .txt, both from an edit job. Such steps are refused now; OUT is the only file a job writes.

@@ -78,8 +78,8 @@ the lines that add, delete or move pages (the tool warns).
 |---|---|
 | `sign NAME page=N [where=\|at=]` | a handwriting-font signature, baked into the page on save |
 | `sign image=FILE page=N [where=\|at=]` | a signature picture (PNG/JPG) |
-| `digital id=FILE.p12 password=PW [field=NAME \| page=N where=] [reason=] [location=] [certify=true]` | a digital signature, done last (make an ID: `pdfcraft-lite newid NAME OUT.p12 PASSWORD`) |
-| `redact TEXT [case=true] [whole=true] [page=N \| pages=2,5]` | every match (or only those on page N / those pages) removed for good, black box drawn |
+| `digital id=FILE.p12 password=PW [field=NAME \| page=N where=] [reason=] [location=] [certify=true]` | a digital signature, done last (make an ID: `pdfcraft-lite newid NAME OUT.p12 PASSWORD`, or `--password-file FILE` in place of PASSWORD) |
+| `redact TEXT [case=true] [whole=true] [page=N \| pages=2,5]` | every match (or only those on page N / those pages) removed for good, black box drawn; bookmark titles, comments, text fields and metadata that hold it get `[redacted]` in its place; the saved file is audited (page text, bookmarks, comments, fields, metadata, attachments) and anything left is a WARNING |
 | `redact pattern=email\|phone\|ssn\|credit-card\|date\|iban` / `redact regex=RE` | by pattern (`regex` is Rust syntax) |
 | `redact page=N area=X0,Y0,X1,Y1`, `redact page=4`, `redact pages=4,6` | an area, whole pages; `overlay=TEXT`, `color=` for the box |
 | `sanitize [metadata,comments,form-fields,attachments,...]` | remove hidden information (all kinds when none named) |
@@ -93,9 +93,15 @@ the lines that add, delete or move pages (the tool warns).
 |---|---|
 | `title`, `author`, `subject`, `keywords TEXT` | metadata |
 | `pdfa [2b\|3b]` | declare PDF/A; the save reports what still breaks it |
-| `compress [quality=60] [ppi=150] [target=2MB] [mobile=true]` | a smaller PDF (pictures downsampled) |
-| `dpi N`, `quality N` | for .png/.jpg/.tif output |
+| `compress [quality=60] [ppi=150] [target=2MB] [mobile=true]` | a smaller PDF (pictures downsampled); a .pdf OUT only, and not with `split` (compress in one job, split in the next) |
+| `dpi N`, `quality N` | for .png/.jpg/.tif output (`quality`: .jpg); refused for other endings |
 | `step TOOL key=value` | any PdfCraft tool (`commands WORD`, `params TOOL`); `doc=` is filled in; lists as `pages=1,3-5` or `[1,3]` |
 
 Not allowed as steps: tools that save or open files (doc_save, doc_split, doc_optimize,
-doc_export_*, sign_document...): OUT's ending and the plan words do that.
+doc_export_*, sign_document, ocr_dictionary, accessibility_review_html, `ocr_recognize out=`...),
+any step whose name, description or path settings say it writes a file, and command_run /
+command_batch (they run other tools unchecked): OUT's ending and the plan words do that. A file a
+step reads (`step page_insert_file path=extra.pdf`) is an input: no output may replace it.
+`step doc_protect open_password=PW ...` counts as a password line (split parts get it, OUT is read
+back with it). Passwords are used exactly as written (`password=1.50` stays 1.50) and never shown in
+messages.
