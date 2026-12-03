@@ -208,7 +208,7 @@ class Live(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="dc-live-", dir=Path.home() / ".cache"))
         env = {"DESIGNCRAFT_LITE_STATE": str(tmp / "state")}  # never the user's own app
         try:
-            r = dc("start", "--port", "7965", env=env)
+            r = dc("start", "--port", "7972", env=env)
             self.assertEqual(r.returncode, 0, r.stdout)
             r = dc("show", "page A6\nbackground #00aa00\ntext Live!", env=env)
             self.assertIn("built as a new document in the open app", r.stdout)

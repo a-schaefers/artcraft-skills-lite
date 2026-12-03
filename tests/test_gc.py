@@ -237,7 +237,7 @@ class Live(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         env = {"FIGCRAFT_LITE_STATE": str(tmp / "state")}  # its own app, never the user's
         try:
-            r = gc("start", "--port", "7969", env=env)
+            r = gc("start", "--port", "7973", env=env)
             self.assertEqual(r.returncode, 0, r.stdout)
             plan = tmp / "p.txt"
             plan.write_text("screen Live size=200x100 fill=#00ff00\n  text Hello\n")

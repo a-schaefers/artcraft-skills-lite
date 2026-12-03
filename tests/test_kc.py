@@ -207,8 +207,8 @@ class Live(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="kc-live-"))
         env = {"DECKCRAFT_LITE_STATE": str(tmp / "state")}  # never the user's own app
         try:
-            r = kc("start", "--port", "7967", env=env)
-            self.assertIn("remote control on port 7967", r.stdout)
+            r = kc("start", "--port", "7975", env=env)
+            self.assertIn("remote control on port 7975", r.stdout)
             r = kc("show", "theme Harbor\ntitle Live deck\nslide Two\n- a point\nnotes said live", env=env)
             self.assertIn("the open deck now has 2 slide(s)", r.stdout)
             r = kc("do", "slide.go", "index=0", env=env)

@@ -216,7 +216,7 @@ class Live(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="cd-live-"))
         env = {"CADCRAFT_LITE_STATE": str(tmp / "state")}  # never the user's own app
         try:
-            self.assertEqual(cd("start", "--port", "7969", env=env).returncode, 0)
+            self.assertEqual(cd("start", "--port", "7978", env=env).returncode, 0)
             r = cd("show", "units mm\nrect 0,0 size=80x50 name=p\nexpect p width=80", env=env)
             self.assertIn("expect p (line 3): ok", r.stdout)
             self.assertIn('"handle"', cd("do", "circle", "center=[40,25]", "radius=8", env=env).stdout)

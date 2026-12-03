@@ -212,8 +212,8 @@ class Live(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="vc-live-"))
         env = {"VECTORCRAFT_LITE_STATE": str(tmp / "state")}  # never the user's own app
         try:
-            r = vc("start", "--port", "7963", env=env)
-            self.assertIn("remote control on port 7963", r.stdout)
+            r = vc("start", "--port", "7971", env=env)
+            self.assertIn("remote control on port 7971", r.stdout)
             r = vc("show", "canvas 200x200\ncircle 80 fill=#ff6600 name=dot", env=env)
             self.assertIn("names: dot", r.stdout)
             r = vc("show", "move dot by=10,0", env=env)  # names carry over

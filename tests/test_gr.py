@@ -189,7 +189,7 @@ class Live(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="gr-live-"))
         env = {"GRIDCRAFT_LITE_STATE": str(tmp / "state")}  # never the user's own app
         try:
-            self.assertEqual(gr("start", "--port", "7968", env=env).returncode, 0)
+            self.assertEqual(gr("start", "--port", "7977", env=env).returncode, 0)
             r = gr("show", "row Item, Qty\nrow Pens, 4\ncell B3 =B2*3\nexpect B3 12", env=env)
             self.assertIn("ok: the plan is in the open workbook", r.stdout)
             self.assertIn("1 expect line(s) ok", r.stdout)
