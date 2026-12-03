@@ -14,6 +14,7 @@
 5. **`temp` is kelvin**: higher is warmer (12000 is very warm, 3500 very cool), 6500 neutral.
 6. **AI masks (sky, subject, object) need a 3.4 GB model** this install doesn't have.
    `area` uses plain gradients and circles instead, which need nothing.
-7. **Existing outputs are replaced** (inputs never are). `batch` skips outputs that exist.
+7. **LightCraft itself replaces existing outputs** (inputs never); the tool refuses an
+   existing OUT unless `--replace`. `batch` skips outputs that already exist.
 8. **`look` (the command) describes, `look` (the plan word) changes.** In a plan, `look
    NAME` applies a preset; on the command line, `look FILE` prints colours.
