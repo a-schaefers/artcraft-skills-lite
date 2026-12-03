@@ -6,6 +6,7 @@
 Skipped entirely when the Flatpak ai.storyteller.vectorcraft isn't installed.
 figure.png (copied into a temp folder for each test, never handed to the app itself) is the 400x300 drawing on grey #e0e0e0 (a green face in the middle, #50963c).
 """
+import json
 import os
 import shutil
 import subprocess
@@ -232,6 +233,100 @@ class Headless(unittest.TestCase):
         look = vc("look", out).stdout
         self.assertIn("t.svg: 400x300 pixels", look)
         self.assertIn("#8e24aa", look)
+
+    def test_trace_leaves_out_a_jpeg_background(self):
+        """corner_color() read PNGs only, so a JPEG's green background was traced and kept."""
+        jpg = self.tmp / "pic.jpg"
+        r = vc("make", "canvas 400x300 bg=#00aa01\ncircle 80 fill=#e53935", jpg)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        png = self.tmp / "t.png"
+        r = vc("make", f"canvas 400x300\ntrace {jpg} preset=logo", png)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        img = pixels(png)
+        for x, y in ((5, 5), (395, 150), (200, 295)):
+            self.assertEqual(at(img, x, y)[3], 0, (x, y, at(img, x, y)))  # the green background was left out
+        self.assertTrue(near(at(img, 200, 150), "#e53935"), at(img, 200, 150))  # the red circle stays
+
+    def test_sizes_scale_each_artboard_from_its_own_size(self):
+        """sizes= and size= were scaled from the first artboard: a 48x48 one came out 12x12 and 24x24."""
+        plan = ("canvas 64x64\nartboard big\ncircle 20 fill=#ff0000\nartboard small 48x48\ncircle 20 fill=#00ff00\n"
+                "artboard wide 100x50\nrect 100,50 fill=#0000ff\noutput sizes=16,32")
+        r = vc("make", plan, self.tmp / "ic.png")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        for s in (16, 32):
+            self.assertEqual(pixels(self.tmp / f"ic-{s}-big.png")[:2], (s, s))
+            self.assertEqual(pixels(self.tmp / f"ic-{s}-small.png")[:2], (s, s))
+            self.assertEqual(pixels(self.tmp / f"ic-{s}-wide.png")[:2], (s, s // 2))
+            img = pixels(self.tmp / f"ic-{s}-small.png")
+            self.assertTrue(near(at(img, s // 2, s // 2), "#00ff00", 10), at(img, s // 2, s // 2))
+        r = vc("make", plan.replace("sizes=16,32", "size=200"), self.tmp / "one.png", self.tmp / "two@2x.png")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(pixels(self.tmp / "one-small.png")[:2], (200, 200))
+        self.assertEqual(pixels(self.tmp / "one-wide.png")[:2], (200, 100))
+        self.assertEqual(pixels(self.tmp / "two@2x-small.png")[:2], (400, 400))
+
+    def test_raw_steps_that_write_files_are_refused(self):
+        """Every step line goes through lite.step_files (and vc's own list): file.package and links.unembed
+        write files but passed the old export/save/print check."""
+        out = self.tmp / "x.png"
+        r = vc("make", f"canvas 64x64\nstep file.package folder={self.tmp / 'pkg'}\n"
+                       f"step links.unembed path={self.tmp / 'pixels.png'}\n"
+                       f"step addon.document.batchTraceFolder folder={self.tmp} destinationFolder={self.tmp / 'd'}\n"
+                       "step document.export path=a.svg", out, cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('line 2: leave out "file.package": it writes files (its name says "package"); only OUT is '
+                      "saved, and no other file is changed", r.stdout)
+        self.assertIn('line 3: leave out "links.unembed": it writes the image\'s pixels to a file; only OUT is '
+                      "saved, and no other file is changed", r.stdout)
+        self.assertIn('line 4: leave out "addon.document.batchTraceFolder"', r.stdout)
+        self.assertIn('line 5: leave out "document.export": OUT\'s ending decides the file', r.stdout)
+        self.assertFalse(out.exists())
+        self.assertFalse((self.tmp / "pkg").exists())
+        # the raw steps SKILL.md teaches still run; a file a reading step names is an input
+        r = vc("make", "canvas 64x64\nstep shape.star cx=32 cy=32 radius1=30 radius2=12 as=s\n"
+                       "step paint.setFill ids=[$s] color=#ff0000", out, cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(near(at(pixels(out), 32, 32), "#ff0000"), at(pixels(out), 32, 32))
+        r = vc("make", "canvas 64x64\nstep file.place path=figure.png", self.tmp / "figure.png", "--replace",
+               cwd=self.tmp)
+        self.assertIn("is one of the input files", r.stdout)
+
+    def test_steps_inside_a_step_and_copying_steps_are_refused(self):
+        """command.batch ran a nested document.export unchecked (it wrote sneak.png), script.startup.run's then=
+        runs a script, and links.relink copy=true copies the picture into the document's folder."""
+        sneak, out = self.tmp / "sneak.png", self.tmp / "x.png"
+        batch = json.dumps({"commands": [{"command": "shape.star", "params": {"cx": 9, "cy": 9, "radius1": 5,
+                                                                              "radius2": 2}},
+                                         {"command": "document.export", "params": {"path": str(sneak)}}]})
+        r = vc("make", f"canvas 64x64\ncircle 20 fill=#ff0000\nstep command.batch {batch}\n"
+                       f"step perspective.draw command=document.export params={{\"path\":\"{sneak}\"}}\n"
+                       "step script.startup.run reason=menu then={\"source\":\"1\"}\n"
+                       f"step file.place path={self.figure} as=p\n"
+                       f"step links.relink ids=[$p] path={self.figure} copy=true", out)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('line 3: leave out "command.batch": its step 2 "document.export": OUT\'s ending decides the '
+                      'file', r.stdout)
+        self.assertIn('line 4: leave out "perspective.draw": its step "document.export": OUT\'s ending decides',
+                      r.stdout)
+        self.assertIn('line 5: leave out "script.startup.run": it runs scripts, which can write any file; only OUT '
+                      'is saved, and no other file is changed', r.stdout)
+        self.assertIn('line 7: leave out "links.relink": copy=true copies the picture into the document\'s folder; '
+                      'only OUT is saved, and no other file is changed', r.stdout)
+        self.assertFalse(sneak.exists())
+        self.assertFalse(out.exists())
+        # a batch of drawing steps and a relink without copy still run
+        r = vc("make", "canvas 64x64\nstep command.batch {\"commands\":[{\"command\":\"shape.star\",\"params\":"
+                       "{\"cx\":32,\"cy\":32,\"radius1\":30,\"radius2\":12}}]}\n"
+                       f"step file.place path={self.figure} as=p\nstep links.relink ids=[$p] path={self.figure} "
+                       "copy=false", out)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(out.exists())
+        # a file a step inside a batch reads is an input too
+        r = vc("make", "canvas 64x64\nstep command.batch {\"commands\":[{\"command\":\"file.place\",\"params\":"
+                       "{\"path\":\"figure.png\"}}]}", self.figure, "--replace", cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("is one of the input files", r.stdout)
+        self.assertEqual(self.figure.read_bytes(), self.fixture_bytes)
 
     def test_text_fits_a_width_and_runs_off_warn(self):
         png = self.tmp / "w.png"

@@ -54,3 +54,19 @@
     leave it out for the colour presets, but Flat Logo (`preset=logo`) traced it anyway. The
     tool deletes the traced shapes in the corner colour that touch the edge (`background=keep`
     keeps them), and `look` then reports the result as mostly transparent.
+    A JPEG's background was kept anyway (a green one stayed `#00aa01`, 0% transparent): the
+    corner colour was read from PNGs only, and a JPEG's traced background is never one exact
+    colour (`#3565cc` for `#3366cb`). The tool now reads other pictures' corner through the app
+    and drops edge shapes within a few levels of it.
+18. **`output sizes=` (and `size=`) with artboards of different sizes**: every artboard was
+    scaled by the first one's long side, so a 48x48 artboard beside a 64x64 one came out 12x12
+    and 24x24 for `sizes=16,32`. The tool now exports each artboard at its own scale
+    (`a-16-NAME.png`).
+19. **Raw steps that write files**: `step file.package` (copies the document into a folder) and
+    `step links.unembed path=...` (writes the image's pixels) passed the old export/save/print
+    check: only OUT may be written. Every `step`/`do` now goes through the shared writer check
+    plus a list of VectorCraft writers whose description doesn't say "writes".
+    Two more got past that first check: `step command.batch {"commands":[{"command":"document.export",...}]}`
+    wrote its file (only the outer id was judged), and `step links.relink ... copy=true` copied the
+    picture into the edited document's folder. The steps inside `command.batch` and `perspective.draw`
+    are now checked as step lines, `copy=true` is refused, and so are `script.run`/`script.startup.run`.

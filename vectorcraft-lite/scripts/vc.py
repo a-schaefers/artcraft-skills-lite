@@ -28,7 +28,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Mcp, Problems, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
-                  guard_outputs, parse_step, plan_lines, png_alphas, read_plan_text, report, resolve, settings)
+                  guard_outputs, parse_step, plan_lines, png_alphas, read_plan_text, report, resolve, settings,
+                  step_files)
 from urllib.parse import unquote, urlparse  # noqa: E402
 
 APP = App("ai.storyteller.vectorcraft", "vectorcraft-cli")
@@ -142,6 +143,89 @@ USAGE = {
     "step": "step ID key=value ...   (any VectorCraft command: vectorcraft-lite commands WORD; $NAME = a "
             "drawn object; as=NAME names what it makes)",
 }
+# commands that write or change files on disk although neither their names nor their descriptions say
+# "writes"/"exports" (VectorCraft 0.25.1): id -> (why, the params that make it write when set and not false;
+# None: always)
+WRITERS = {
+    "links.unembed": ("it writes the image's pixels to a file", None),
+    "links.relink": ("copy=true copies the picture into the document's folder", ("copy",)),
+    "addon.document.batchTraceFolder": ("it saves a traced file for each picture into destinationFolder", None),
+    "document.compare": ("diffPath= writes a PNG of the differences", ("diffPath",)),
+    "text.addFontFiles": ("it copies font files into VectorCraft's Fonts folder", None),
+    "swatch.library.copyToUser": ("it copies the library into VectorCraft's user library folder", None),
+    "color.loadProfile": ("it keeps a copy of the profile in VectorCraft's Color Profiles folder", None),
+    "library.delete": ("it deletes the library's file", None),
+    "file.newProfiles.edit": ("it writes the New Document profile file", None),
+    "file.newProfiles.reset": ("it deletes a New Document profile file", None),
+    "file.recovery.discard": ("it deletes crash copies on disk", None),
+    "file.recovery.restore": ("it moves crash copies on disk", None),
+    "plugin.install": ("it writes the plug-in into VectorCraft's plug-in store", None),
+    "plugin.remove": ("it uninstalls a plug-in and deletes its files", None),
+    "plugin.reload": ("it installs plug-ins from a folder", None),
+    "plugin.retry": ("it installs plug-ins", None),
+    "plugin.setEnabled": ("it changes the plug-in folder's list", None),
+    "plugin.clearCache": ("it deletes plug-in cache files", None),
+    "prefs.set": ("it changes VectorCraft's saved preferences", None),
+    "prefs.reset": ("it changes VectorCraft's saved preferences", None),
+    "prefs.import": ("it changes VectorCraft's saved preferences", None),
+    "script.run": ("it runs a script, which can write any file", None),
+    "script.startup.run": ("it runs scripts, which can write any file", None),
+    "action.batch": ("it plays steps on every file of a folder and can save them", None),
+    "ui.action.play": ("the action it plays can save or export files", None),
+    "ui.action.playAt": ("the action it plays can save or export files", None),
+}
+# commands that run other commands, each checked as a step line: id -> where the steps are
+# (command.batch {commands: [{command, params}]}, perspective.draw {command, params})
+NESTED = {"command.batch": "commands", "perspective.draw": None}
+# commands lite.step_files takes for writers that write no file: paint.editGradient's text tells how
+# exports draw gradients, text.missingFonts' that File > Package writes a Fonts folder,
+# document.serialize hands the file's text back, and webExport.loadColorTable reads a colour table
+NO_FILES = {"paint.editGradient", "text.missingFonts", "document.serialize", "webExport.loadColorTable"}
+
+
+def saves(ident: str) -> bool:
+    """A save/export/print command: its own advice (OUT's ending, the output line, live: save OUT)."""
+    return bool(re.search(r"(^|\.)(export|save|saveAs|print)", ident, re.I)) or \
+        ident.startswith(("file.save", "document.save"))
+
+
+def is_set(v) -> bool:
+    """A switch or value that is on: not left out, null, false, 0, "" or "false"."""
+    return v not in (None, False, 0, "", "false")
+
+
+def step_refusal(ident: str, params, doc, inputs=(), base: Path | None = None,
+                 cmds: dict | None = None) -> tuple[str | None, list[Path]]:
+    """Why a raw step (a plan's step line, do) must be left out, or None; and the existing files it reads
+    (inputs too). Saving/exporting has its own advice; then vc's WRITERS; then lite.step_files. The steps a
+    command.batch or perspective.draw runs are checked the same way (cmds: the command list, for their docs)."""
+    if saves(ident):
+        return "OUT's ending decides the file, and an output line sets sizes", []
+    p = params if isinstance(params, dict) else {}
+    if ident in NESTED:
+        key = NESTED[ident]
+        inner = p.get(key) if key else [p]
+        reads = []
+        for i, st in enumerate(inner if isinstance(inner, list) else [], 1):
+            sub = st.get("command") if isinstance(st, dict) else None
+            if not isinstance(sub, str):
+                continue  # the app names a step without a command
+            sub_doc = ((cmds or {}).get(sub) or {}).get("params")
+            why, r = step_refusal(sub, st.get("params"), sub_doc, [*inputs, *reads], base, cmds)
+            if why:
+                return f'its step {f"{i} " if key else ""}"{sub}": {why}', []
+            reads += [f for f in r if f not in reads]
+        return None, reads
+    if ident in NO_FILES:
+        return None, []
+    if ident in WRITERS and (WRITERS[ident][1] is None or any(is_set(p.get(k)) for k in WRITERS[ident][1])):
+        return f"{WRITERS[ident][0]}; only OUT is saved, and no other file is changed", []
+    files = step_files(ident, params, doc, inputs, base)
+    if files.writes:
+        return f"{files.writes}; only OUT is saved, and no other file is changed", []
+    return None, files.reads
+
+
 STYLE_HELP = ("STYLE: fill=#rrggbb|none stroke=#rrggbb weight=N opacity=0-100 gradient=#a,#b[,#c] angle=DEG "
               "radial=true dash=6,4 cap=round rotate=DEG shadow=true name=N")
 
@@ -372,8 +456,10 @@ class Item:
 class Plan:
     """Plan lines checked against what VectorCraft offers, every problem collected in chk."""
 
-    def __init__(self, text: str, base: Path, cat: Catalog, chk: Problems, existing=(), editing=False) -> None:
+    def __init__(self, text: str, base: Path, cat: Catalog, chk: Problems, existing=(), editing=False,
+                 known=()) -> None:
         self.cat, self.chk, self.base, self.editing = cat, chk, base, editing
+        self.known = list(known)  # files read outside the plan (edit's IN): only for step refusals' wording
         self.items: list[Item] = []
         self.canvas = None   # (w, h, unit)
         self.bg = None
@@ -920,9 +1006,8 @@ class Plan:
         ident, params = s["id"], s["params"]
         alias = params.pop("as", None) if isinstance(params, dict) else None
         cmds = self.cat.commands()
-        if re.search(r"(^|\.)(export|save|saveAs|print)", ident, re.I) or ident.startswith(("file.save",
-                                                                                          "document.save")):
-            chk.add(where, f'leave out "{ident}": OUT\'s ending decides the file, and an output line sets sizes')
+        if saves(ident):
+            chk.add(where, f'leave out "{ident}": {step_refusal(ident, params, None)[0]}')
             return
         if ident not in cmds:
             chk.add(where, f'no command "{ident}"{did_you_mean(ident, cmds) or "; look it up with: vectorcraft-lite commands WORD"}')
@@ -931,6 +1016,11 @@ class Plan:
         if c.get("ui"):
             chk.add(where, f'"{ident}" works only in the open window: use it with start and do')
             return
+        why, reads = step_refusal(ident, params, c.get("params"), self.known + self.inputs, self.base, cmds)
+        if why:
+            chk.add(where, f'leave out "{ident}": {why}')
+            return
+        self.inputs += [f for f in reads if f not in self.inputs]  # existing files a reading step names
         allowed = sig_params(c.get("params"))
         if allowed and isinstance(params, dict):
             for k in sorted(set(params) - allowed):
@@ -1258,19 +1348,47 @@ class Build:
             if d.get("colors"):
                 p["params"] = {"mode": "color", "palette": "limited", "colors": d["colors"]}
                 p.pop("preset")
-            if d.get("background") == "drop":  # leave out the picture's background (its corner colour)
-                p.setdefault("params", {}).update(ignoreWhite=True, ignoreBackground=True,
-                                                  ignoreColor=corner_color(d["file"]))
+            bg = self.corner_color(oid, d["file"]) if d.get("background") == "drop" else None
+            if bg:  # leave out the picture's background (its corner colour)
+                p.setdefault("params", {}).update(ignoreWhite=True, ignoreBackground=True, ignoreColor=bg)
             r = self.run("imageTrace.makeAndExpand", p)
             oid = r["id"]
-            if d.get("background") == "drop":
-                self.drop_background(oid, corner_color(d["file"]), self.bounds(oid))
+            if bg:
+                self.drop_background(oid, bg, self.bounds(oid))
             print(f"traced {d['file'].name}: {r.get('paths', '?')} shapes, {r.get('colors', '?')} colours")
         self.register(d["name"], oid, {})
 
+    def corner_color(self, oid: int, f: Path) -> str:
+        """The placed picture's top-left pixel (the usual background): read from a PNG itself, else (JPEG,
+        WebP, TIFF...) from a few of its pixels the app renders; white when it is see-through there."""
+        if (c := corner_color(f)) is not None:
+            return c
+        try:
+            info = self.eng.run("image.info", {"id": oid})
+            b = self.bounds(oid)
+            k = info["pixelWidth"] / b["width"]  # picture pixels per point, as placed
+            self.run("select.set", {"ids": [oid]})
+            tmp = STATE / "out"
+            tmp.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=tmp) as t:
+                out = Path(t) / "corner.png"
+                self.eng.run("document.export", {"path": str(out), "rect": [b["x"], b["y"], 4 / k, 4 / k],
+                                                 "scale": k, "selectedOnly": True, "includeArtboardFill": False,
+                                                 "background": "transparent"})
+                data = out.read_bytes()
+            self.run("select.none")
+            w, _, px = decode_png(data)
+            alphas = png_alphas(data)
+            i = w + 1 if w > 1 and len(px) > w + 1 else 0  # one pixel in from the corner: no edge blending
+            if not alphas or alphas[i] == 255:
+                return "#%02x%02x%02x" % px[i]
+        except (Failed, OSError, KeyError, IndexError, TypeError, ZeroDivisionError):
+            pass
+        return "#ffffff"
+
     def drop_background(self, gid: int, bg: str, box: dict):
-        """Delete the traced shapes in the background colour that touch the picture's edge (some presets,
-        such as Flat Logo, trace the background anyway)."""
+        """Delete the traced shapes in (about) the background colour that touch the picture's edge (some
+        presets, such as Flat Logo, trace the background anyway; a JPEG's is never one exact colour)."""
         gone, todo = [], [self.run("document.inspect", {"ids": [gid]})["nodes"][0]]
         while todo:
             n = todo.pop()
@@ -1281,7 +1399,7 @@ class Build:
             edge = b and (b["x"] <= box["x"] + 1 or b["y"] <= box["y"] + 1 or
                           b["x"] + b["width"] >= box["x"] + box["width"] - 1 or
                           b["y"] + b["height"] >= box["y"] + box["height"] - 1)
-            if edge and str(n.get("fill", "")).lower() == bg.lower():
+            if edge and near_color(str(n.get("fill", "")), bg):
                 gone.append(n["id"])
         if gone:
             self.run("edit.clear", {"ids": gone})
@@ -1563,17 +1681,25 @@ def print_warnings(ws: list[str]) -> None:
         print("warning: " + w)
 
 
-def corner_color(p: Path) -> str:
-    """The top-left pixel's colour of a PNG (the usual background), else white."""
+def corner_color(p: Path) -> str | None:
+    """The top-left pixel's colour of a PNG (the usual background); white where it is see-through; None when
+    the file isn't a PNG lite can read (Build.corner_color then asks the app)."""
     try:
         data = p.read_bytes()
+        if data[:8] != b"\x89PNG\r\n\x1a\n":
+            return None
         w, h, px = decode_png(data)
         alphas = png_alphas(data)
-        if not alphas or alphas[0] == 255:
-            return "#%02x%02x%02x" % px[0]
+        return "#%02x%02x%02x" % px[0] if not alphas or alphas[0] == 255 else "#ffffff"
     except (Failed, OSError, ValueError, IndexError):
-        pass
-    return "#ffffff"
+        return None
+
+
+def near_color(a: str, b: str, tol: int = 24) -> bool:
+    """Two #rrggbb colours within tol on every channel (a traced JPEG background is #3565cc for #3366cb)."""
+    if not (re.fullmatch(r"#[0-9a-fA-F]{6}", a) and re.fullmatch(r"#[0-9a-fA-F]{6}", b)):
+        return a.lower() == b.lower()
+    return all(abs(int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) <= tol for i in (1, 3, 5))
 
 
 def union(boxes: list[dict]) -> dict:
@@ -1654,11 +1780,16 @@ def out_targets(outs: list[str], inputs: list[Path]) -> list[Path]:
     return dsts
 
 
+def board_name(stem: str, board: dict, suffix: str) -> str:
+    """The file name the app gives one artboard of a multi-artboard export: {stem}-{artboard}.{ext}."""
+    return f"{stem}-{board['name'].replace(' ', '-')}{suffix}"
+
+
 def planned_files(dst: Path, boards: list[dict], sizes) -> list[Path]:
     ext = dst.suffix.lower()
     stems = [dst.stem] if not (sizes and ext in RASTER) else [f"{dst.stem}-{s}" for s in sizes]
     if len(boards) > 1 and ext in PER_ARTBOARD:
-        return [dst.with_name(f"{s}-{b['name'].replace(' ', '-')}{dst.suffix}") for s in stems for b in boards]
+        return [dst.with_name(board_name(s, b, dst.suffix)) for s in stems for b in boards]
     return [dst.with_name(s + dst.suffix) for s in stems]
 
 
@@ -1697,17 +1828,17 @@ def save(eng, dsts: list[Path], output: dict, k: float = 1.0, inputs=()) -> None
     guard(written(dsts, boards, output), inputs)  # the real artboards (step lines may have added some)
     tmp_root = STATE / "out"
     tmp_root.mkdir(parents=True, exist_ok=True)
-    long_side = max(boards[0]["width"], boards[0]["height"])
     with tempfile.TemporaryDirectory(dir=tmp_root) as top:
-        moves = export_all(eng, dsts, output, k, boards, long_side, Path(top))
+        moves = export_all(eng, dsts, output, k, boards, Path(top))
         guard([final for _, final in moves], inputs)  # the names the app really used
         for f, final in moves:
             shutil.move(str(f), str(final))
             print(f"saved {final} ({facts(final)})")
 
 
-def export_all(eng, dsts, output, k, boards, long_side, top: Path) -> list[tuple[Path, Path]]:
+def export_all(eng, dsts, output, k, boards, top: Path) -> list[tuple[Path, Path]]:
     moves = []
+    longest = [max(b["width"], b["height"]) or 1 for b in boards]  # each artboard's own long side
     for n, dst in enumerate(dsts):
         ext = dst.suffix.lower()
         mult = 1.0
@@ -1716,15 +1847,18 @@ def export_all(eng, dsts, output, k, boards, long_side, top: Path) -> list[tuple
         t = top / str(n)
         t.mkdir()
         jobs = []
-        if ext in RASTER and output.get("sizes"):
-            for s in output["sizes"]:
-                jobs.append((Path(t) / f"{dst.stem}-{s}{dst.suffix}", {"scale": s / long_side}))
+        if ext in RASTER and (output.get("sizes") or "size" in output):
+            # a pixel size is the long side of EACH artboard: one export per artboard, at its own scale
+            sizes = [(f"{dst.stem}-{s}", s) for s in output["sizes"]] if output.get("sizes") else \
+                [(dst.stem, output["size"] * mult)]
+            for stem, s in sizes:
+                for i, b in enumerate(boards):
+                    name = board_name(stem, b, dst.suffix) if len(boards) > 1 else stem + dst.suffix
+                    jobs.append((Path(t) / name, {"artboard": i, "scale": s / longest[i]}))
         else:
             p = {}
             if ext in RASTER:
-                if "size" in output:
-                    p["scale"] = output["size"] / long_side * mult
-                elif "ppi" in output:
+                if "ppi" in output:
                     p["ppi"] = output["ppi"] * mult
                 elif "scale" in output:
                     p["scale"] = output["scale"] * mult
@@ -1745,7 +1879,7 @@ def export_all(eng, dsts, output, k, boards, long_side, top: Path) -> list[tuple
                     p["quality"] = output["quality"]
                 if "quality" in output and ext == ".webp":
                     p.update(lossless=False, quality=output["quality"])
-                if len(boards) > 1:
+                if len(boards) > 1 and "artboard" not in p:
                     p["useArtboards"] = True
             elif ext in (".svg", ".svgz", ".eps") and len(boards) > 1:
                 p["range"] = "all"
@@ -1776,10 +1910,10 @@ def facts(p: Path) -> str:
 
 # ---------- commands ----------
 
-def load_plan(arg: str, cat: Catalog, existing=(), editing=False) -> Plan:
+def load_plan(arg: str, cat: Catalog, existing=(), editing=False, known=()) -> Plan:
     text, base = read_plan_text(arg, words=set(USAGE) | set(ALIASES) | {"step"})
     chk = Problems()
-    plan = Plan(text, base, cat, chk, existing, editing)
+    plan = Plan(text, base, cat, chk, existing, editing, known)
     if not plan.items and not editing:
         chk.add("plan", f"nothing to draw; write lines such as: circle 200 fill=#ff6600 (words: {', '.join(USAGE)})")
     report(chk, then="drawn")
@@ -1836,7 +1970,7 @@ def cmd_edit(src: str, plan_arg: str, outs: list[str]) -> None:
     for w in res.get("warnings") or []:
         print(f"note ({inp.name}): {w}")
     cat = Catalog(eng)
-    plan = load_plan(plan_arg, cat, existing=file_names(eng), editing=True)
+    plan = load_plan(plan_arg, cat, existing=file_names(eng), editing=True, known=[inp])
     inputs = all_inputs([inp, *plan.inputs])
     dsts = out_targets(outs, inputs)
     own = eng.run("document.inspect", {"depth": 0})["artboards"]
@@ -2129,7 +2263,8 @@ def cmd_show(plan_arg: str) -> None:
     except Failed:
         has_doc = False
     new_doc = not has_doc or any(line.split(" ")[0].lower() == "canvas" for _, line in plan_lines(text))
-    plan = load_plan(plan_arg, cat, existing=[] if new_doc else list(names), editing=not new_doc)
+    plan = load_plan(plan_arg, cat, existing=[] if new_doc else list(names), editing=not new_doc,
+                     known=live_inputs())
     remember_inputs(plan.inputs)
     b = Build(eng, plan, {} if new_doc else names)
     b.where = "canvas"
@@ -2148,15 +2283,23 @@ def cmd_do(ident: str, rest: list[str]) -> None:
     eng = Live()
     chk = Problems()
     s = parse_step("do", " ".join([ident, *rest]), chk)
+    reads = []
     if s:
         cmds = Catalog(eng).commands()
-        if s["id"] not in cmds:
+        if saves(s["id"]):
+            chk.add("do", f'leave out "{s["id"]}": save with vectorcraft-lite save OUT (its ending decides the file)')
+        elif s["id"] not in cmds:
             chk.add("do", f'no command "{s["id"]}"{did_you_mean(s["id"], cmds)}')
+        elif (r := step_refusal(s["id"], s["params"], cmds[s["id"]].get("params"), live_inputs(),
+                                cmds=cmds))[0]:
+            chk.add("do", f'leave out "{s["id"]}": {r[0]}')
         else:
+            reads = r[1]
             allowed = sig_params(cmds[s["id"]].get("params"))
             for k in sorted(set(s["params"]) - (allowed or set(s["params"]))):
                 chk.add("do", f'{s["id"]} has no parameter "{k}"{did_you_mean(k, allowed)}')
     report(chk, then="run")
+    remember_inputs(reads)  # save never writes over a file a step read
     try:
         print(json.dumps(eng.run(s["id"], swap_names(s["params"], live_names())))[:2000])
     except Failed as e:

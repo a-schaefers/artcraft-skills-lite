@@ -110,9 +110,9 @@ OUT's ending decides each file; `make PLAN a.svg a.png a.pdf` saves all three fr
 
 | Line | Does |
 |---|---|
-| `output size=PX` | PNG/JPG long side in pixels |
+| `output size=PX` | PNG/JPG long side in pixels (of each artboard) |
 | `output scale=N` / `ppi=N` | pixels per canvas pixel / per inch |
-| `output sizes=16,32,64` | one raster file per size: `a-16.png`, `a-32.png` ... (every raster OUT) |
+| `output sizes=16,32,64` | one raster file per size: `a-16.png`, `a-32.png` ... (every raster OUT; with artboards `a-16-NAME.png`, each artboard's long side) |
 | `output background=#rrggbb` | fill transparent parts of PNG/JPG (JPG is white otherwise) |
 | `output quality=1-100` | JPG quality; WebP becomes lossy at that quality |
 | OUT named `a@2x.png`, `a@3x.png` | 2 or 3 times the pixels |
@@ -125,4 +125,8 @@ With several artboards, SVG, EPS and every raster format save one file per artbo
 `step ID key=value ...` or `step ID {json}` runs any VectorCraft command (`commands WORD`,
 `params ID`). Parameter names are checked against VectorCraft's list. `$NAME` stands for a
 drawn object's id (`ids=[$a,$b]`); `as=NAME` names the object the command makes. Save and
-export commands are refused: OUT decides.
+export commands are refused: OUT decides. So is any other command that writes or changes a file
+(`file.package`, `links.unembed`, `links.relink copy=true`, a script, a `path=` to a file that doesn't
+exist yet...), also inside `command.batch`'s steps: `leave out
+"ID": REASON; only OUT is saved, and no other file is changed`. A file a reading step names
+(`file.place path=pic.png`) counts as an input, never overwritten. `do` checks the same.
