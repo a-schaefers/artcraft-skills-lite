@@ -95,7 +95,8 @@ pagebreak
 - `merge people.csv`: one copy per CSV row, each `{{column}}` filled, all in OUT.
 - Screenplays: `scene INT. KITCHEN - NIGHT`, `action TEXT`, `character NAME`,
   `paren quietly`, `dialogue TEXT`, `transition CUT TO:` (Courier, script indents).
-- `step ID key=value`: any WordCraft command (`commands WORD`, `params ID`).
+- `step ID key=value`: any WordCraft command (`commands WORD`, `params ID`) that
+  doesn't save, rename or write a file.
 
 More: `references/plan.md` (every word), `references/recipes.md` (letter, CV, essay,
 invoice, report, screenplay, mail merge), `references/gotchas.md` (traps, fonts).

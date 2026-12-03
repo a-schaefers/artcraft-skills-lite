@@ -26,7 +26,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (App, Failed, Mcp, Problems, check_steps, decode_png, describe, did_you_mean, fail,  # noqa: E402
-                  fmt, out_path, parse_step, plan_lines, read_plan_text, report, resolve, settings, warn)
+                  fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report, resolve, settings,
+                  warn)
 
 APP = App("ai.storyteller.wordcraft", "wordcraft-cli")
 STATE = Path(os.environ.get("WORDCRAFT_LITE_STATE") or Path.home() / ".cache" / "wordcraft-lite")
@@ -49,6 +50,13 @@ ALIGNS = ("left", "center", "right", "justify")
 SAVE_STEPS = ("file.save", "file.saveAs", "file.exportPdf", "file.exportPng", "file.printPdf", "file.print",
               "file.saveTemplate", "file.close", "file.closeDocument", "file.open", "file.new", "file.newFromTemplate",
               "mailings.finish", "mailings.printDocuments", "app.quit")
+# file.rename renames the open document's file on disk (edit IN ... `step file.rename name=x` moved IN to x.docx)
+MOVE_STEPS = ("file.rename",)
+# runs the steps a macro holds: wc.py checks each of them (Doc.check_macro)
+MACROS = "tools.macros"
+# commands that read the file their path= names (lite.step_files can't tell from their ids and signatures,
+# and would refuse an existing picture as a file the step might change)
+READ_STEPS = ("insert.picture", "insert.object", "review.combine", "tools.updateStyles", "styles.organizer")
 
 # Paragraph words -> WordCraft style (the style list is checked against the app's own).
 PARA_WORDS = {"title": "Title", "subtitle": "Subtitle", "p": "Normal", "quote": "Quote",
@@ -227,6 +235,7 @@ class Doc:
             os.environ.update(old)
         self.live = live
         self._cache: dict = {}
+        self.macros: set = set()  # macros the step lines checked so far define
 
     def x(self, cmd: str, **params):
         return self.mcp.tool_json("execute", {"command": cmd, "params": params})
@@ -276,6 +285,81 @@ class Doc:
             out.extend(p.get("text", "") for p in d.get("parts", []))
             return "\n".join(out)
         return self.cached("all_text", load)
+
+    def body_text(self) -> str:
+        """The open document's body words (paragraphs and table cells): what after= can find."""
+        def load():
+            out = []
+            for b in self.inspect().get("blocks", []):
+                out.append(b.get("text", ""))
+                out.extend(c for row in b.get("cells", []) for c in row)
+            return "\n".join(out)
+        return self.cached("body_text", load)
+
+    def step_commands(self) -> dict:
+        """The command list for checking raw steps' files: READ_STEPS' signatures say that they read."""
+        def load():
+            cmds = dict(self.commands())
+            for c in READ_STEPS:
+                if c in cmds:
+                    cmds[c] = (cmds[c] or "") + " (reads the file at path)"
+            return cmds
+        return self.cached("step_commands", load)
+
+    def check_step(self, s: dict, chk: Problems, inputs: list, base: Path | None, saving: str,
+                   seen: frozenset = frozenset()) -> None:
+        """A raw step: never one that saves, closes, renames or otherwise writes a file (lite.step_files),
+        nor one leaving out a parameter it needs. Existing files a reading step names join INPUTS."""
+        if s["id"] in MOVE_STEPS:
+            chk.add(s["_where"], f'leave out "{s["id"]}": it renames the document\'s file on disk; only OUT is '
+                                 "saved, and no other file is changed")
+            return
+        before = len(chk.items)
+        check_steps([s], self.step_commands(), chk, refuse=SAVE_STEPS, refuse_msg=saving,
+                    lookup="wordcraft-lite commands WORD", inputs=inputs, refuse_writes=True, base=base)
+        if not any(f'leave out "{s["id"]}"' in m for m in chk.items[before:]):
+            self.missing(s, s["_where"], chk)
+        if s["id"] == MACROS and isinstance(s["params"], dict):
+            self.check_macro(s, chk, inputs, base, saving, seen)
+
+    def check_macro(self, s: dict, chk: Problems, inputs: list, base: Path | None, saving: str,
+                    seen: frozenset) -> None:
+        """tools.macros runs the steps it is given: every step a macro holds is checked as a step line of its
+        own (a define, and a run of a macro the app holds that no line above defined), so a macro can't carry
+        a save, a rename or an export past the checks."""
+        where, p = s["_where"], s["params"]
+        defined = self.macros
+        d = p.get("define")
+        if d is not None:
+            steps = d.get("steps") if isinstance(d, dict) else None
+            if (not isinstance(d, dict) or not isinstance(d.get("name"), str) or not isinstance(steps, list)
+                    or not all(isinstance(t, dict) and isinstance(t.get("command"), str)
+                               and isinstance(t.get("params", {}), dict) for t in steps)):
+                chk.add(where, f'{MACROS} define needs {{"name": NAME, "steps": [{{"command": ID, "params": '
+                               "{...}}, ...]} (JSON with no spaces, or the whole step as one {...})")
+            else:
+                self.check_macro_steps(d["name"], steps, where, chk, inputs, base, saving, seen)
+                defined.add(d["name"])
+        name = p.get("run")
+        if name is None or (isinstance(d, dict) and name == d.get("name")) or name in defined or name in seen:
+            return
+        held = self.x(MACROS) if not isinstance(name, (dict, list)) else {}
+        steps = held.get(str(name)) if isinstance(held, dict) else None
+        if not isinstance(steps, list):
+            chk.add(where, f'{MACROS} run="{name}": no step line above defines that macro, so its steps can\'t '
+                           "be checked; define it first")
+            return
+        self.check_macro_steps(str(name), steps, where, chk, inputs, base, saving, seen)
+
+    def check_macro_steps(self, name: str, steps: list, where: str, chk: Problems, inputs: list,
+                          base: Path | None, saving: str, seen: frozenset) -> None:
+        inner = Problems()
+        for t in steps:
+            t = t if isinstance(t, dict) else {}
+            step = {"_where": "x", "id": str(t.get("command", "")), "params": t.get("params") or {}}
+            self.check_step(step, inner, inputs, base, saving, seen | {name})  # seen: a macro running itself
+        for m in inner.items:
+            chk.add(where, f'in the macro "{name}": {m.partition(": ")[2]}')
 
     def styles(self) -> list[dict]:
         return self.cached("styles", lambda: self.x("styles.manage"))
@@ -416,9 +500,21 @@ class Plan:
         self.fonts: set[str] = set()
 
 
-def compile_plan(text: str, base: Path, doc: Doc, chk: Problems, editing: bool) -> Plan:
+def band_text(text: str) -> str:
+    """The words every header and footer line of a plan writes. The page set-up (headers and footers too)
+    is built before any body line, so replace, fill, delete and merge find them wherever the line sits."""
+    out = []
+    for _, line in plan_lines(text):
+        head, arg, _ = split_line(line)
+        if ALIASES.get(head.lower(), head.lower()) in ("header", "footer"):
+            out.append(plain(re.sub(r"\{(?:page|pages|date)\}", " ", arg)))
+    return "\n".join(out)
+
+
+def compile_plan(text: str, base: Path, doc: Doc, chk: Problems, editing: bool, inputs=()) -> Plan:
     plan = Plan()
-    written = []  # text written by earlier lines (to check fill/replace in a new document)
+    written = []  # body text written by earlier lines (to check fill/replace in a new document)
+    band_words = band_text(text)  # header and footer text: replace, fill and merge reach it too
     table = None
     prev = None
     bands = {}  # header/footer -> (line, word) that fills it
@@ -459,6 +555,12 @@ def compile_plan(text: str, base: Path, doc: Doc, chk: Problems, editing: bool) 
             item["para"] = para_format(opts, where, chk)
             if "style" in opts:
                 item["style"] = style_name(str(opts["style"]), where, chk, doc, kinds=("paragraph", "linked"))
+            after = opts.get("after")
+            if isinstance(after, str) and not re.fullmatch(r"-?\d+(\.\d+)?(pt)?", after):
+                if after not in "\n".join(written) + ("\n" + doc.body_text() if editing else ""):
+                    chk.add(where, f'after="{after}" is not in the document (wordcraft-lite read IN shows its '
+                                   'text)' if editing else f'after="{after}": no line above writes those words '
+                                   '(after= puts this line after the paragraph that holds them)')
             if word in ("bullet", "number"):
                 lvl = opts.get("level", 1)
                 if not (isinstance(lvl, int) and 1 <= lvl <= 9):
@@ -582,7 +684,7 @@ def compile_plan(text: str, base: Path, doc: Doc, chk: Problems, editing: bool) 
         elif word in SETUP:
             setup_line(item, word, arg, opts, where, chk, doc, plan, keys)
         elif word in ("replace", "delete", "fill", "format", "comment"):
-            edit_line(item, word, arg, opts, where, chk, doc, plan, keys, written, editing)
+            edit_line(item, word, arg, opts, where, chk, doc, plan, keys, written, editing, band_words)
             if word == "replace" and item.get("with") is not None:
                 written.append(item["with"])
             plan.body.append(item)
@@ -617,10 +719,10 @@ def compile_plan(text: str, base: Path, doc: Doc, chk: Problems, editing: bool) 
         elif word in ("step", "steps"):
             s = parse_step(where, line.partition(" ")[2], chk)
             if s:
-                check_steps([s], doc.commands(), chk, refuse=SAVE_STEPS,
-                            refuse_msg="OUT's ending decides how the document is saved; the tool opens and saves",
-                            lookup="wordcraft-lite commands WORD")
-                doc.missing(s, where, chk)
+                ins = [*inputs, *plan.files]
+                doc.check_step(s, chk, ins, base,
+                               "OUT's ending decides how the document is saved; the tool opens and saves")
+                plan.files.extend(f for f in ins[len(inputs):] if f not in plan.files)  # files it reads
                 item.update(id=s["id"], params=s["params"])
                 plan.body.append(item)
         elif word in HINTS:
@@ -647,7 +749,7 @@ def compile_plan(text: str, base: Path, doc: Doc, chk: Problems, editing: bool) 
             bands[place] = (where.replace("line ", ""), word)
     if plan.merge and plan.merge.get("fields") and not editing:
         where, fields = plan.merge["_where"], plan.merge["fields"]
-        holes = set(re.findall(r"\{\{([^{}]+)\}\}", "\n".join(written)))
+        holes = set(re.findall(r"\{\{([^{}]+)\}\}", "\n".join(written) + "\n" + band_words))
         for h in sorted(holes - set(fields)):
             chk.add(where, f'{{{{{h}}}}} is in the text but {plan.merge["path"].name} has no column "{h}"'
                            f"{did_you_mean(h, fields)} (its columns: {', '.join(fields)})")
@@ -831,7 +933,7 @@ def setup_line(item, word, arg, opts, where, chk, doc, plan, keys) -> None:
     plan.setup.append(item)
 
 
-def edit_line(item, word, arg, opts, where, chk, doc, plan, keys, written, editing) -> None:
+def edit_line(item, word, arg, opts, where, chk, doc, plan, keys, written, editing, bands="") -> None:
     usage = USAGE[word]
     targets = []
     if word == "replace":
@@ -872,15 +974,17 @@ def edit_line(item, word, arg, opts, where, chk, doc, plan, keys, written, editi
             chk.add(where, f"comment needs its text; usage: {usage}")
         item["on"] = str(opts.get("on", ""))
         targets = [item["on"]]
-    if not editing:  # a new document: the words must come from a line above
-        body = "\n".join(written)
+    # replace, fill and delete reach headers and footers; format, comment and delete paragraph=true the body
+    reach = bands if word in ("replace", "fill") or (word == "delete" and not item.get("paragraph")) else ""
+    if not editing:  # a new document: the words must come from a line above (or a header or footer line)
+        body = "\n".join(written) + "\n" + reach
         gone = [t for t in targets if t and t not in body]
         if gone:
             chk.add(where, f'{", ".join(json.dumps(t, ensure_ascii=False) for t in gone)} not in any line above: '
                            f"{word} works on what is already written, so put it after those lines (to change an "
                            "existing file: wordcraft-lite edit IN OUT PLAN, or check PLAN IN)")
     else:  # editing: the words must be in IN (or written by a line above)
-        body = doc.all_text() + "\n" + "\n".join(written)
+        body = doc.all_text() + "\n" + "\n".join(written) + "\n" + reach
         gone = sorted(t for t in targets if t and t not in body)
         if gone:
             left = sorted(set(re.findall(r"\{\{[^{}]+\}\}", body)))
@@ -1077,7 +1181,8 @@ class Builder:
             end = d.body_end()
             if end["off"] > 0:
                 d.x("text.newParagraph")
-        if keep_list:
+        if keep_list:  # the next item of a list: keep its numbering, drop the item above's own settings
+            d.x("para.reset")
             return
         # a non-list style drops a list the paragraph inherited (para.numbering off would leave a "no list"
         # mark that also cancels the style's own indents); para.reset clears direct alignment and spacing
@@ -1111,33 +1216,39 @@ class Builder:
         after = it["opts"].get("after")
         after = after if isinstance(after, str) and not re.fullmatch(r"-?\d+(\.\d+)?(pt)?", after) else None
         self.fresh(it.get("style") or style, after, keep_list)
-        if it.get("para"):
-            p = dict(it["para"])
-            if "align" in p:
-                d.x("para.align", value=p.pop("align"))
-            ind = {k: p.pop(k) for k in ("left", "right", "firstLine") if k in p}
-            if ind:
-                d.x("para.indents", **ind)
-            if p.get("tab"):
-                w = self.text_width()
-                kind = p.pop("tab")
-                stop = {"pos": w / 2, "align": "center"} if kind == "center" else {"pos": w, "align": "right"}
-                if kind == "dots":
-                    stop["leader"] = "dot"
-                d.x("para.tabs", set=[stop])
-            p.pop("tab", None)
-            if p:
-                d.x("para.spacing", **{"before" if k == "spaceBefore" else "after": v for k, v in p.items()})
         if keep_list and it.get("level"):
             cur = d.x("document.paragraph", path=d.selection()["path"][:1]).get("paragraph", {})
             if ((cur.get("props") or {}).get("numbering") or {}).get("level", 0) != it["level"] - 1:
                 d.x("para.listLevel", level=it["level"] - 1)
+        self.apply_para(it)
         self.write(it["text"])
         if it.get("fmt"):
             d.x("select.paragraph")
             self.apply_char(it["fmt"])
             d.x("select.collapse", end=True)
         self.last_end = d.selection()
+
+    def apply_para(self, it: dict) -> None:
+        """The line's own paragraph settings (align, indents, tab, spacing) on the caret's paragraph."""
+        d = self.doc
+        if not it.get("para"):
+            return
+        p = dict(it["para"])
+        if "align" in p:
+            d.x("para.align", value=p.pop("align"))
+        ind = {k: p.pop(k) for k in ("left", "right", "firstLine") if k in p}
+        if ind:
+            d.x("para.indents", **ind)
+        if p.get("tab"):
+            w = self.text_width()
+            kind = p.pop("tab")
+            stop = {"pos": w / 2, "align": "center"} if kind == "center" else {"pos": w, "align": "right"}
+            if kind == "dots":
+                stop["leader"] = "dot"
+            d.x("para.tabs", set=[stop])
+        p.pop("tab", None)
+        if p:
+            d.x("para.spacing", **{"before" if k == "spaceBefore" else "after": v for k, v in p.items()})
 
     def ensure_style(self, word: str) -> str:
         name, chr_, para = SCREEN[word]
@@ -1320,10 +1431,9 @@ class Builder:
             d.x("para.numbering", kind=it.get("kind") or "numbered")
             if it.get("restart"):
                 d.x("para.restartNumbering")
-        if it.get("para", {}).get("align"):
-            d.x("para.align", value=it["para"]["align"])
         if it["level"] > 1:
             d.x("para.listLevel", level=it["level"] - 1)
+        self.apply_para(it)  # every setting on the first item too, as on the items after it
         self.write(it["text"])
         if it.get("fmt"):
             d.x("select.paragraph")
@@ -1455,10 +1565,10 @@ def leftovers(doc: Doc, plan: Plan) -> None:
 
 # ---------- commands ----------
 
-def load(doc: Doc, plan_arg: str, editing: bool) -> Plan:
+def load(doc: Doc, plan_arg: str, editing: bool, inputs=()) -> Plan:
     text, base = read_plan_text(plan_arg, words=set(USAGE) | set(ALIASES))
     chk = Problems()
-    plan = compile_plan(text, base, doc, chk, editing)
+    plan = compile_plan(text, base, doc, chk, editing, inputs)
     if not plan.body and not plan.setup and not plan.template and not plan.merge:
         chk.add("plan", "it has no lines; e.g. title My Report / p Some text.")
     report(chk)
@@ -1476,10 +1586,9 @@ def cmd_make(out: str, plan_arg: str, inp: str | None = None, page: int = 1) -> 
             doc.open(src)
         except Failed as e:
             fail(f"WordCraft could not open {src.name}: {e}")
-    plan = load(doc, plan_arg, editing=bool(src))
-    for f in plan.files:
-        if f == dst:
-            fail("OUT is one of the plan's files: pick a new name, inputs are never overwritten")
+    plan = load(doc, plan_arg, editing=bool(src), inputs=[src] if src else [])
+    # OUT is none of the files the plan reads: pictures, inserts, merge data, files a step reads
+    guard_outputs([dst], ([src] if src else []) + plan.files)
     if plan.template:
         doc.mcp.tool("new_document", {"template": plan.template})
     b = Builder(doc, plan)
@@ -1499,7 +1608,7 @@ def cmd_check(plan_arg: str, inp: str | None) -> None:
             editing = True
         except Failed as e:
             fail(str(e))
-    plan = load(doc, plan_arg, editing)
+    plan = load(doc, plan_arg, editing, inputs=[Path(inp).expanduser().resolve()] if inp else [])
     print(f"ok: {len(plan.setup) + len(plan.body)} line(s), nothing wrong found")
 
 
@@ -1869,9 +1978,7 @@ def cmd_do(ident: str, rest: list[str]) -> None:
     chk = Problems()
     s = parse_step("do", " ".join([ident, *rest]), chk)
     if s:
-        check_steps([s], doc.commands(), chk, refuse=SAVE_STEPS, refuse_msg="use wordcraft-lite save OUT",
-                    lookup="wordcraft-lite commands WORD")
-        doc.missing(s, "do", chk)
+        doc.check_step(s, chk, [], None, "use wordcraft-lite save OUT")
     report(chk, then="run")
     try:
         r = doc.x(s["id"], **s["params"])

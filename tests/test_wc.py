@@ -243,6 +243,127 @@ class Headless(unittest.TestCase):
         self.assertIn("ok: 3 line(s)", wc("check", "footer Acme · Page {page} of {pages}\np hi\n"
                                                   "step styles.modify style=Normal chr={\"bold\":true}").stdout)
 
+    def test_header_and_footer_text_can_be_filled_replaced_and_merged(self):
+        # headers and footers are built before the body, so their words count wherever the line sits
+        r = wc("check", "header {{company}} confidential\np Hello\nfill company=Acme")
+        self.assertIn("ok: 3 line(s)", r.stdout)
+        out, _ = self.make("h.docx", "header {{company}} confidential\np Hello\nfill company=Northwind\n"
+                                     "replace Acme with=Contoso\nfooter Acme Ltd · Page {page}")
+        text = wc("read", out).stdout
+        self.assertIn("header: 'Northwind confidential'", text)
+        self.assertIn("footer: 'Contoso Ltd · Page {page}'", text)
+        self.assertNotIn("placeholders:", text)
+        # format and comment search the body only: a header's words don't count for them
+        r = wc("check", "header Acme\np Hello\nformat Acme bold=true")
+        self.assertIn('line 3: "Acme" not in any line above', r.stdout)
+        (self.tmp / "d.csv").write_text("company\nAcme\nGlobex\n")
+        out, r = self.make("m.docx", "header {{company}} confidential\np Hello\nmerge d.csv")
+        self.assertIn("2 copies", r.stdout)
+        self.assertEqual(sorted(p["text"] for p in inspect(out)["parts"] if p["kind"] == "header"),
+                         ["Acme confidential", "Globex confidential"])
+
+    def test_list_settings_apply_to_every_item_and_only_to_it(self):
+        out, _ = self.make("l.docx", "bullet One space-before=40 space-after=9 indent=1.5in first-line=0 tab=right\n"
+                                     "bullet Two space-before=40 space-after=9 indent=1.5in first-line=0 tab=right\n"
+                                     "bullet Three\nnumber A space-before=30 align=center\nnumber B")
+        props = {b["text"]: b.get("props", {}) for b in inspect(out)["blocks"]}
+        for item in ("One", "Two"):
+            p = props[item]
+            self.assertEqual((p.get("spaceBefore"), p.get("spaceAfter"), p.get("indentLeft"), p.get("indentFirst")),
+                             (40, 9, 108, 0), item)
+            self.assertEqual([t["align"] for t in p.get("tabs", [])], ["right"], item)
+        self.assertEqual((props["A"].get("spaceBefore"), props["A"].get("align")), (30, "center"))
+        for item in ("Three", "B"):  # nothing carried over from the item above
+            self.assertEqual(sorted(props[item]), ["numbering", "style"], item)
+        self.assertIn("2. B", wc("read", out).stdout)
+
+    def test_after_words_are_checked_before_running(self):
+        out = self.tmp / "a.docx"
+        r = wc("make", out, "p Intro\np Later after=Nowhere")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('line 2: after="Nowhere": no line above writes those words', r.stdout)
+        self.assertIn("nothing was saved", r.stdout)
+        self.assertFalse(out.exists())
+        self.assertIn("ok: 3 line(s)", wc("check", "p Intro\np Later after=Intro\np Gap after=12").stdout)
+        tpl, _ = self.make("t.docx", "p Dear Ann,\np Kind regards")
+        r = wc("check", "p Thanks. after=Dear Ann\nbullet x after=Nobody", tpl)
+        self.assertIn('line 2: after="Nobody" is not in the document', r.stdout)
+        self.assertNotIn("line 1", r.stdout)
+
+    def test_raw_steps_that_write_or_move_files_are_refused(self):
+        tpl, _ = self.make("in.docx", "p hello")
+        out = self.tmp / "out.docx"
+        # file.rename renames the open document's file on disk: it moved IN to renamed.docx
+        r = wc("edit", tpl, out, "step file.rename name=renamed")
+        self.assertIn('line 1: leave out "file.rename": it renames the document\'s file on disk', r.stdout)
+        self.assertTrue(tpl.exists())
+        self.assertFalse((self.tmp / "renamed.docx").exists())
+        self.assertFalse(out.exists())
+        # a step that reads a file still works, and that file is guarded like any input
+        out, _ = self.make("p.docx", "p Hi\nstep insert.picture path=figure.png width=72")
+        self.assertIn("[picture 72x54pt]", wc("read", out).stdout)
+        before = self.fig.read_bytes()
+        r = wc("make", self.fig, "p Hi\nstep insert.picture path=figure.png", "--replace", cwd=self.tmp)
+        self.assertIn("is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(self.fig.read_bytes(), before)
+        # the live `do` checks the same way
+        sys.path.insert(0, str(WC.parent))
+        import wc as tool
+        doc = tool.Doc()
+        try:
+            chk = lite.Problems()
+            doc.check_step(lite.parse_step("do", "file.rename name=x", chk), chk, [], None, "use save")
+            doc.check_step(lite.parse_step("do", "styles.modify style=Normal chr={\"bold\":true}", chk), chk, [],
+                           None, "use save")
+            self.assertEqual(chk.items, ['do: leave out "file.rename": it renames the document\'s file on disk; '
+                                         "only OUT is saved, and no other file is changed"])
+        finally:
+            doc.mcp.close()
+
+    def test_a_macro_cannot_carry_a_refused_step(self):
+        # tools.macros runs the steps it was given: each one is checked like a step line of its own
+        tpl, _ = self.make("in.docx", "p hello")
+        before = tpl.read_bytes()
+        evil, out = self.tmp / "evil.pdf", self.tmp / "o.docx"
+        js = lambda v: json.dumps(v, separators=(",", ":"))  # noqa: E731  (spaces would end the value)
+        saves = js({"name": "m", "steps": [{"command": "file.exportPdf", "params": {"path": str(evil)}},
+                                                   {"command": "file.saveAs", "params": {"path": str(tpl)}}]})
+        r = wc("edit", tpl, out, f"p Added text\nstep tools.macros define={saves}\nstep tools.macros run=m")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('line 2: in the macro "m": leave out "file.exportPdf": OUT\'s ending decides', r.stdout)
+        self.assertIn('line 2: in the macro "m": leave out "file.saveAs"', r.stdout)
+        self.assertIn("nothing was saved", r.stdout)
+        self.assertEqual(tpl.read_bytes(), before)
+        self.assertFalse(evil.exists() or out.exists())
+        # a macro inside a macro, a rename, a malformed definition, and running a macro no line defines
+        inner = js({"name": "n", "steps": [{"command": "tools.macros", "params": {"define": {
+            "name": "deep", "steps": [{"command": "file.rename", "params": {"name": "x"}}]}}}]})
+        r = wc("check", f"p Hi\nstep tools.macros define={inner}\nstep tools.macros run=stored\n"
+                        'step tools.macros define={"name":"b","steps":"file.save"}')
+        self.assertIn('line 2: in the macro "n": in the macro "deep": leave out "file.rename"', r.stdout)
+        self.assertIn('line 3: tools.macros run="stored": no step line above defines that macro, so its steps '
+                      "can't be checked; define it first", r.stdout)
+        self.assertIn('line 4: tools.macros define needs {"name": NAME, "steps": [{"command": ID, "params": '
+                      "{...}}, ...]}", r.stdout)
+        # a macro of allowed steps still runs
+        ok = js({"name": "b", "steps": [{"command": "styles.modify",
+                                                 "params": {"style": "Normal", "chr": {"bold": True}}}]})
+        out, _ = self.make("ok.docx", f"p Hi\nstep tools.macros define={ok}\nstep tools.macros run=b")
+        self.assertTrue(out.exists())
+        # the live `do` checks the macro the app holds when no line above defined it
+        sys.path.insert(0, str(WC.parent))
+        import wc as tool
+        doc = tool.Doc()
+        try:
+            doc.x("tools.macros", define={"name": "held", "steps": [{"command": "file.save", "params": {}}]})
+            chk = lite.Problems()
+            doc.check_step(lite.parse_step("do", f"tools.macros define={saves}", chk), chk, [], None, "use save")
+            doc.check_step(lite.parse_step("do", "tools.macros run=held", chk), chk, [], None, "use save")
+            self.assertEqual(len(chk.items), 3, chk.items)
+            self.assertTrue(chk.items[2].startswith('do: in the macro "held": leave out "file.save"'), chk.items)
+        finally:
+            doc.mcp.close()
+
     def test_lookups(self):
         self.assertIn("Grid Table 4", wc("styles").stdout)
         self.assertIn("Liberation Serif", wc("fonts", "liberation").stdout)

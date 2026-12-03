@@ -58,6 +58,11 @@
 - Unknown parameters are ignored by many commands. `step edit.replaceAll text=cats with_=dogs`
   deleted every "cats" (the text came out ` and `). The tool now refuses a step that leaves out
   a parameter the command needs: `edit.replaceAll needs with=...`.
+- `file.rename name=x` renames the open document's file on disk, not just its title:
+  `edit IN OUT` with that step moved IN to `x.docx`. The tool refuses it.
+- A `key={json}` value with spaces in it stays text: `step tools.macros define={"name": "m", ...}`
+  defined nothing (`no macro m` on the next line). Write the JSON with no spaces, or the whole
+  step as one `{...}`: `step tools.macros {"define": {"name": "m", "steps": [...]}}`.
 - `styles.modify` takes `style=NAME` plus `chr={...}`/`para={...}`; it drops keys it doesn't
   know. Line spacing must be `{"rule":"multiple","value":2}`: a bare number fails with
   ``invalid type: floating point `2.0`, expected adjacently tagged enum LineSpacing``.

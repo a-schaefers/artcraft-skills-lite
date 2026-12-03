@@ -98,7 +98,11 @@ margin 1.5in, the usual indents (character 2.2in, dialogue 1in in, transition ri
 `step ID key=value ...` or `step ID {json}` runs one WordCraft command where the line falls.
 `wordcraft-lite commands WORD` finds ids, `wordcraft-lite params ID` shows parameters. A
 value in JSON (`para={"lineSpacing":{"rule":"multiple","value":2}}`) is read as JSON. Save
-and export commands are refused: OUT's ending decides the format.
+and export commands are refused: OUT's ending decides the format. So is any step that would
+write, rename or change another file (`file.rename` renames the open file on disk); a file a
+step reads (`step insert.picture path=photo.png`) is guarded like any input, never OUT.
+`step tools.macros define=...` is checked step by step the same way, and `run=NAME` needs a
+macro an earlier step line defines.
 
 ## Reading back
 
