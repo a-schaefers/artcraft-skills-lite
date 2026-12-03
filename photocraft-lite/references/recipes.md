@@ -40,7 +40,10 @@ EXIF/XMP (a camera's thumbnail of the whole photo is in it):
 ```
 redact X Y W H
 redact X2 Y2 W2 H2 style=blur
+caption "FACES HIDDEN"
 ```
+Captions and logos go after the redacts. Undo, history and paste steps after a redact are
+refused (they can bring the original back): put them before it.
 
 Make a dull photo pop: `enhance` (auto tone and sharpening; `denoise=true` for a noisy one),
 then `look vivid strength=0.6`.

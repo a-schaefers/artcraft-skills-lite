@@ -659,6 +659,80 @@ class Words(unittest.TestCase):
         self.assertEqual(json.loads(zipfile.ZipFile(self.tmp / "red.pcraft").read("manifest.json"))
                          ["document"]["patterns"], [])
 
+    def test_a_caption_and_a_picture_placed_after_the_skills_redacts_are_saved_in_every_format(self):
+        # Verifier of the third fix: the guard against stores redact can't clear took a layer made
+        # after the redact (a caption's cache, a placed picture's source) for one, so the recipe's
+        # redacts followed by a caption or a logo were refused for .png, .jpg and .pcraft alike
+        logo = self.tmp / "logo.png"
+        self.assertEqual(pc("run", FIGURE, logo, "fit 80x60\nlook bw").returncode, 0)
+        steps = f"redact 240 140 60 60\nredact 20 20 40 40 style=blur\ncaption HELLO\nplace {logo} where=topLeft width=60"
+        original = pc("probe", FIGURE, "250,160", "150,120").stdout.split()
+        for ext in ("png", "jpg", "pcraft"):
+            out, said = self.run_words(steps, f"after.{ext}")
+            self.assertIn(f"saved {out}", said)
+            after = pc("probe", out, "250,160", "150,120").stdout.split()
+            self.assertNotEqual(original[1], after[1])  # the eye is still pixelated
+            if ext != "jpg":
+                self.assertEqual(original[5], after[5])  # the rest is not
+        names = [la["name"] for la in json.loads(zipfile.ZipFile(self.tmp / "after.pcraft").read("manifest.json"))
+                 ["document"]["layers"]]
+        self.assertEqual(len(names), 3, names)  # the redacted picture, the caption and the logo, as layers
+        if can_unzstd():  # and no layer made after the redact holds the original
+            rows = noise_png(self.tmp / "noise.png", 200, 150)
+            out = self.tmp / "noise.pcraft"
+            r = pc("run", self.tmp / "noise.png", out, f"redact 40 40 80 80\ncaption HI\nplace {logo} width=50")
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertEqual(holds_pixels(out.read_bytes(), rows, 40, 40, 80, 80), 0)
+
+    def test_a_step_after_a_redact_that_can_bring_back_the_original_is_refused_before_anything_runs(self):
+        # Verifier of the third fix: `history.selectState state=0`, two `edit.undo` or a snapshot
+        # taken before the redact saved the face, and the save reported a clean redaction
+        out = self.tmp / "back.png"
+        r = pc("run", FIGURE, out, "history.newSnapshot name=Before\nredact 240 140 60 60\n"
+               "history.selectSnapshot snapshot=1\nedit.undo\nedit.fill contents=history\nfile.revert\n"
+               f"caption HI\nplace {FIGURE} width=50")
+        self.assertEqual(r.returncode, 1)
+        why = "after a redact can bring back what it hides (history, snapshots and the clipboard still hold " \
+              "the original): put it before the redact, or leave it out"
+        for line, ident in ((3, "history.selectSnapshot"), (4, "edit.undo"), (5, "edit.fill"), (6, "file.revert")):
+            self.assertIn(f'line {line}: "{ident}" {why}', r.stdout)
+        self.assertIn("line 8: place reads figure.png after a redact, which puts back what it hides: put it "
+                      "before the redact", r.stdout)
+        self.assertIn("FAILED: 5 problem(s)", r.stdout)
+        self.assertNotIn("line 1", r.stdout)  # before the redact, a snapshot is fine
+        self.assertNotIn("line 7", r.stdout)
+        self.assertNotIn('"command"', r.stdout)  # nothing ran
+        self.assertFalse(out.exists())
+
+    def test_steps_after_a_redact_reach_only_the_redacted_picture_and_the_saved_area_is_checked(self):
+        # Behind the refusals: the steps after a redact run in a photocraft-cli of their own, on
+        # the scrubbed redacted picture, so no history or snapshot holds the original; and the
+        # saved area is compared with IN before anything is written
+        mod = load_pc()
+        mod.RESTORES, mod.RESTORE_PREFIXES = set(), ()  # as if a restoring step got through
+
+        def run(steps: str, name: str) -> tuple[Path, str]:
+            out, buf = self.tmp / name, io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                try:
+                    mod.cmd_run(str(FIGURE), str(out), steps)
+                except SystemExit:
+                    pass
+            return out, buf.getvalue()
+        out, said = run("history.newSnapshot name=Before\nredact 240 140 60 60\nhistory.selectSnapshot snapshot=1",
+                        "snap.png")
+        self.assertIn("no snapshot 1", said)
+        self.assertIn("FAILED at line 3", said)
+        self.assertFalse(out.exists())
+        copy = self.tmp / "copy.png"  # the original under another name, put back over the area
+        shutil.copy(FIGURE, copy)
+        out, said = run(f"redact 240 140 60 60\nplace {copy} width=400 where=center margin=0", "put-back.png")
+        self.assertIn("error: the redacted area 240,140 60x60 shows the original picture again after the redact, so "
+                      "nothing was saved", said)
+        self.assertFalse(out.exists())
+        out, said = run("redact 240 140 60 60\ncaption HELLO WORLD where=middle", "over.png")  # over the area
+        self.assertIn(f"saved {out}", said)
+
     def test_redact_drops_metadata_thumbnails_from_every_format(self):
         # Review of the second fix: flat outputs kept the input's XMP (an xmp:Thumbnails JPEG of the
         # whole photo) and EXIF (its thumbnail): only .pcraft was cleaned
@@ -739,6 +813,24 @@ class RedactScrub(unittest.TestCase):
                 self.assertIn(f"error: redact can't clear {where}: it can keep a copy of what redact hides, so "
                               "nothing was saved", said)
                 self.assertEqual(path.read_bytes(), before)
+
+    def test_after_a_redact_only_the_stores_from_before_it_are_refused(self):
+        # Verifier of the third fix: a layer made after the redact (a caption's cache) refused the save
+        with tempfile.TemporaryDirectory(dir="/tmp") as t:
+            doc = {"layers": [{"id": 1, "content": {"kind": "raster", "surface": {"tiles": [{"hash": "aa"}]}}},
+                              {"id": 2, "content": {"kind": "text", "cache": {"tiles": [{"hash": "bb"}]}}}]}
+            self.assertEqual(self.scrub(self.pcraft(Path(t), doc))[0], 1)  # nothing known: refused
+            pc_mod = load_pc()
+            for suspect, code in (({"cc"}, 0), ({"bb"}, 1)):
+                path = self.pcraft(Path(t), doc)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    try:
+                        pc_mod.scrub_redacted(path, suspect)
+                        got = 0
+                    except SystemExit as e:
+                        got = e.code
+                self.assertEqual(got, code, out.getvalue())
 
     def test_patterns_and_raw_psd_data_go_and_what_only_they_used(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as t:
@@ -824,9 +916,10 @@ class LiveSaveGuards(unittest.TestCase):
         ctl = self.pc.CTL
         ctl.dir = self.tmp / "state"
         ctl.state, ctl.token_file = ctl.dir / "state.json", ctl.dir / "control.token"
+        self.pc.HOME = self.tmp  # the stand-in app writes its copies here
         self.pic = self.tmp / "photo.png"
         shutil.copy(FIGURE, self.pic)
-        self.calls, self.inspect_path, self.size, self.on_save = [], None, None, None
+        self.calls, self.inspect_path, self.size, self.on_save, self.on_copy = [], None, None, None, None
         test = self
 
         class FakeLive:
@@ -834,6 +927,8 @@ class LiveSaveGuards(unittest.TestCase):
                 test.calls.append(method)
                 if method == "app.save" and test.on_save:
                     test.on_save(params["path"])
+                if method == "file.saveACopy" and test.on_copy:
+                    test.on_copy(params["path"])
                 return None
 
             def step(self, name, params):
@@ -889,6 +984,31 @@ class LiveSaveGuards(unittest.TestCase):
         self.assertIn("app.save", self.calls)
         self.assertIn("dropped the picture's metadata", said)
         self.assertIsNone(pcraft_metadata(out)[0]["exif"])
+
+    @unittest.skipUnless(have_app(), "PhotoCraft Flatpak not installed")
+    def test_live_caption_after_a_redact_is_saved_and_undo_after_it_is_refused(self):
+        # Verifier of the third fix, through the open app: `do redact`, `do caption`, `save x.png`
+        # was refused for the caption's own cache, and `do edit.undo` after the redact put the face back
+        at, made = self.tmp / "at.pcraft", self.tmp / "made.pcraft"  # the app's copy at the redact; at the save
+        self.assertEqual(pc("run", FIGURE, at, "redact 240 140 60 60").returncode, 0)
+        self.assertEqual(pc("run", FIGURE, made, "redact 240 140 60 60\ncaption HELLO").returncode, 0)
+        self.size, self.inspect_path = (400, 300), str(FIGURE)
+        self.on_copy = lambda path: shutil.copy(at, path)
+        self.on_save = lambda path: shutil.copy(made, path)
+        self.assertNotIn("FAILED", self.run_pc(self.pc.cmd_do, ["redact 240 140 60 60"]))
+        self.assertIn("file.saveACopy", self.calls)
+        said = self.run_pc(self.pc.cmd_do, ["edit.undo"])
+        self.assertIn('line 1: "edit.undo" after a redact can bring back what it hides', said)
+        out = self.tmp / "out.png"
+        said = self.run_pc(self.pc.cmd_save, str(out))
+        self.assertIn(f"saved {out}", said)
+        self.assertNotEqual(pc("probe", out, "250,160").stdout, pc("probe", FIGURE, "250,160").stdout)
+        undone = self.tmp / "undone.pcraft"  # as if the app had undone it all (its own window's Undo)
+        self.assertEqual(pc("export", FIGURE, undone).returncode, 0)
+        self.on_save = lambda path: shutil.copy(undone, path)
+        said = self.run_pc(self.pc.cmd_save, str(self.tmp / "undone.png"))
+        self.assertIn("shows the original picture again after the redact, so nothing was saved", said)
+        self.assertFalse((self.tmp / "undone.png").exists())
 
     @unittest.skipUnless(have_app(), "PhotoCraft Flatpak not installed")
     def test_live_save_of_a_redacted_flat_picture_drops_the_thumbnails(self):

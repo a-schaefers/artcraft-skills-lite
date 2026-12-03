@@ -96,3 +96,18 @@ Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alp
     `.pcraft` and `.psd`: every pattern goes (`dropped 1 pattern(s)`). Anything else in the
     file that still holds pixels outside the merged layer refuses the save (`redact can't
     clear ...`, nothing was saved). History and snapshots are never saved in the file.
+
+21. **History brings a redaction back; a caption after it is not a copy.** After `redact`,
+    `history.selectState state=0`, two `edit.undo`, or `history.selectSnapshot` of a snapshot
+    taken before it put the face back, and the save still said the redaction was clean. Steps
+    that reach history, snapshots or the clipboard (`history.*`, `edit.undo`/`redo`/`fade`/
+    `paste`, `edit.fill contents=history`, `file.revert`, `paint.historyBrush`, `actions.play`,
+    `file.scripts.browse` ...) are refused after a redact line, and in the open app after any
+    `do` that redacted; so is a step that reads IN again (`place IN`). Put them before the
+    redact. Behind that, `run` makes a redacted picture in parts: the steps after the redacts
+    run in a new photocraft-cli on the scrubbed .pcraft, where no history holds the original,
+    and the saved area is compared with IN before anything is written (`the redacted area ...
+    shows the original picture again`, nothing was saved). The first fix of 20 refused every
+    caption or logo after a redact (their own cache and source counted as leftovers): only the
+    stores the picture had when it was redacted count now (the open app saves a copy at each
+    redact to know them).
