@@ -317,6 +317,31 @@ class Headless(unittest.TestCase):
         self.make(f"synth s\nnotes s C4\nstep file.export_midi path={mid}", "m.wav")
         self.assertTrue(mid.exists())
 
+    def test_a_writing_step_without_its_path_is_refused_whatever_its_docs_say(self):
+        """file.export_sibelius's docs say {path, tracks?}, but without path= SoundCraft 0.21.0 wrote
+        /tmp/Untitled.musicxml (over any file of that name). Every known writing step needs its path or folder
+        (export_midi and the rest failed at run time); only export_session_text, which then returns its text
+        and writes nothing (measured), may leave it out."""
+        r = sc("check", "synth s\nnotes s C4\nstep file.export_sibelius\nstep file.export_midi tracks=[1]\n"
+                        "step file.export_clips\nstep file.export_session_text")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAILED: 3 problem(s)", r.stdout)
+        self.assertIn('line 3: leave out "file.export_sibelius" or give it path=FILE: without one SoundCraft '
+                      "writes a .musicxml in /tmp named after the session, a file the tool can't check", r.stdout)
+        self.assertIn('line 4: leave out "file.export_midi" or give it path=FILE (such as path=~/Music/out.mid): '
+                      "it writes a file", r.stdout)
+        self.assertIn('line 5: leave out "file.export_clips" or give it dir=FOLDER (such as dir=~/Music/out): '
+                      "it writes files", r.stdout)
+        self.assertNotIn("line 6", r.stdout)
+        out = self.tmp / "o.wav"
+        r = sc("make", "synth s\nnotes s C4\nstep file.export_sibelius", out)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("nothing was saved", r.stdout)
+        self.assertFalse(out.exists())
+        xml = self.tmp / "s.musicxml"
+        self.make(f"synth s\nnotes s C4\nstep file.export_sibelius path={xml}", "x.wav")
+        self.assertIn("<score-partwise", xml.read_text())
+
     def test_a_writing_step_s_path_must_be_a_file_name(self):
         """path=5 or path=[x.svg] is no path to SoundCraft: file.print_score then wrote /tmp/Untitled.svg (over
         any file of that name) while the guard checked x.svg. Only a non-blank string passes."""

@@ -51,11 +51,13 @@
     copy out; a cut-short last copy (`fill=true`) shorter than the fade-out is first joined to
     the copy before it (`edit.consolidate`, which a `.scraft` save keeps as
     `Audio Files/<track>_consolidated.wav`).
-18. **Some writing commands pick their own file.** `file.print_score` and
-    `file.send_to_sibelius` without `path=` wrote `/tmp/Untitled.svg` and
-    `/tmp/Untitled.musicxml` (over any file of that name), and `session.save` without one
-    writes the open session's own file: the tool refuses them without `path=`, and refuses any
-    other step that would write a file it can't check. A `path=` that is not one file name
+18. **Some writing commands pick their own file.** `file.print_score`,
+    `file.send_to_sibelius` and `file.export_sibelius` (whose docs say `path` is required)
+    without `path=` wrote `/tmp/Untitled.svg` and `/tmp/Untitled.musicxml` (over any file of
+    that name), and `session.save` without one writes the open session's own file. So every
+    writing step needs its `path=` (or `dir=`); only `file.export_session_text` may leave it
+    out (it then returns the text and writes nothing). The tool also refuses any other step
+    that would write a file it can't check. A `path=` that is not one file name
     (`path=5`, `path=["x.svg"]`) counts as none: SoundCraft wrote `/tmp/Untitled.svg` while
     the tool checked `x.svg`, so a writing step's `path=` must be plain text.
 19. **`silence` once moved only the `clips` track**, so `clip a track=voice`, `silence 2`,

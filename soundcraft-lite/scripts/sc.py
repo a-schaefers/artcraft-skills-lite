@@ -54,10 +54,15 @@ STEP_WRITES = {"session.save": ("path",), "session.save_as": ("path",), "session
                "file.export_selected_tracks_as_session": ("path",), "file.export_sibelius": ("path",),
                "file.send_to_sibelius": ("path",), "file.print_score": ("path",), "file.export_clip_groups": ("path",),
                "track.save_preset": ("path",)}
-# writing commands whose path is optional, and where they write without one (measured): a file the guard can't see
+# Every STEP_WRITES command needs its path (or dir) as a step: the docs' "required" is not always enforced
+# (file.export_sibelius {path, tracks?} wrote /tmp/Untitled.musicxml without one), so the tool never relies on it.
+# Where they write without one (measured, SoundCraft 0.21.0): a file the guard can't see.
 NO_PATH = {"file.print_score": "an .svg in /tmp named after the session",
            "file.send_to_sibelius": "a .musicxml in /tmp named after the session",
+           "file.export_sibelius": "a .musicxml in /tmp named after the session",
            "session.save": "the open session's own file"}
+# the one writing command that writes nothing without its path (measured: it returns the text instead)
+PATH_OPTIONAL = ("file.export_session_text",)
 STEP_EXT = {"session.save": ".scraft", "session.save_as": ".scraft", "session.save_copy": ".scraft",
             "session.save_template": ".scraft", "file.bounce_mix": ".wav", "file.export_midi": ".mid",
             "file.export_session_text": ".txt", "file.export_selected_tracks_as_session": ".scraft",
@@ -411,9 +416,18 @@ def check_step_writes(steps: list[dict], chk: Problems, inputs: list[Path], skip
                 if ident in NO_PATH:
                     msg += f": with anything else SoundCraft writes {NO_PATH[ident]}, a file the tool can't check"
                 chk.add(where, msg)
-            elif ident in NO_PATH and not any(file_name(params.get(k)) for k in STEP_WRITES[ident]):
-                chk.add(where, f'leave out "{ident}" or give it path=FILE: without one SoundCraft writes '
-                               f"{NO_PATH[ident]}, a file the tool can't check")
+            elif ident not in PATH_OPTIONAL and not any(file_name(params.get(k)) for k in STEP_WRITES[ident]):
+                k = STEP_WRITES[ident][0]
+                if ident in NO_PATH:
+                    chk.add(where, f'leave out "{ident}" or give it {k}=FILE: without one SoundCraft writes '
+                                   f"{NO_PATH[ident]}, a file the tool can't check")
+                elif k == "dir":
+                    chk.add(where, f'leave out "{ident}" or give it dir=FOLDER (such as dir=~/Music/out): it writes '
+                                   "files, and only a folder the tool checked is written into")
+                else:
+                    chk.add(where, f'leave out "{ident}" or give it {k}=FILE (such as {k}=~/Music/out'
+                                   f'{STEP_EXT.get(ident, "")}): it writes a file, and only a file the tool checked '
+                                   "is written")
             continue
         if ident in STEP_READS:
             continue
