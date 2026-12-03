@@ -69,7 +69,7 @@ class Headless(unittest.TestCase):
     def test_help_lists_every_command(self):
         out = ec().stdout
         for cmd in ("make", "check", "info", "look", "frame", "sheet", "templates", "effects", "fonts", "commands",
-                    "params", "start", "show", "do", "save", "quit"):
+                    "params", "start", "show", "do", "save", "quit", "--replace"):
             self.assertIn(f"  {cmd}", out)
 
     def test_text_shows_only_between_at_and_for(self):
@@ -81,7 +81,7 @@ class Headless(unittest.TestCase):
 
     def test_move_slides_a_shape_across(self):
         proj = self.make("comp 320x180 seconds=2\nshape ellipse size=40 color=#ff0000 name=dot\n"
-                         "move dot from=left to=right at=0 for=1", "m.ecproj")
+                         "move dot from=40,90 to=right at=0 for=1", "m.ecproj")
         w, _, a = self.frame(proj, 0)
         _, _, b = self.frame(proj, 1.5)
         self.assertLess(centroid_x(w, a, RED), 60)
@@ -199,6 +199,62 @@ class Headless(unittest.TestCase):
         self.assertIn("note: text1 disappears at 3 s (its for=) and nothing replaces it", r.stdout)
         self.assertIn("note: line 3: animate=typewriter takes 2 s but the text shows for 1 s", r.stdout)
         self.assertIn("ok:", r.stdout)
+
+    def test_an_existing_out_needs_replace(self):
+        out = self.make("comp 160x90 seconds=1\ntext hi", "same.png")
+        r = ec("make", "comp 160x90 seconds=1\ntext ho", out)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("already exists: pick a new name (or add --replace to replace it)", r.stdout)
+        self.assertEqual(ec("make", "comp 160x90 seconds=1\ntext ho", out, "--replace").returncode, 0)
+        self.assertIn("never overwritten", ec("make", f"image {FIGURE}", FIGURE, "--replace").stdout)
+        seq = self.tmp / "seq"
+        self.assertEqual(ec("make", "comp 64x64 seconds=0.5 fps=4\ntext a", seq).returncode, 0)
+        self.assertIn("already exists", ec("make", "comp 64x64 seconds=0.5 fps=4\ntext a", seq).stdout)
+        self.assertIn("(2 PNG frames", ec("make", "comp 64x64 seconds=0.5 fps=4\ntext a", seq, "--replace").stdout)
+        self.assertIn("already exists", ec("frame", COLORS, 1, out).stdout)
+
+    def test_text_centres_on_xy_and_on_a_shape(self):
+        proj = self.make("comp 400x200 seconds=1\ntext HELLO size=40 where=120,60", "c.ecproj")
+        w, _, px = self.frame(proj, 0.5)
+        ys = [i // w for i, p in enumerate(px) if WHITE(p)]
+        self.assertAlmostEqual(sum(ys) / len(ys), 60, delta=3)            # the middle, not the baseline
+        self.assertAlmostEqual(centroid_x(w, px, WHITE), 120, delta=4)
+        proj = self.make("comp 400x200 seconds=3\nshape rounded size=120x50 color=#ff0000 where=top-right name=b\n"
+                         "text LIVE size=30 on=b\npulse b amount=50 speed=0.5", "b.ecproj")
+        w, h, a = self.frame(proj, 0)
+        _, _, b = self.frame(proj, 1)                                     # the pulse at its biggest
+        reds = [i for i, p in enumerate(a) if RED(p)]
+        whites = [i for i, p in enumerate(a) if WHITE(p)]
+        rx, ry = sum(i % w for i in reds) / len(reds), sum(i // w for i in reds) / len(reds)
+        self.assertAlmostEqual(rx, 400 - 24 - 60, delta=3)                # a 6% margin from the right
+        self.assertAlmostEqual(sum(i % w for i in whites) / len(whites), rx, delta=3)
+        self.assertAlmostEqual(sum(i // w for i in whites) / len(whites), ry, delta=3)
+        self.assertGreater(count(b, RED), 1.8 * count(a, RED))           # the badge grew...
+        self.assertGreater(count(b, WHITE), 1.8 * count(a, WHITE))       # ...and its text with it
+
+    def test_a_short_video_loops_holds_or_is_noted(self):
+        r = ec("check", f"comp 320x180 seconds=6\nvideo {COLORS}")
+        self.assertIn("video1 ends at 4 s but the video lasts 6 s", r.stdout)
+        red, yellow = (lambda p: p[0] > 150 and p[1] < 80), (lambda p: p[0] > 150 and p[1] > 150 and p[2] < 80)
+        loop = self.make(f"comp 320x180 seconds=6\nvideo {COLORS} loop=true", "l.ecproj")
+        self.assertGreater(count(self.frame(loop, 4.5)[2], red), 40000)   # back to the first second
+        hold = self.make(f"comp 320x180 seconds=6\nvideo {COLORS} hold=true", "h.ecproj")
+        self.assertGreater(count(self.frame(hold, 5.5)[2], yellow), 40000)  # the last frame, frozen
+        self.assertIn("4 s", ec("info", self.make(f"comp 320x180\nvideo {COLORS}", "auto.mp4")).stdout)
+
+    def test_more_mistakes_caught(self):
+        r = ec("check", "comp 640x360 seconds=3\ntext hi at=4\nshape circle name=c\nmove c from=left to=middle\n"
+                        "effect Blurr\nstep export path=x.mp4")
+        self.assertIn("FAILED: 4 problem(s)", r.stdout)
+        for text in ("at=4 is past the end of the 3 s video", "did you mean from=off-left",
+                     'no effect "Blurr"; did you mean "Gaussian Blur"', "OUT's ending decides the format"):
+            self.assertIn(text, r.stdout)
+        self.assertNotIn("circle", r.stdout)                              # circle is an ellipse
+        self.assertIn("note: no comp line, so the picture is 1920x1080", ec("check", "text hi").stdout)
+        r = ec("check", "comp 320x180 seconds=1\ntransparent\ntext hi", self.tmp / "t.gif")
+        self.assertIn("transparent can't be kept in .gif", r.stdout)
+        self.assertIn("t.mov can be saved", ec("check", "comp 320x180 seconds=1\ntransparent\ntext hi",
+                                              self.tmp / "t.mov").stdout)
 
     def test_lookups_and_seeing(self):
         self.assertIn("bar_color=", ec("templates").stdout)

@@ -24,7 +24,8 @@
    track: ffprobe says `yuv420p` (plus `alpha_mode=1`), and ffmpeg's default decoder
    drops the alpha; `-c:v libvpx-vp9` before `-i` keeps it. `info`/`look` report
    "N% see-through".
-8. **Existing outputs are replaced** (inputs never are); a frames folder must be new or empty.
+8. **An existing OUT is refused** unless the command has `--replace` (inputs never are
+   replaced). A frames folder holding anything but `frame_*.png` is always refused.
 9. **A template's own layers can't be named in a plan**; change them through the
    template's controls, and add your own layers on top.
 10. **Templates have an opaque backdrop** (a solid called Background, or "Preview
@@ -39,3 +40,16 @@
    keeps the layer as it is and adds a halo.
 13. **`info` on a picture** reads it through a scratch 5 s comp; it now says
    `400x300 picture`. A `.png` OUT with no `still` line is the middle frame.
+14. **Text `where=X,Y` is the text's middle** (it was the baseline, so a "LIVE" placed at
+   a badge's centre sat high and clipped at the top). Easiest: `text LIVE on=badge`.
+15. **A video shorter than the comp leaves black** after it; `make` notes it. `loop=true`
+   (time remapping + `loopOut("cycle")`) or `hold=true` (time remapping alone holds the
+   last frame). Without `seconds=` the comp is as long as the video.
+16. **Blurring a full-frame video darkens its edges** (the blur pulls in transparent
+   pixels). The tool turns on Gaussian Blur's Repeat Edge Pixels for videos and pictures;
+   for other blurs scale the video up a little (`size=110`).
+17. **Expressions can't use `var`**: `var s = 1.5; ...` is silently ignored, so pulse is
+   written as one `value * (...)` expression. `prop get` shows the un-evaluated value;
+   judge expressions from rendered frames.
+18. **`style=Bold`** is the only heavier weight (Black and ExtraBold render the same as
+   Bold); `bold=true` uses it and widens the width estimate by 8%.

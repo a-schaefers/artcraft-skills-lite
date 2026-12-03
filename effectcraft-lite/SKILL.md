@@ -12,7 +12,9 @@ You make motion graphics by writing a PLAN (short lines of text) and running the
 
 ## Rules
 
-1. Never overwrite the user's files. Always save to a new file name.
+1. Never overwrite the user's files. Always save to a new file name. The tool refuses an
+   OUT that already exists; when you remake your own output after a fix (a preview, a
+   draft), add `--replace`.
 2. Use only `effectcraft-lite`. Do not write your own Python, JavaScript or ffmpeg code.
 3. When `make` reports problems, fix those lines in the plan file and run it again.
    Never write a program to repair or debug a plan: rewrite the plan.
@@ -22,7 +24,7 @@ You make motion graphics by writing a PLAN (short lines of text) and running the
 
 ```
 effectcraft-lite make PLAN OUT           build the plan, save OUT
-effectcraft-lite check PLAN              report every mistake without running
+effectcraft-lite check PLAN [OUT]        report every mistake without running
 effectcraft-lite info FILE               size, length, frame rate
 effectcraft-lite look FILE SECONDS...    colours of the frame at each time (3x3 grid)
 effectcraft-lite frame FILE SECONDS OUT.png   one frame as a picture
@@ -46,9 +48,9 @@ Times are seconds. `#` starts a comment.
 
 ```
 comp 1080x1920 seconds=5 background=#0b1020
-video ~/Videos/beach.mp4 size=fill
+video ~/Videos/beach.mp4 size=fill loop=true
 solid #000000 opacity=40
-text NEW DROP size=180 animate=bounce at=0.3 glow=true name=title
+text NEW DROP size=160 bold=true glow=true at=0.3 name=title
 slam title at=0.3
 shake title at=0.65 for=0.4
 shape rect size=700x14 color=#ff3366 name=bar
@@ -56,6 +58,9 @@ move bar from=off-left to=540,1150 at=0.5 for=0.8
 image ~/Pictures/logo.png size=25 where=top name=logo
 effect Gaussian Blur on=logo blurriness=40-0 at=0 for=0.8
 fade logo in
+shape rounded size=360x100 color=#ff0033 where=bottom name=button
+text SHOP NOW size=50 on=button
+pulse button amount=8 at=1
 ```
 
 - `comp WxH [fps=30] [seconds=] [background=#]`, or `template ID control=value ...`
@@ -68,16 +73,20 @@ fade logo in
   `text WORDS`, `shape rect|rounded|ellipse|star|polygon`, `solid #RRGGBB`,
   `image FILE`, `video FILE`. They take `at=` `for=` (when they show: after `for=`
   the layer is GONE; leave `for=` out to keep it to the end), `where=`
-  (middle, top, bottom-left, ... or X,Y pixels), `opacity=`, `shadow=true`,
-  `glow=true` (or `glow=#66ccff`), `blend=Screen`. Text: `size= color= font=
+  (middle, top, top-right, bottom-left, ...: corners and sides keep a 6%/8% margin;
+  or X,Y pixels = where the layer's MIDDLE goes, text too), `on=SHAPE` (centred on
+  it and moving, scaling and pulsing with it), `with=LAYER` (moves with it), `opacity=`, `shadow=true`,
+  `glow=true` (or `glow=#66ccff`), `blend=Screen`. Text: `size= color= font= bold=true
   outline=#000000 animate=typewriter|fade-up|bounce|tracking|scramble|blur|jitter|drop`
   (they take 1.2-2 s; `speed=2` plays one twice as fast).
-  Image/video: `size=40` (% of the width), `size=fit`, `size=fill`.
+  Image/video: `size=40` (% of the width), `size=fit`, `size=fill`. A video shorter
+  than the comp leaves black: add `loop=true` or `hold=true` (freeze its last frame).
 - Animation: `move NAME from=WHERE to=WHERE` (also off-left, off-right, off-top,
   off-bottom), `scale NAME 0-100`, `spin NAME 0-360`, `fade NAME in|out|0-100`,
   `wiggle NAME [speed=3] [amount=20]`. All take `at= for=` and `ease=smooth|linear|in|out|hold`.
   `slam NAME` crashes it in from 4x its size (0.35 s); `shake NAME` jolts it (0.4 s).
   Wiggle and shake move only between `at=` and `at=`+`for=` when given.
+  `pulse NAME [amount=10] [speed=1]` grows and shrinks it, to the end unless `for=`.
 - `effect NAME on=LAYER setting=value`: any of 308 effects (`effects glow`); a FROM-TO
   value (`blurriness=40-0`) animates it over `at=`..`for=`. For a glow use `glow=true`,
   not the Glow effect (it washes pictures out to white).

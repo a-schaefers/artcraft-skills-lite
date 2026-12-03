@@ -7,10 +7,10 @@ text NEW where=top-right size=60 color=#ffcc00 at=1
 ```
 
 Lower third over a video, 1.5 times the template's size (the template's backdrop is
-removed and the video goes under it; the template lasts 6 s, so a 4 s clip ends early):
+removed and the video goes under it; the template lasts 6 s, so the 4 s clip loops):
 ```
 template lower-third name=Ada Lovelace title=Mathematician bar_color=#ff3366 scale=150
-video clip.mp4
+video clip.mp4 loop=true
 ```
 The same lower third for an editor, see-through: replace the `video` line with
 `transparent` and save as `.mov` (`look OUT.mov 3` says "87% see-through").
@@ -100,6 +100,54 @@ spin star 0-360 at=0 for=1 ease=linear
 Glow: `glow=true` is a soft white halo behind the layer (Glow effect, Alpha Channel,
 Behind, radius = height/12, intensity 1.5); `glow=#66ccff` tints it. The Glow effect
 on top (its default) washes a picture out to white.
+
+"LIVE" badge for a stream overlay, top-right, see-through (save as `.mov`):
+```
+comp 1920x1080 seconds=4
+transparent
+shape rounded size=220x90 color=#e01020 where=top-right name=badge
+text LIVE size=56 bold=true on=badge
+pulse badge amount=6 speed=1
+```
+
+End screen with a pulsing subscribe button (10 s; the text pulses with its button):
+```
+comp 1920x1080 seconds=10 background=#101418
+text Thanks for watching size=110 where=960,300 animate=fade-up speed=2
+shape rounded size=520x130 color=#ff0033 where=960,640 name=button
+text SUBSCRIBE size=64 bold=true on=button
+scale button 0-100 at=0.5 for=0.4
+pulse button amount=8 speed=1 at=1
+```
+
+Channel intro over a short, blurred clip (the 4 s clip loops for the 6 s; blur edges stay
+clean because Repeat Edge Pixels is turned on):
+```
+comp 1280x720 seconds=6
+video clip.mp4 loop=true
+effect Gaussian Blur blurriness=20
+solid #000000 opacity=35
+text MY CHANNEL size=120 bold=true name=title
+slam title at=0.3
+text new videos every week size=44 where=640,470 at=1 animate=typewriter speed=2
+```
+
+Energetic kinetic type, 1080x1080: one word at a time, each slammed in, the background
+colour cut with it, the last word shaken then pulsing:
+```
+comp 1080x1080 seconds=3 background=#111111
+text MAKE size=300 bold=true at=0 for=0.5 name=w1
+slam w1 at=0 for=0.25
+solid #ffd400 at=0.5 for=0.5
+text IT size=420 color=#111111 bold=true at=0.5 for=0.5 name=w2
+slam w2 at=0.5 for=0.25
+spin w2 -20-0 at=0.5 for=0.25
+solid #ff2d6f at=1
+text POP! size=320 bold=true at=1 name=w3
+slam w3 at=1 for=0.3 from=500
+shake w3 at=1.3 for=0.35 amount=30
+pulse w3 amount=6 speed=2 at=1.8
+```
 
 Checking: `effectcraft-lite sheet OUT.mp4 /tmp/s.png 8` prints the time of each frame per
 row; `look OUT.mp4 0.2 2` gives colours at those times.

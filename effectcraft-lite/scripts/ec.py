@@ -8,6 +8,7 @@ Run with no arguments for help. Standard library only; lite.py sits next to this
 """
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -21,8 +22,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
-                  fail, fmt, out_path, parse_step, plan_lines, png_alpha, read_plan_text, report, resolve,
-                  settings, sheet)
+                  fail, fmt, out_path, parse_step, plan_lines, png_alpha, read_plan_text, refuse_existing, report,
+                  resolve, settings, sheet)
 
 APP = App("ai.storyteller.effectcraft", "effectcraft-cli")
 STATE = Path(os.environ.get("EFFECTCRAFT_LITE_STATE") or Path.home() / ".cache" / "effectcraft-lite")
@@ -34,6 +35,8 @@ MEDIA = {"image": (".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif", ".tiff", ".
 # Sensible tops for effect settings whose slider range is misleading (others: twice the slider's top).
 USUAL = {("Glow", "intensity"): (0, 2), ("Glow", "radius"): (0, 200), ("Gaussian Blur", "blurriness"): (0, 100),
          ("Directional Blur", "length"): (0, 200)}
+CAP_MID = 0.36   # a capital's middle is this x size above the baseline (Inter)
+LEADING = 1.2    # line spacing, x size
 TEMPLATE_ANCHOR = {"lower-third": "bottom-left"}  # what a template's scale= grows from (else the middle)
 # Seconds each text animation takes at speed=1 (measured on EffectCraft 0.26.0); jitter runs all the time.
 ANIMATE_SECONDS = {"typewriter": 2.0, "fadeUpCharacters": 1.5, "bounceInWords": 1.5, "trackingIn": 1.6,
@@ -45,6 +48,12 @@ GRID = {"top-left": (0, 0), "top": (1, 0), "top-right": (2, 0), "left": (0, 1), 
         "center": (1, 1), "right": (2, 1), "bottom-left": (0, 2), "bottom": (1, 2), "bottom-right": (2, 2)}
 OFF = ("off-left", "off-right", "off-top", "off-bottom")
 SHAPES = ("rect", "rounded", "ellipse", "star", "polygon")
+SHAPE_ALIASES = {"circle": "ellipse", "oval": "ellipse", "square": "rect", "rectangle": "rect", "box": "rect",
+                 "roundrect": "rounded", "rounded-rect": "rounded", "pill": "rounded"}
+# Effects people mean most often: did-you-mean looks here first.
+COMMON_FX = ("Gaussian Blur", "Glow", "Fill", "Drop Shadow", "Directional Blur", "Radial Blur", "Fast Box Blur",
+             "Tint", "Hue/Saturation", "Brightness & Contrast", "Curves", "Levels", "Vignette", "Noise",
+             "Turbulent Displace", "Wave Warp", "Stroke", "Gradient Ramp", "Venetian Blinds", "Linear Wipe")
 EASES = ("smooth", "linear", "in", "out", "hold")
 BLENDS = ("Normal", "Multiply", "Screen", "Add", "Overlay", "SoftLight", "HardLight", "Darken", "Lighten",
           "Difference", "ColorDodge", "ColorBurn")
@@ -58,7 +67,7 @@ USAGE = {
                 "(IDs and controls: effectcraft-lite templates)",
     "text": "text WORDS [at=0] [for=] [size=] [color=#ffffff] [font=] [where=middle|top|...|X,Y] "
             "[animate=typewriter|fade-up|bounce|tracking|scramble|blur|jitter|drop] [speed=1] [outline=#000000] "
-            "[shadow=true] [glow=true|#66ccff] [name=]",
+            "[bold=true] [shadow=true] [glow=true|#66ccff] [on=SHAPE] [with=LAYER] [name=]",
     "shape": "shape rect|rounded|ellipse|star|polygon [size=WxH] [color=#ffffff] [where=] [outline=#] "
              "[width=4] [opacity=100] [at=] [for=] [name=]",
     "solid": "solid #RRGGBB [opacity=100] [at=] [for=] [name=]",
@@ -73,6 +82,8 @@ USAGE = {
               "(drifts; the whole time unless at=/for= are given)",
     "shake": "shake LAYER [at=] [for=0.4] [amount=H/40] [speed=18]   (a quick camera-shake jolt)",
     "slam": "slam LAYER [at=] [for=0.35] [from=400]   (crashes in from big, overshoots, settles)",
+    "pulse": "pulse LAYER [amount=10] [speed=1] [at=] [for=]   (grows by amount% and back, speed times a "
+             "second, to the end unless for=; layers made with on=/with= it pulse too)",
     "effect": "effect NAME [on=LAYER] [at=] [for=] SETTING=VALUE|FROM-TO ...   (effectcraft-lite effects NAME)",
     "blend": "blend LAYER " + "|".join(BLENDS),
     "transparent": "transparent   (no background: OUT must be .mov, .webm, .png or a folder)",
@@ -83,7 +94,7 @@ HELP = """effectcraft-lite: motion graphics with EffectCraft (ArtCraft's After E
 
   make PLAN OUT          build the PLAN (a file, or the lines in quotes) and save OUT: .mp4 .mov .webm
                          .gif, .png (one frame: add a still SECONDS line), a folder (PNG frames), or .ecproj
-  check PLAN             report every mistake in a PLAN without running it
+  check PLAN [OUT]       report every mistake in a PLAN (and OUT's name) without running it
   info FILE              size, length and frame rate of a video, picture or .ecproj (and how see-through)
   look FILE SECONDS...   describe frames: brightness, average colour, 3x3 colour grid, % see-through
   frame FILE SECONDS OUT.png   save one frame as a picture
@@ -98,10 +109,14 @@ HELP = """effectcraft-lite: motion graphics with EffectCraft (ArtCraft's After E
   do ID [key=value ...]  run one command in the open app
   save OUT               render or save what the open app has (as make's OUT)
   quit                   close the app that start opened
+  --replace              (with make, frame, sheet, save) replace an OUT that already exists; inputs never
 
 Plan lines (one per line; # comments ok; later lines draw on top):
   comp 1080x1920 seconds=6 background=#101830
   text BIG SALE at=0.5 for=4 size=160 animate=bounce glow=true
+  shape rounded size=300x90 color=#ff0000 where=top-right name=badge
+  text LIVE size=50 on=badge
+  pulse badge amount=8
   shape rect size=900x12 color=#ff3366 where=bottom name=bar
   move bar from=off-left to=bottom at=0.3 for=0.8
   image ~/Pictures/logo.png size=30 where=top
@@ -174,6 +189,24 @@ def key_of(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", str(name).lower())
 
 
+def effect_guess(name: str) -> str:
+    """'; did you mean "Gaussian Blur"?' for a misspelt effect: common effects first, then by prefix,
+    then by the closest word of a name ("Blurr" -> the Blur effects), then by spelling."""
+    names = list(catalog()["effects"])
+    low = name.lower().strip()
+    common = [n for n in COMMON_FX if n in catalog()["effects"]]
+    pick = [n for n in common + names if n.lower().startswith(low)]
+    if not pick:
+        words = {w for n in names for w in re.split(r"[\s/&-]+", n.lower()) if w}
+        close = difflib.get_close_matches(low, words, n=3, cutoff=0.75)
+        pick = [n for n in common + names if any(w in close for w in re.split(r"[\s/&-]+", n.lower()))]
+    if not pick:
+        pick = difflib.get_close_matches(name, common, n=1, cutoff=0.7) or \
+            difflib.get_close_matches(name, names, n=1, cutoff=0.6)
+    seen = list(dict.fromkeys(pick))[:3]
+    return "; did you mean " + " or ".join(f'"{n}"' for n in seen) + "?" if seen else ""
+
+
 def find_effect(name: str) -> str | None:
     fx = catalog()["effects"]
     low = name.lower().strip()
@@ -236,9 +269,16 @@ class Plan:
             self.chk.add(where, f'there is already a layer named "{name}": give this one another name=')
         return name
 
+    def past_end(self, where, t):
+        total = self.comp["seconds"]
+        if total and t is not None and t >= total:
+            self.chk.add(where, f"at={fmt(t)} is past the end of the {fmt(total)} s video; "
+                                f"use a smaller at= or a longer seconds= on the first line")
+
     def timing(self, where, opts, name):
         """at= / for= -> the layer's start and end (comp seconds)."""
         at = self.chk.number(opts, "at", where, 0, low=0)
+        self.past_end(where, at)
         dur = self.chk.number(opts, "for", where, None, low=0.04)
         return at or 0, (at or 0) + dur if dur else None
 
@@ -248,7 +288,11 @@ class Plan:
         if value is None:
             value = "middle"
         xy = pair(value)
+        lines = max(1, round(h / size)) if kind == "text" and size else 1
+        lift = (lines - 1) * size * LEADING / 2  # the first baseline sits higher in a block of lines
         if xy:
+            if kind == "text":  # X,Y is the middle of the text, as for every other layer
+                return [xy[0], xy[1] + size * CAP_MID - lift], None
             return xy, None
         v = str(value).lower()
         if v in OFF:
@@ -265,7 +309,7 @@ class Plan:
         mx, my = W * 0.06, H * 0.08
         if kind == "text":
             x = [mx, W / 2, W - mx][gx]
-            y = [my + size * 0.8, H / 2 + size * 0.35, H - my][gy]
+            y = [my + size * 0.8, H / 2 + size * CAP_MID - lift, H - my - 2 * lift][gy]
             return [x, y], ["left", "center", "right"][gx]
         x = [mx + w / 2, W / 2, W - mx - w / 2][gx]
         y = [my + h / 2, H / 2, H - my - h / 2][gy]
@@ -293,6 +337,8 @@ class Plan:
 
     def anim_times(self, where, opts, lay, default_for=1.0):
         at = self.chk.number(opts, "at", where, lay["start"] if lay else 0, low=0)
+        if "at" in opts:
+            self.past_end(where, at)
         dur = self.chk.number(opts, "for", where, default_for, low=0.02)
         ease = self.chk.choice(opts, "ease", where, EASES, "smooth")
         return at, (at or 0) + (dur or default_for), ease
@@ -353,6 +399,9 @@ class Plan:
             if comp_lines:
                 c = comp_lines[0]
                 self.comp_line(c[0], c[2], c[3])
+            else:
+                self.notes.append(f"note: no comp line, so the picture is {self.comp['w']}x{self.comp['h']} at "
+                                  f"{fmt(self.comp['fps'])} fps; start the plan with e.g. comp 1080x1920 seconds=5")
         self.prepare()
         ends = []
         for where, word, arg, opts, line in self.items:
@@ -368,13 +417,26 @@ class Plan:
             fn(where, arg, opts, line)
         for lay in self.layers.values():
             ends.append(lay["end"] or lay["start"])
+        videos = [lay["clip_end"] for lay in self.layers.values() if lay["kind"] == "video" and not lay["extend"]]
+        others = [lay["end"] for lay in self.layers.values() if lay["kind"] != "video" and lay["end"]]
         if not self.template:
             secs = self.comp["seconds"] or max([5.0] + [e + 0.5 for e in ends if e])
+            if videos and not self.comp["seconds"] and max(videos) >= max(others + [0]):
+                secs = max(videos)  # no seconds=: as long as the video, not padded out with black
             bg = self.comp["background"]
             self.steps.insert(0, {"_where": "comp", "command": "comp.new", "params": {
                 "name": "Main", "width": self.comp["w"], "height": self.comp["h"], "frameRate": self.comp["fps"],
                 "duration": secs, "background": bg}})
         total = self.comp["seconds"] or (self.steps[0]["params"].get("duration") if self.steps else 5)
+        for name, lay in self.layers.items():
+            if lay["kind"] != "video":
+                continue
+            if lay["extend"]:
+                self.add("comp", "layer.timing", layers=[name], **{"in": lay["start"], "out": lay["end"] or total})
+            elif lay["clip_end"] < (lay["end"] or total) - 0.05 or lay["clip_end"] < total - 0.05:
+                self.notes.append(f"note: {name} ends at {fmt(lay['clip_end'])} s but the video lasts {fmt(total)} s"
+                                  f", so the rest is {'the background' if self.transparent else 'black'}: add loop=true "
+                                  f"(repeat it) or hold=true (freeze its last frame) to its line, or a shorter seconds=")
         for name, lay in self.layers.items():
             end = lay["end"]
             if lay["kind"] in ("text", "image", "shape") and end and end < total - 0.1 and not any(
@@ -463,7 +525,7 @@ class Plan:
     # -- words that make layers
     def w_text(self, where, arg, opts, line):
         self.chk.keys(opts, ("at", "for", "size", "color", "font", "where", "animate", "speed", "outline", "shadow",
-                             "glow", "name", "opacity"), where, USAGE["text"])
+                             "glow", "name", "opacity", "on", "with", "blend", "bold"), where, USAGE["text"])
         words = arg.strip().strip('"').replace("\\n", "\n")
         if not words:
             self.chk.add(where, f"what text? usage: {USAGE['text']}")
@@ -473,6 +535,9 @@ class Plan:
         size = self.chk.number(opts, "size", where, round(H / 10), low=4, high=2000)
         longest = max(len(ln) for ln in words.split("\n"))
         em = 0.68 if sum(c.isupper() for c in words) > sum(c.islower() for c in words) else 0.56  # measured, Inter
+        bold = "bold" in opts and self.chk.flag(opts, "bold", where)
+        if bold:
+            em *= 1.08
         if size and em * size * longest > 0.92 * W:
             smaller = max(4, int(0.92 * W / (em * longest)))
             if "size" in opts:
@@ -487,16 +552,19 @@ class Plan:
             font = None
         start, end = self.timing(where, opts, name)
         lines = words.count("\n") + 1
-        pos, justify = self.place(where, opts.get("where"), "text", em * size * longest, size * lines, size)
+        pos, justify = self.place(where, self.on_where(where, opts), "text", em * size * longest, size * lines, size)
         params = {"text": words, "name": name, "size": size, "fill": color, "position": pos,
                   "justify": justify or "center"}
         if font:
             params["font"] = font
+        if bold:
+            params["style"] = "Bold"
         if "outline" in opts and (oc := self.chk.color(opts, "outline", where)):
             params.update(stroke=oc, applyStroke=True, strokeWidth=max(1, round(size / 24)))
         self.add(where, "layer.newText", **params)
         self.layers[name] = {"kind": "text", "w": em * size * longest, "h": size * lines, "start": start,
-                             "end": end, "fx": 0, "size": size}
+                             "end": end, "fx": 0, "size": size,
+                             "pos": [pos[0], pos[1] - size * CAP_MID + (lines - 1) * size * LEADING / 2]}
         self.after_layer(where, name, opts, start, end)
         if "animate" in opts:
             a = opts["animate"]
@@ -519,8 +587,21 @@ class Plan:
         elif "speed" in opts:
             self.chk.add(where, "speed= sets how fast animate= plays; add animate=NAME or leave out speed=")
 
+    def on_where(self, where, opts):
+        """on=LAYER: centred on that layer (and moving with it, see after_layer); else where=."""
+        if "on" not in opts:
+            return opts.get("where")
+        if "where" in opts:
+            self.chk.add(where, "give on= or where=, not both")
+        other = self.layer(where, str(opts["on"]))
+        return ",".join(fmt(v) for v in other["pos"]) if other and other.get("pos") else opts.get("where")
+
     def after_layer(self, where, name, opts, start, end):
         """Timing, opacity, shadow and glow: shared by every layer word."""
+        parent = opts.get("with") or opts.get("on")
+        if parent is not None and self.layer(where, str(parent)):
+            # moves, scales, spins and pulses with that layer from now on
+            self.add(where, "layer.setParent", layers=[name], parent=str(parent), compensate=True)
         if start or end:
             self.add(where, "layer.timing", layers=[name], start=start)
             t = {"in": start}
@@ -566,8 +647,9 @@ class Plan:
 
     def w_shape(self, where, arg, opts, line):
         self.chk.keys(opts, ("size", "color", "where", "outline", "width", "opacity", "at", "for", "name", "shadow",
-                             "glow", "blend"), where, USAGE["shape"])
+                             "glow", "blend", "with", "on"), where, USAGE["shape"])
         kind = arg.strip().lower() or "rect"
+        kind = SHAPE_ALIASES.get(kind, kind)
         if kind not in SHAPES:
             self.chk.add(where, f'shape must be one of: {", ".join(SHAPES)} (not "{kind}"){did_you_mean(kind, SHAPES)}')
             return
@@ -578,13 +660,14 @@ class Plan:
             self.chk.add(where, f"size must be WxH in pixels (e.g. size=600x80) or one number, not {opts.get('size')}")
             wh = [side, side]
         start, end = self.timing(where, opts, name)
-        pos, _ = self.place(where, opts.get("where"), "shape", wh[0], wh[1])
+        pos, _ = self.place(where, self.on_where(where, opts), "shape", wh[0], wh[1])
         params = {"kind": kind, "name": name, "size": wh, "fill": self.chk.color(opts, "color", where, "#ffffff"),
                   "position": pos}
         if "outline" in opts and (oc := self.chk.color(opts, "outline", where)):
             params.update(stroke=oc, strokeWidth=self.chk.number(opts, "width", where, 4, low=0.5, high=500))
         self.add(where, "layer.newShape", **params)
-        self.layers[name] = {"kind": "shape", "w": wh[0], "h": wh[1], "start": start, "end": end, "fx": 0}
+        self.layers[name] = {"kind": "shape", "w": wh[0], "h": wh[1], "start": start, "end": end, "fx": 0,
+                             "pos": pos}
         self.after_layer(where, name, opts, start, end)
 
     def w_solid(self, where, arg, opts, line):
@@ -601,8 +684,8 @@ class Plan:
         self.after_layer(where, name, opts, start, end)
 
     def media_layer(self, kind, where, arg, opts):
-        self.chk.keys(opts, ("size", "where", "opacity", "at", "for", "name", "shadow", "glow", "blend", "under"),
-                      where, USAGE[kind])
+        self.chk.keys(opts, ("size", "where", "opacity", "at", "for", "name", "shadow", "glow", "blend", "under",
+                             "with", "on") + (("loop", "hold") if kind == "video" else ()), where, USAGE[kind])
         under = self.chk.flag(opts, "under", where, kind == "video" and self.template is not None)
         try:
             p = str(resolve(arg.strip('"'), self.base, kind))
@@ -625,7 +708,7 @@ class Plan:
                 100 * W * (pct or 40) / 100 / sw
         w, h = sw * scale / 100, sh * scale / 100
         start, end = self.timing(where, opts, name)
-        pos, _ = self.place(where, opts.get("where"), kind, w, h)
+        pos, _ = self.place(where, self.on_where(where, opts), kind, w, h)
         item = Path(p).name
         params = {"item": item, "time": start, "position": pos}
         if end:
@@ -638,9 +721,22 @@ class Plan:
         self.add(where, "layer.addItem", **params)
         self.steps[-1]["_rename"] = name
         self.add(where, "layer.setTransform", layers=[name], prop="scale", value=[scale, scale])
-        if kind == "video" and not end:
-            end = start + (info["seconds"] or 0)
-        self.layers[name] = {"kind": kind, "w": w, "h": h, "start": start, "end": end, "fx": 0, "scale": scale}
+        extend = None
+        if kind == "video":
+            loop, hold = (self.chk.flag(opts, k, where, False) for k in ("loop", "hold"))
+            if loop and hold:
+                self.chk.add(where, "loop=true or hold=true, not both")
+            extend = "loop" if loop else "hold" if hold else None
+            if extend:
+                # time remapping: holds the last frame past the clip's end; loopOut repeats it
+                self.add(where, "layer.enableTimeRemap", layers=[name], value=True)
+                if extend == "loop":
+                    self.add(where, "prop.setExpression", layer=name, path="timeRemap",
+                             expression='loopOut("cycle")')
+            elif not end:
+                end = start + (info["seconds"] or 0)
+        self.layers[name] = {"kind": kind, "w": w, "h": h, "start": start, "end": end, "fx": 0, "scale": scale,
+                             "pos": pos, "extend": extend, "clip_end": start + (info.get("seconds") or 0)}
         self.after_layer(where, name, {k: v for k, v in opts.items() if k not in ("at", "for", "under")}, 0, None)
 
     def w_image(self, where, arg, opts, line):
@@ -668,6 +764,11 @@ class Plan:
             self.chk.add(where, f"move needs to= ; usage: {USAGE['move']}")
             return
         t0, t1, ease = self.anim_times(where, opts, lay)
+        if str(opts.get("from", "")).lower() in ("left", "right", "top", "bottom"):
+            side = str(opts["from"]).lower()
+            self.chk.add(where, f'from={side} starts inside the picture; did you mean from=off-{side} '
+                                f'(slides in from outside)? To start at that edge inside, use X,Y')
+            return
         a, _ = self.place(where, opts.get("from", "middle"), lay["kind"], lay["w"], lay["h"], lay.get("size", 0))
         b, _ = self.place(where, opts["to"], lay["kind"], lay["w"], lay["h"], lay.get("size", 0))
         self.key(where, name, "transform/position", a, b, t0, t1, ease)
@@ -724,6 +825,8 @@ class Plan:
         expr = f"wiggle({fmt(speed)},{fmt(amount)})"
         if "at" in opts or "for" in opts or default_for:
             t0 = self.chk.number(opts, "at", where, lay["start"], low=0) or 0
+            if "at" in opts:
+                self.past_end(where, t0)
             t1 = t0 + (self.chk.number(opts, "for", where, default_for or 1, low=0.02) or 1)
             expr = f"(time >= {fmt(t0)} && time < {fmt(t1)}) ? {expr} : value"
         self.add(where, "prop.setExpression", layer=name, path=f"transform/{what}", expression=expr)
@@ -746,6 +849,25 @@ class Plan:
         speed = self.chk.number(opts, "speed", where, 18, low=0.1, high=60) or 18
         self.wiggle_expr(where, name, lay, opts, speed, amount, default_for=0.4)
 
+    def w_pulse(self, where, arg, opts, line):
+        """A repeating heartbeat in size: 100% up to 100+amount% and back, speed times a second."""
+        self.chk.keys(opts, ("amount", "speed", "at", "for"), where, USAGE["pulse"])
+        name, lay, _ = self.target(where, arg, USAGE["pulse"])
+        if not lay:
+            return
+        amount = self.chk.number(opts, "amount", where, 10, low=1, high=200) or 10
+        speed = self.chk.number(opts, "speed", where, 1, low=0.05, high=20) or 1
+        t0 = self.chk.number(opts, "at", where, lay["start"], low=0) or 0
+        if "at" in opts:
+            self.past_end(where, t0)
+        beat = f"value * (1 + {fmt(amount / 100)} * (0.5 - 0.5 * Math.cos((time - {fmt(t0)}) * {fmt(2 * speed)} * Math.PI)))"
+        if "for" in opts:
+            t1 = t0 + (self.chk.number(opts, "for", where, 1, low=0.05) or 1)
+            expr = f"(time >= {fmt(t0)} && time < {fmt(t1)}) ? {beat} : value"
+        else:
+            expr = f"time >= {fmt(t0)} ? {beat} : value"
+        self.add(where, "prop.setExpression", layer=name, path="transform/scale", expression=expr)
+
     def w_slam(self, where, arg, opts, line):
         """Big to normal size fast, a small overshoot below, then settle: an impact."""
         self.chk.keys(opts, ("at", "for", "from"), where, USAGE["slam"])
@@ -753,6 +875,7 @@ class Plan:
         if not lay:
             return
         t0 = self.chk.number(opts, "at", where, lay["start"], low=0) or 0
+        self.past_end(where, t0)
         dur = self.chk.number(opts, "for", where, 0.35, low=0.05, high=5) or 0.35
         big = self.chk.number(opts, "from", where, 400, low=101, high=5000) or 400
         base = lay.get("scale", 100) / 100
@@ -776,7 +899,7 @@ class Plan:
             self.chk.add(where, f"which effect? usage: {USAGE['effect']}")
             return
         if not fx_name:
-            self.chk.add(where, f'no effect "{arg}"{did_you_mean(arg, catalog()["effects"])}; '
+            self.chk.add(where, f'no effect "{arg}"{effect_guess(arg)}; '
                                 f"look it up with: effectcraft-lite effects WORD")
             return
         on = opts.get("on") or (list(self.layers)[-1] if self.layers else None)
@@ -793,6 +916,7 @@ class Plan:
         by_key = {key_of(p["id"]): p for p in params.values()} | {key_of(p["name"]): p for p in params.values()}
         t0 = self.chk.number(opts, "at", where, lay["start"], low=0) or 0
         t1 = t0 + (self.chk.number(opts, "for", where, 1, low=0.02) or 1)
+        self.past_end(where, t0)
         for k, v in opts.items():
             if k in ("on", "at", "for"):
                 continue
@@ -808,6 +932,10 @@ class Plan:
                 self.key(where, str(on), f"{path}/{p['id']}", val[0], val[1], t0, t1, "smooth")
             else:
                 self.add(where, "prop.set", layer=str(on), path=f"{path}/{p['id']}", value=val)
+        if "repeatEdge" in params and lay["kind"] in ("video", "image", "solid") and \
+                not any(key_of(k) == key_of("repeatEdge") for k in opts):
+            # a blurred full-frame video otherwise fades to black at its edges
+            self.add(where, "prop.set", layer=str(on), path=f"{path}/repeatEdge", value=True)
 
     def effect_value(self, where, fx, p, v):
         t, label = p["type"], f'{fx} {p["id"]}'
@@ -877,6 +1005,10 @@ class Plan:
         s = parse_step(where, line.partition(" ")[2], self.chk)
         if not s:
             return
+        if s["id"] not in schemas() and re.search(r"export|render|save|output|encode|write", s["id"], re.I):
+            self.chk.add(where, f'leave out "{s["id"]}": OUT\'s ending decides the format (.mp4, .mov, .webm, '
+                                f'.gif, .png, a folder or .ecproj), and make saves it')
+            return
         check_steps([s], schemas(), self.chk, refuse=REFUSE,
                     refuse_msg="OUT's ending decides how it is saved", lookup="effectcraft-lite commands WORD")
         self.steps.append({"_where": where, "command": s["id"], "params": s["params"]})
@@ -933,8 +1065,8 @@ def render(proj: Path, dst: Path, transparent: bool, still: float | None, comp_w
     ext = dst.suffix.lower()
     if dst.is_dir() or str(dst).endswith("/") or not ext:
         dst.mkdir(parents=True, exist_ok=True)
-        if any(dst.iterdir()):
-            fail(f"{dst} is not empty: PNG frames go into a new or empty folder")
+        for old in dst.glob("frame_*.png"):  # only with --replace (choose_out refused it otherwise)
+            old.unlink()
         args = ["--out", str(dst / "frame.png"), "--format", "png"] + (["--channels", "rgba"] if transparent else [])
         APP.cli("render", *args, str(proj))
         n = len(list(dst.glob("frame_*.png")))
@@ -958,22 +1090,37 @@ def render(proj: Path, dst: Path, transparent: bool, still: float | None, comp_w
     return f"saved {dst} ({dst.stat().st_size // 1024} KB)"
 
 
-def cmd_make(plan_arg: str, out: str, check_only=False) -> None:
-    plan = load_plan(plan_arg)
-    if check_only:
-        print(f"ok: {len(plan.steps)} step(s), nothing wrong found")
-        return
+def choose_out(plan: "Plan", out: str) -> tuple[Path, bool]:
+    """OUT checked before anything runs: never an input, inside home or /tmp, a known ending, see-through only
+    where it is kept, not an existing file unless --replace. Returns (path, is a folder of frames)."""
     inputs = [Path(p) for p in plan.media]
     seq = out.endswith("/") or Path(out).expanduser().is_dir() or not Path(out).suffix  # a folder: PNG frames
     if seq:
         dst = Path(out).expanduser().resolve()
+        if dst in inputs:
+            fail("OUT is one of the input files: pick a new name, inputs are never overwritten")
         if not any(r == dst or r in dst.parents for r in (Path.home(), Path("/tmp"))):
             fail(f"{dst} is outside your home folder and /tmp, where EffectCraft can't write")
+        if dst.is_dir() and any(p.name[:6] != "frame_" for p in dst.iterdir()):
+            fail(f"{dst} has other files in it: PNG frames go into a new or empty folder")
+        refuse_existing(dst)
     else:
         dst = out_path(out, inputs, OUT_KINDS)
     if plan.transparent and not seq and dst.suffix.lower() in (".mp4", ".gif"):
         fail(f"transparent can't be kept in {dst.suffix}: save as .mov (ProRes 4444), .webm, .png, "
              "or a folder of PNG frames (a name with no ending)")
+    return dst, seq
+
+
+def cmd_make(plan_arg: str, out: str, check_only=False) -> None:
+    plan = load_plan(plan_arg)
+    if check_only and not out:
+        print(f"ok: {len(plan.steps)} step(s), nothing wrong found (add OUT to check it too)")
+        return
+    dst, seq = choose_out(plan, out)
+    if check_only:
+        print(f"ok: {len(plan.steps)} step(s), nothing wrong found; {Path(dst).name} can be saved")
+        return
     if plan.still is not None and dst.suffix.lower() != ".png":
         print("note: still= only matters for a .png OUT")
     if plan.still is None and dst.suffix.lower() == ".png" and not seq:
@@ -1322,7 +1469,8 @@ def main(argv: list[str]) -> None:
     if len(args) < need[cmd]:
         fail(f"{cmd} needs {need[cmd]} argument(s); run effectcraft-lite with no arguments for help")
     try:
-        {"make": lambda: cmd_make(args[0], args[1]), "check": lambda: cmd_make(args[0], "", check_only=True),
+        {"make": lambda: cmd_make(args[0], args[1]),
+         "check": lambda: cmd_make(args[0], args[1] if len(args) > 1 else "", check_only=True),
          "info": lambda: cmd_info(args[0]), "look": lambda: cmd_look(args[0], args[1:]),
          "frame": lambda: cmd_frame(*args[:3]),
          "sheet": lambda: cmd_sheet(args[0], args[1], int(args[2]) if len(args) > 2 and args[2].isdigit() else 8),
