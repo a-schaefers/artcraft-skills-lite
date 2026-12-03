@@ -27,14 +27,25 @@ engine unreal
 ```
 Saved: planks_BaseColor.png planks_Normal.png planks_ORM.png planks_Height.png planks.sbs 
 
-mossy-grey cobblestone path:
+mossy castle wall for Godot (big squared stones in courses, moss in the mortar):
 ```
-material cobble cells=8 color=#7c7a70 color2=#5a6048 mortar=#3a3a2a bump=8
-size 1024
+material bricks rows=6 columns=3 width=0.08 bevel=0.3 variation=0.8 color=#7d786c color2=#5e5a50 mortar=#4a463e moss=0.4
+engine godot
+preview cube tiling=2
+```
+Saved: bricks_albedo.png bricks_normal.png bricks_orm.png bricks_height.png bricks.sbs preview.png 
+
+mossy cobblestone path for glTF (a floor: rounder stones, moss filling most gaps):
+```
+material cobble cells=6 color=#7d786c color2=#5e5a50 mortar=#3e3a32 moss=0.5 bump=8
 engine gltf
 preview plane tiling=2
 ```
 Saved: cobble_baseColor.png cobble_normal.png cobble_occlusionRoughnessMetallic.png cobble_height.png cobble.sbs preview.png 
+
+A wall wants larger, flatter stones laid in courses with more mortar (bricks with few rows
+and columns); a floor or path wants rounder stones (cobble, `bevel` 0.25 or more). `moss`
+0.2-0.4 keeps it to the gaps; 0.5 fills them and creeps onto stones; 1 covers most of it.
 
 sci-fi floor: riveted steel plates, a bit dirty:
 ```
@@ -71,7 +82,8 @@ A quick look before the full job (a 3D preview only, a few seconds):
 materialcraft-lite make "material hex columns=9 color=#2a6a5a" /tmp/try.png
 ```
 
-New colours for a package already made, without rebuilding (its inputs: `info PKG.sbs`):
+New colours for a package already made, without rebuilding (its inputs: `info PKG.sbs`;
+always a NEW folder, or NAME.png for just a preview):
 ```
-materialcraft-lite export ~/Textures/bricks/bricks.sbs ~/Textures/bricks-blue color=#3050a0 mortar=#e0e0e0
+materialcraft-lite export ~/Textures/bricks/bricks.sbs ~/Textures/bricks-blue color=#3050a0 color2=#203870 mortar=#e0e0e0
 ```

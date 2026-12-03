@@ -59,6 +59,7 @@ class Headless(unittest.TestCase):
         for cmd in ("make", "check", "materials", "look", "tiles", "export", "info", "nodes", "commands", "params",
                     "start", "show", "do", "snap", "quit"):
             self.assertIn(f"  {cmd}", out)
+        self.assertIn("--replace", out)
 
     def test_bricks_make_every_map_in_the_brick_colour(self):
         out = self.tmp / "b"
@@ -86,9 +87,9 @@ class Headless(unittest.TestCase):
         for name in MATERIALS:
             out = self.tmp / name
             self.make(f"material {name}\nsize 128", out)
-            for m in ("basecolor", "height", "normal"):
-                t = mc("tiles", out / f"{name}_{m}.png")
-                self.assertIn("tiles: yes", t.stdout, f"{name} {m}: {t.stdout}")
+            t = mc("tiles", out)  # every map in the folder
+            self.assertEqual(t.stdout.count(": tiles ("), 6, t.stdout)
+            self.assertIn("tiles: yes", t.stdout, f"{name}: {t.stdout}")
 
     def test_engines_pack_and_name_the_maps(self):
         g, u, un = self.tmp / "g", self.tmp / "u", self.tmp / "un"
@@ -113,18 +114,20 @@ class Headless(unittest.TestCase):
 
     def test_every_mistake_is_reported_before_running(self):
         out = self.tmp / "x"
-        r = mc("make", "material brick rows=8.5 colour=#a04a30 mortar=red roughness=2\nsize 1000\nformat tif\n"
+        r = mc("make", "material brick rows=8.5 colour=#a04a30 mortar=red roughness=2 shininess=0.3\nsize 1000\n"
+                       "format bmp\n"
                        "engine godott\npreview ballz\nstep graph.node.add def=blur parms={}\nstep file.export dir=/tmp/x\n"
                        "wobble 3", out)
         self.assertEqual(r.returncode, 1)
-        self.assertIn("FAILED: 11 problem(s)", r.stdout)
-        for text in ('did you mean "color"', "roughness must be from 0 to 1", "rows must be a whole number",
+        self.assertIn("FAILED: 12 problem(s)", r.stdout)
+        for text in ('did you mean "color"', 'no setting "shininess"; did you mean "roughness"', "roughness must be from 0 to 1", "rows must be a whole number",
                      "mortar must look like #a04a30", "size must be 128, 256", 'format must be one of',
                      'did you mean "godot"', 'did you mean "ball"', 'did you mean "params"',
                      'leave out "file.export"', '"wobble" is not a plan word', "nothing was saved"):
             self.assertIn(text, r.stdout)
         self.assertFalse(out.exists())
         self.assertIn("no material line", mc("check", "size 512").stdout)
+        self.assertIn('moss is for bricks, cobble, ground', mc("check", "material planks moss=0.5").stdout)
 
     def test_a_failing_step_names_its_line(self):
         r = mc("make", "material bricks\nsize 128\nstep graph.node.param id=999 param=color value=#00ff00",
@@ -147,6 +150,7 @@ class Headless(unittest.TestCase):
         self.assertIn("inputs (export PKG OUT name=value): color, color2, mortar", info)
         r = mc("export", pkg, self.tmp / "blue", "color=#2040c0")
         self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertRegex(r.stdout, r"bricks_basecolor.png  \(\d+ KB\)")
         red, green, blue = mean(self.tmp / "blue" / "bricks_basecolor.png")
         self.assertGreater(blue, red + 40)
         self.assertIn('did you mean "color"', mc("export", pkg, self.tmp / "x", "colour=#2040c0").stdout)
@@ -160,9 +164,46 @@ class Headless(unittest.TestCase):
         self.assertIn("can't save .jpg", mc("make", "material bricks", self.tmp / "x.jpg").stdout)
         self.assertIn("outside your home folder", mc("make", "material bricks", "/var/tmp/mc-x").stdout)
 
+    def test_existing_outputs_are_refused_unless_replace(self):
+        out, pkg = self.tmp / "o", self.tmp / "o" / "bricks.sbs"
+        self.make("material bricks\nsize 128", out)
+        before = digest(pkg)
+        r = mc("make", "material bricks color=#2040c0\nsize 128", out)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("already exists: pick a new name (or add --replace", r.stdout)
+        r = mc("export", pkg, out, "color=#2040c0")
+        self.assertIn("inputs are never overwritten", r.stdout)
+        self.assertEqual(mc("export", pkg, self.tmp / "e", "color=#2040c0").returncode, 0)
+        self.assertIn("already exists", mc("export", pkg, self.tmp / "e", "color=#20c040").stdout)
+        r = mc("export", pkg, self.tmp / "e", "color=#20c040", "--replace")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        red, green, blue = mean(self.tmp / "e" / "bricks_basecolor.png")
+        self.assertGreater(green, blue + 40)  # replaced by the second export
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["e", "o"])  # no staging folder left
+        self.assertEqual(digest(pkg), before)  # the input is never touched
+
+    def test_moss_greens_the_gaps(self):
+        a, b = self.tmp / "a", self.tmp / "b"
+        self.make("material cobble mortar=#3e3a32\nsize 128", a)
+        r = self.make("material cobble mortar=#3e3a32 moss=0.5\nsize 128", b)
+        ra, ga, ba = mean(a / "cobble_basecolor.png")
+        rb, gb, bb = mean(b / "cobble_basecolor.png")
+        self.assertGreater(gb - rb, ga - ra + 10)  # greener
+        self.assertGreater(mean(b / "cobble_roughness.png")[0], mean(a / "cobble_roughness.png")[0])  # moss is matte
+        self.assertIn("moss_color", mc("info", b / "cobble.sbs").stdout)
+        self.assertIn("tiles: yes", mc("tiles", b).stdout)
+
+    def test_packed_maps_preview_like_separate_ones(self):
+        plain, packed = self.tmp / "n.png", self.tmp / "g.png"
+        self.make("material cobble color=#9aa888 color2=#7a9068\nsize 128\npreview plane", plain)
+        self.make("material cobble color=#9aa888 color2=#7a9068\nsize 128\nengine godot\npreview plane", packed)
+        for a, b in zip(mean(plain), mean(packed)):  # without preview_* outputs it rendered glossy, near white
+            self.assertAlmostEqual(a, b, delta=3)
+
     def test_lookups(self):
         self.assertIn("bricks    running-bond brick wall", mc("materials").stdout)
         self.assertIn("mortar=#b8b0a0", mc("materials", "brick").stdout)
+        self.assertIn("rivets=true", mc("materials", "plates").stdout)
         self.assertIn("pixel_processor", mc("nodes", "pixel").stdout)
         self.assertIn("graph.node.add", mc("params", "graph.node.add").stdout)
         self.assertIn('did you mean "graph.exposed.set"', mc("params", "graph.exposed.st").stdout)

@@ -24,12 +24,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, fail, fmt,  # noqa: E402
-                  parse_step, plan_lines, read_plan_text, report, resolve, settings)
+                  parse_step, plan_lines, read_plan_text, refuse_existing, report, resolve, settings)
 
 APP = App("ai.storyteller.materialcraft", "materialcraft-cli")
 STATE = Path(os.environ.get("MATERIALCRAFT_LITE_STATE") or Path.home() / ".cache" / "materialcraft-lite")
 LIVE_PORT = 47631
-FORMATS = ("png", "tga", "jpg", "exr", "webp", "bmp", "hdr")
+FORMATS = ("png", "tga", "jpg", "exr", "webp")
 SCENES = ("material_ball", "sphere", "cube", "rounded_cube", "plane", "cylinder", "torus")
 SCENE_WORDS = {"ball": "material_ball", "rounded-cube": "rounded_cube", **{s: s for s in SCENES}}
 SCENE_NAMES = ("ball", "cube", "rounded-cube", "sphere", "plane", "cylinder", "torus")
@@ -240,9 +240,10 @@ def pat_planks(f, x, y, s):
     warp = fbm(x, y, 2, 3, s["seed"] + 2, stretch=2)
     rings = absf(sin((y * rows * s["grain"] + warp * 3 + cell * 7) * math.pi))  # whole rings per board
     fibre = fbm(x, y, 16, 2, s["seed"] + 4, stretch=8)
-    grain = clamp(rings * 0.7 + fibre * 0.5 - 0.1)
-    height = edge * (0.85 + 0.1 * grain)
-    tone = clamp(cell * s["variation"] * 0.6 + grain * 0.6)
+    lines = smoothstep(0.55, 0.95, rings)  # thin dark late-wood lines between wide light bands
+    grain = clamp(lines * 0.8 + (fibre - 0.5) * 0.6)
+    height = edge * (0.85 + 0.1 * (1 - grain))
+    tone = clamp(cell * s["variation"] * 0.45 + grain * 0.75)
     wear = clamp((1 - edge) * 0.6 + (fibre - 0.6) * 1.5)
     return height, tone, 1 - solid, wear
 
@@ -326,10 +327,14 @@ def pat_plates(f, x, y, s):
         dist = mn(sqrt(eu * eu + av * av), sqrt(ev * ev + au * au))
         rivet = 1 - smoothstep(r * 0.7, r, dist)
         height = mx(height, rivet * (0.85 + 0.15 * sqrt(clamp(1 - dist * (1 / r)))))
+        ring = smoothstep(r * 0.6, r, dist) * (1 - smoothstep(r, r * 1.8, dist))
     cell = hash2(col, wrap(row, rows), s["seed"])
     brush = fbm(x, y, 64, 3, s["seed"] + 2, stretch=32)
     tone = clamp(cell * s["variation"] + (brush - 0.5) * 0.6)
     wear = clamp((1 - edge) * 0.8 + (fbm(x, y, 6, 3, s["seed"] + 5) - 0.62) * 2.2)
+    if s["rivets"]:  # so they show in the colour too: dark (dirt) ring, heads in color2
+        tone = mx(tone, rivet)
+        wear = mx(wear, ring * 2.5)
     return height, tone, 1 - solid, wear
 
 
@@ -455,7 +460,7 @@ RECIPES = {
                "colors": ("#a87444", "#6a4024", "#2a1a10"), "rough": (0.6, 0.9),
                "settings": {"rows": I(6, 1, 32, "boards"), "columns": I(2, 1, 16, "board pieces per row"),
                             "width": N(0.04, 0, 0.5, "gap between boards, part of a board's width"),
-                            "grain": I(3, 1, 12, "grain lines across a board"),
+                            "grain": I(4, 1, 16, "dark grain lines across a board (more = finer)"),
                             "bevel": N(0.08, 0, 1, "rounded board edges")},
                "defaults": {"bump": 3.0, "variation": 0.6}},
     "cobble": {"fn": pat_cobble, "gap": "mortar", "about": "rounded cobblestones / stone paving",
@@ -519,6 +524,20 @@ ALIASES = {"brick": "bricks", "tile": "tiles", "wood": "planks", "floorboards": 
            "stripe": "stripes", "beach": "sand", "desert": "sand"}
 
 
+MOSSY = ("bricks", "cobble", "ground")
+MOSS = {"moss": N(0.0, 0, 1, "green growth in the gaps and low places (0 = none, 0.5 = gaps, 1 = most of it)"),
+        "moss_color": ("color", "#4a6326", None, None, "moss colour")}
+# words a model reaches for, mapped to the setting that does it (for did-you-mean)
+SYNONYMS = {"shininess": "roughness", "shiny": "roughness", "shine": "roughness", "gloss": "roughness", "glossiness": "roughness",
+            "smoothness": "roughness", "rough": "roughness", "matte": "roughness", "metal": "metallic",
+            "metalness": "metallic", "normal": "bump", "normal_strength": "bump", "strength": "bump",
+            "depth": "bump", "bumpiness": "bump", "height": "bump", "colour": "color", "colour2": "color2",
+            "base_color": "color", "basecolor": "color", "albedo": "color", "secondary": "color2",
+            "accent": "color2", "grime": "dirt_amount", "dirtiness": "dirt_amount", "wear": "dirt_amount",
+            "randomness": "variation", "random": "seed", "mossy": "moss", "moss_amount": "moss",
+            "moss_colour": "moss_color", "gap": "width", "gap_width": "width", "spacing": "width"}
+
+
 def recipe_keys(name: str) -> dict:
     r = RECIPES[name]
     keys = dict(r["settings"])
@@ -526,6 +545,8 @@ def recipe_keys(name: str) -> dict:
     keys[r["gap"]] = ("color", None, None, None, f"{r['gap']} colour")
     keys.update({k: v for k, v in COMMON.items() if k != "color"})
     keys[f"{r['gap']}_roughness"] = N(r["rough"][1], 0, 1, f"{r['gap']} roughness")
+    if name in MOSSY:
+        keys.update(MOSS)
     return keys
 
 
@@ -575,7 +596,10 @@ def parse_material(where, arg, opts, chk) -> dict | None:
     if "gap_color" in opts:
         opts[r["gap"]] = opts.pop("gap_color")
     for k in sorted(set(opts) - set(keys)):
-        chk.add(where, f'{name} has no setting "{k}"{did_you_mean(k, keys)}; it is: {usage(name)}')
+        hint = did_you_mean(SYNONYMS[k], keys) if SYNONYMS.get(k) in keys else did_you_mean(k, keys)
+        if not hint and k in ("moss", "moss_color", "mossy"):
+            hint = f"; moss is for {', '.join(MOSSY)}"
+        chk.add(where, f'{name} has no setting "{k}"{hint}; it is: {usage(name)}')
     s = {"_name": name}
     c1, c2, cg = r["colors"]
     defaults = {"color": c1, "color2": c2, r["gap"]: cg, "roughness": r["rough"][0], **r.get("defaults", {})}
@@ -738,35 +762,73 @@ def build_steps(spec: dict) -> tuple[list[dict], list[str]]:
     link("cg", "mix2", "foreground"), link("mix1", "mix2", "background"), link("gap", "mix2", "mask")
     add("base", "blend", {"mode": 0, "opacity": s["dirt_amount"]})
     link("cd", "base", "foreground"), link("mix2", "base", "background"), link("wear", "base", "mask")
+    color_out = "base"
+    if s.get("moss", 0) > 0:  # a second processor reads the height map: moss fills low places first
+        fm = Fn()
+        mx_, my_ = fm.pos()
+        h = fm.node("samplelum", [fm.node("get_float2", value={"t": "text", "v": "$pos"})], {"t": "int", "v": 0})
+        patch = fbm(mx_, my_, 6, 4, s["seed"] + 11)
+        fine = fbm(mx_, my_, 32, 3, s["seed"] + 12)
+        t = (1 - h) * 0.9 + (patch - 0.5) * 1.6 + (fine - 0.5) * 0.5 + s["moss"] * 1.4 - 1.25
+        mask = smoothstep(0.0, 0.2, t)
+        add("mossfn", "pixel_processor", {"color_mode": True, "function": {"t": "function", "v": fm.graph(
+            fm.vec4(clamp(mask), clamp(fine * 1.4 - 0.2), 0.0, 1.0))}}, src="height")
+        add("mossmask", "grayscale_conversion", {"red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 0.0}, src="mossfn")
+        add("mossshade", "grayscale_conversion", {"red": 0.0, "green": 1.0, "blue": 0.0, "alpha": 0.0},
+            src="mossfn")
+        mc = s["moss_color"]
+        dark = "#" + "".join(f"{int(int(mc[i:i + 2], 16) * 0.55):02x}" for i in (1, 3, 5))
+        add("cm", "uniform", {"color": mc, "color_mode": True})
+        add("cm2", "uniform", {"color": dark, "color_mode": True})
+        add("mosscol", "blend", {"mode": 0})
+        link("cm", "mosscol", "foreground"), link("cm2", "mosscol", "background"), link("mossshade", "mosscol", "mask")
+        add("mossy", "blend", {"mode": 0})
+        link("mosscol", "mossy", "foreground"), link("base", "mossy", "background"), link("mossmask", "mossy", "mask")
+        color_out = "mossy"
     add("r1", "uniform", {"color": grey(s["roughness"]), "color_mode": False})
     add("rg", "uniform", {"color": grey(s[f"{g}_roughness"]), "color_mode": False})
     add("rmix", "blend", {"mode": 0})
     link("rg", "rmix", "foreground"), link("r1", "rmix", "background"), link("gap", "rmix", "mask")
     add("rough", "blend", {"mode": 9, "opacity": 0.35})  # Overlay: the pattern's tone varies roughness a little
     link("tone", "rough", "foreground"), link("rmix", "rough", "background")
+    if color_out == "mossy":  # moss is matte
+        add("rm", "uniform", {"color": grey(0.95), "color_mode": False})
+        add("roughm", "blend", {"mode": 0})
+        link("rm", "roughm", "foreground"), link("rough", "roughm", "background"), link("mossmask", "roughm", "mask")
+        rough_out = "roughm"
+    else:
+        rough_out = "rough"
     add("metal", "uniform", {"color": grey(s["metallic"]), "color_mode": False})
     add("normal", "normal", {"intensity": s["bump"], "opengl": spec["engine"] != "unreal"}, src="height")
     add("ao", "levels", {"out_low": grey(0.35)}, src="height")
     maps = ENGINE_MAPS[spec["engine"]]
-    sources = {"basecolor": "base", "normal": "normal", "roughness": "rough", "metallic": "metal",
+    sources = {"basecolor": color_out, "normal": "normal", "roughness": rough_out, "metallic": "metal",
                "height": "height", "ao": "ao"}
     if "orm" in maps:  # R = AO, G = roughness, B = metallic
         add("orm1", "channels_shuffle", {"red": 0, "green": 4, "blue": 8, "alpha": 9})
-        link("ao", "orm1", "input1"), link("rough", "orm1", "input2")
+        link("ao", "orm1", "input1"), link(rough_out, "orm1", "input2")
         add("orm", "channels_shuffle", {"red": 0, "green": 1, "blue": 4, "alpha": 9})
         link("orm1", "orm", "input1"), link("metal", "orm", "input2")
         sources["orm"] = "orm"
     if "metalsmooth" in maps:  # Unity: metallic in RGB, smoothness (1 - roughness) in alpha
-        add("smooth", "levels", {"out_low": grey(1.0), "out_high": grey(0.0)}, src="rough")
+        add("smooth", "levels", {"out_low": grey(1.0), "out_high": grey(0.0)}, src=rough_out)
         add("ms", "channels_shuffle", {"red": 0, "green": 0, "blue": 0, "alpha": 4})
         link("metal", "ms", "input1"), link("smooth", "ms", "input2")
         sources["metalsmooth"] = "ms"
     for key, ident in maps.items():
         add("out_" + key, "output", {"identifier": ident, "usage": USAGES[key]})
         link(sources[key], "out_" + key)
+    # The 3D preview reads maps by usage and can't unpack ORM: without these it rendered packed
+    # materials glossy and washed out. Exports leave preview_* outputs out.
+    for key in ("roughness", "metallic", "ao"):
+        if key not in maps:
+            add("prev_" + key, "output", {"identifier": "preview_" + key, "usage": USAGES[key]})
+            link(sources[key], "prev_" + key)
     exposed = [("color", "c1", "color"), ("color2", "c2", "color"), (g, "cg", "color"), ("dirt", "cd", "color"),
                ("dirt_amount", "base", "opacity"), ("roughness", "r1", "color"), (f"{g}_roughness", "rg", "color"),
                ("metallic", "metal", "color"), ("bump", "normal", "intensity")]
+    if color_out == "mossy":
+        exposed.append(("moss_color", "cm", "color"))
     for name, node, param in exposed:
         steps.append({"id": "graph.exposed.add", "params": {"id": name, "bind": {"node": ids[node], "param": param}}})
     steps += [{"id": st["id"], "params": st["params"]} for st in spec["steps"]]
@@ -831,15 +893,48 @@ def build_package(spec: dict, work: Path) -> Path:
     return pkg
 
 
-def export_maps(pkg: Path, dst: Path, spec: dict, sets: list[str] = ()) -> list[Path]:
-    args = ["export", str(pkg), str(dst), "--format", spec["format"], "--size", str(spec["size"]),
-            "--pattern", "$(graph)_$(identifier)"]
-    if spec["format"] in ("png", "tga", "exr", "hdr"):
-        args += ["--depth", str(32 if spec["format"] in ("exr", "hdr") else spec["depth"])]
-    for kv in sets:
-        args += ["--set", kv]
-    out = APP.json(*args)
-    return [Path(p) for p in out.get("files", [])]
+def export_maps(pkg: Path, dst: Path, spec: dict, sets: dict | None = None, outputs: list | None = None) -> list[Path]:
+    """Cook and write the maps named in outputs (default: every output but the preview_* ones)."""
+    if outputs is None:
+        outputs = [o for o in output_names(pkg) if not o.startswith("preview_")]
+    # MaterialCraft won't write over a file, so export into a fresh folder beside dst and move the maps in
+    # (an existing dst got past refuse_existing only with --replace).
+    stage = Path(tempfile.mkdtemp(prefix=".mc-export-", dir=dst.parent))
+    p = {"dir": str(stage), "format": spec["format"], "size": spec["size"], "pattern": "$(graph)_$(identifier)",
+         "outputs": outputs}
+    if spec["format"] in ("png", "tga", "exr"):
+        p["depth"] = 32 if spec["format"] == "exr" else spec["depth"]
+    steps = [{"id": "graph.exposed.set", "params": {"id": k, "value": v}} for k, v in (sets or {}).items()]
+    steps.append({"id": "file.export", "params": p})
+    try:
+        job = stage / "export.json"
+        job.write_text(json.dumps({"open": str(pkg), "steps": steps}))
+        out = APP.cli("batch", str(job), ok_codes=(0, 1))
+        job.unlink()
+        try:
+            res = json.loads(out[:out.rindex("}") + 1])
+        except ValueError:
+            fail("MaterialCraft gave no result: " + out.strip()[-300:])
+        if res.get("failed"):
+            fail(f"MaterialCraft could not export: {res['failed'].get('error')}")
+        files = []
+        for f_ in (res["results"][-1] or {}).get("files", []):
+            os.replace(f_, dst / Path(f_).name)
+            files.append(dst / Path(f_).name)
+        return files
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def output_names(pkg: Path) -> list[str]:
+    nodes, _, _ = package_info(pkg)
+    names = []
+    for n in nodes:
+        ident = n.get("params", {}).get("identifier")
+        ident = ident.get("v") if isinstance(ident, dict) else ident
+        if n.get("def") == "output" and ident:
+            names.append(ident)
+    return names
 
 
 def render(pkg: Path, out: Path, preview: dict, sets: list[str] = ()) -> None:
@@ -871,8 +966,9 @@ HELP = """materialcraft-lite: tileable PBR materials for games with MaterialCraf
   check PLAN           report every mistake in a PLAN without running it
   materials [NAME]     list the materials (recipes), or one material's settings
   look FILE            describe a map or render: size, brightness, average colour, 3x3 colour grid
-  tiles FILE           check that a texture map repeats without a visible seam
-  export PKG.sbs OUT [name=value ...]   re-export a saved package with new inputs (colours, roughness...)
+  tiles FOLDER|FILE    check that every map in FOLDER (or one map) repeats without a visible seam
+  export PKG.sbs NEWFOLDER [name=value ...]   re-export a saved package with new inputs (color, color2...);
+                         NEWFOLDER.png -> a preview with those inputs
   info PKG.sbs         the package's nodes (ids for step lines) and its inputs
   nodes [WORD]         MaterialCraft's node library     commands [WORD]   its commands     params ID
   start [PKG.sbs]      open MaterialCraft with remote control (its own window)
@@ -885,6 +981,7 @@ Plan lines (one per line; # comments ok):
   material bricks rows=8 color=#a04a30 mortar=#c8c0b0 roughness=0.8
   size 1024          format png        engine godot        preview ball tiling=2
   step ID key=value  (any MaterialCraft command, after the material is built)
+An OUT that already exists is refused; add --replace to remake your own output.
 Exit status 0 on success, 1 on any problem (the message says what to do next)."""
 
 
@@ -899,6 +996,9 @@ def load_plan(arg: str) -> dict:
 def cmd_make(plan: str, out: str) -> None:
     spec = load_plan(plan)
     dst = Path(out).expanduser().resolve()
+    if os.path.isfile(Path(plan).expanduser()) and dst == Path(plan).expanduser().resolve():
+        fail("OUT is the plan file: pick a new name, inputs are never overwritten")
+    refuse_existing(dst)
     if not inside_sandbox(dst.parent if dst.suffix else dst):
         fail(f"{dst} is outside your home folder and /tmp, where MaterialCraft can't write")
     work = tmpdir()
@@ -922,7 +1022,7 @@ def cmd_make(plan: str, out: str) -> None:
                 fail(f"{dst} is a file: give a folder name for the texture maps")
             pkg = build_package(spec, work)
             dst.mkdir(parents=True, exist_ok=True)
-            files = export_maps(pkg, dst, spec)
+            files = export_maps(pkg, dst, spec, outputs=list(ENGINE_MAPS[spec["engine"]].values()))
             shutil.copy(pkg, dst / pkg.name)
             files.append(dst / pkg.name)
             if spec["preview"]:
@@ -964,7 +1064,8 @@ def cmd_materials(name: str | None) -> None:
         d = defaults.get(k, d)
         rng = f"{fmt(lo)}-{fmt(hi)}" if kind in ("int", "num") else "/".join(lo) if kind == "choice" else \
             "true/false" if kind == "flag" else "#rrggbb"
-        print(f"  {k}={d if not isinstance(d, float) else fmt(d)}  ({rng}) {help_}")
+        shown = ("true" if d else "false") if isinstance(d, bool) else fmt(d) if isinstance(d, float) else d
+        print(f"  {k}={shown}  ({rng}) {help_}")
 
 
 def picture(path: str):
@@ -998,48 +1099,86 @@ def seam(w: int, h: int, px: list) -> tuple[float, float, float, float]:
     return col(0, w - 1), row(0, h - 1), inside_x, inside_y
 
 
-def cmd_tiles(path: str) -> None:
-    p, (w, h, px) = picture(path)
+def tiles_one(p: Path, w: int, h: int, px: list) -> bool:
     lr, tb, mx_, my_ = seam(w, h, px)
     ok = lr <= mx_ * 1.05 + 3 and tb <= my_ * 1.05 + 3
-    print(f"{p.name}: step across the left/right edge {lr:.1f} (biggest inside {mx_:.1f}); "
-          f"top/bottom edge {tb:.1f} (biggest inside {my_:.1f})")
-    if ok:
-        print("tiles: yes, no visible seam")
+    print(f"{p.name}: {'tiles' if ok else 'SEAM'} (left/right edge step {lr:.1f}, biggest inside {mx_:.1f}; "
+          f"top/bottom {tb:.1f}, biggest inside {my_:.1f})")
+    return ok
+
+
+def cmd_tiles(path: str) -> None:
+    """One map, or every PNG map in a folder (the preview render is skipped)."""
+    target = Path(path).expanduser().resolve()
+    if target.is_dir():
+        maps = sorted(p for p in target.glob("*.png") if p.name != "preview.png")
+        if not maps:
+            fail(f"no PNG maps in {target}: make them with format png, or name one map")
+        results = [tiles_one(p, *picture(str(p))[1]) for p in maps]
+        bad = results.count(False)
     else:
-        print("tiles: NO, a seam shows where it repeats")
+        p, (w, h, px) = picture(path)
+        bad = 0 if tiles_one(p, w, h, px) else 1
+    if bad:
+        print(f"tiles: NO, a seam shows where it repeats ({bad} map(s))")
         sys.exit(1)
+    print("tiles: yes, no visible seam")
 
 
-def cmd_export(pkg_arg: str, out: str, sets: list[str]) -> None:
+def cmd_export(pkg_arg: str, out: str, args: list[str]) -> None:
     try:
         pkg = resolve(pkg_arg, Path.cwd(), "PKG")
     except Failed as e:
         fail(str(e))
-    for kv in sets:
+    sets = {}
+    for kv in args:
         if not re.fullmatch(r"[A-Za-z_]\w*=\S+", kv):
             fail(f'"{kv}" is not name=value (e.g. color=#a04a30 roughness=0.4)')
+        k, v = kv.split("=", 1)
+        try:
+            sets[k] = json.loads(v)
+        except json.JSONDecodeError:
+            sets[k] = v
     nodes, exposed, size = package_info(pkg)
     names = [i.get("id") for i in exposed]
-    for kv in sets:
-        k = kv.split("=")[0]
+    for k in sets:
         if names and k not in names:
-            fail(f'{pkg.name} has no input "{k}"{did_you_mean(k, names)} (its inputs: {", ".join(names)})')
+            fail(f'{pkg.name} has no input "{k}"{did_you_mean(SYNONYMS.get(k, k), names)} '
+                 f'(its inputs: {", ".join(names)})')
     dst = Path(out).expanduser().resolve()
+    if dst == pkg:
+        fail("OUT is the package itself: pick a new name, inputs are never overwritten")
+    if dst == pkg.parent:
+        fail("OUT is the package's own folder: pick a new folder, inputs are never overwritten")
+    refuse_existing(dst)
     spec = {"format": "png", "depth": 8, "size": size}
     if dst.suffix.lower() == ".png":
-        render(pkg, dst, {"scene": "material_ball", "tiling": 1}, sets)
-        print(f"saved {dst}")
+        if sets:  # render a recoloured copy
+            work = tmpdir()
+            try:
+                job = work / "set.json"
+                tmp_pkg = work / pkg.name
+                job.write_text(json.dumps({"open": str(pkg), "steps": [
+                    {"id": "graph.exposed.set", "params": {"id": k, "value": v}} for k, v in sets.items()],
+                    "save": str(tmp_pkg)}))
+                APP.cli("batch", str(job))
+                render(tmp_pkg, dst, {"scene": "material_ball", "tiling": 1})
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+        else:
+            render(pkg, dst, {"scene": "material_ball", "tiling": 1})
+        print(f"saved {dst} ({dst.stat().st_size // 1024} KB)")
         return
     if dst.suffix:
         fail("OUT is a folder (maps) or a .png (preview)")
-    if dst == pkg.parent:
-        fail("pick a new folder, so the maps already there are not replaced")
     dst.mkdir(parents=True, exist_ok=True)
     files = export_maps(pkg, dst, spec, sets)
+    missing = [p for p in files if not p.exists()]
+    if missing or not files:
+        fail(f"MaterialCraft reported success but {missing[0] if missing else 'no map'} is not there")
     print(f"saved {len(files)} files in {dst}:")
     for f_ in files:
-        print(f"  {f_.name}")
+        print(f"  {f_.name}  ({f_.stat().st_size // 1024} KB)")
 
 
 def package_info(pkg: Path) -> tuple[list, list, int]:

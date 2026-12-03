@@ -8,7 +8,7 @@ A plan is lines; `#` starts a comment. Settings are `key=value` at the end of a 
 |---|---|
 | `material NAME [setting=value ...]` | the material (below) |
 | `size N` | 128, 256, 512, 1024 (default), 2048 or 4096 pixels square |
-| `format png\|tga\|jpg\|exr\|webp\|bmp\|hdr` | the maps' file type (png default; exr/hdr are 32-bit) |
+| `format png\|tga\|jpg\|exr\|webp` | the maps' file type (png default; exr is 32-bit); others are refused |
 | `depth 8\|16` | bits per channel for png/tga (8 default; 16 for smooth height maps) |
 | `engine none\|godot\|unity\|unreal\|gltf` | which maps and names (below) |
 | `preview SCENE [tiling=1-16] [yaw=] [pitch=] [displace=0.02]` | a 3D render: ball, cube, rounded-cube, sphere, plane, cylinder, torus. With OUT a folder it is saved as preview.png; OUT.png always renders one |
@@ -46,7 +46,7 @@ tileable.
 
 ### bricks: running-bond brick wall (also: brick)
 
-- `rows=8` brick rows; `columns=4` bricks per row; `width=0.12` mortar thickness, part of a brick's height; `offset=0.5` how far odd rows shift (0.5 = half a brick); `bevel=0.15` rounded brick edges
+- `rows=8` brick rows; `columns=4` bricks per row; `width=0.12` mortar thickness, part of a brick's height; `offset=0.5` how far odd rows shift (0.5 = half a brick); `bevel=0.15` rounded brick edges; `moss=0` green growth in the gaps and low places (0 = none, 0.5 = gaps, 1 = most of it); `moss_color=#4a6326` moss colour
 - defaults: color #9c4a32, color2 #6e3020, mortar #b8b0a0, roughness 0.8, mortar_roughness 0.95
 
 ### tiles: square ceramic tiles (also: tile)
@@ -56,12 +56,12 @@ tileable.
 
 ### planks: wooden floor boards with grain (also: wood, floorboards, plank)
 
-- `rows=6` boards; `columns=2` board pieces per row; `width=0.04` gap between boards, part of a board's width; `grain=3` grain lines across a board; `bevel=0.08` rounded board edges
+- `rows=6` boards; `columns=2` board pieces per row; `width=0.04` gap between boards, part of a board's width; `grain=4` dark grain lines across a board (more = finer); `bevel=0.08` rounded board edges
 - defaults: color #a87444, color2 #6a4024, seam #2a1a10, roughness 0.6, seam_roughness 0.9, bump 3, variation 0.6
 
 ### cobble: rounded cobblestones / stone paving (also: stone, stones, cobblestone, paving, flagstones)
 
-- `cells=6` stones across; `width=0.08` gap between stones; `bevel=0.25` roundness (small = flat flagstones)
+- `cells=6` stones across; `width=0.08` gap between stones; `bevel=0.25` roundness (small = flat flagstones); `moss=0` green growth in the gaps and low places (0 = none, 0.5 = gaps, 1 = most of it); `moss_color=#4a6326` moss colour
 - defaults: color #8a8478, color2 #5e5a52, mortar #3a342c, roughness 0.85, mortar_roughness 1, bump 6, variation 0.6
 
 ### hex: hexagon tiles (also: hexagon, hexagons)
@@ -86,7 +86,7 @@ tileable.
 
 ### ground: dirt ground, optionally with pebbles (also: dirt, soil, mud)
 
-- `scale=4` size of the lumps (bigger = smaller lumps); `pebbles=12` pebbles across (0 = none)
+- `scale=4` size of the lumps (bigger = smaller lumps); `pebbles=12` pebbles across (0 = none); `moss=0` green growth in the gaps and low places (0 = none, 0.5 = gaps, 1 = most of it); `moss_color=#4a6326` moss colour
 - defaults: color #6c5038, color2 #4a3624, pebble #857460, roughness 0.95, pebble_roughness 0.7, bump 5, variation 0.6, dirt_amount 0.35
 
 ### concrete: concrete or plaster with small pits (also: plaster, cement)
@@ -108,4 +108,3 @@ tileable.
 
 - `ripples=10` ripples across
 - defaults: color #d8c090, color2 #b89c68, gap #000000, roughness 0.95, gap_roughness 0.95, bump 3, variation 0.4, dirt_amount 0.15
-

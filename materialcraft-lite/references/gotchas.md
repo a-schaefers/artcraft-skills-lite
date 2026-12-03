@@ -15,8 +15,8 @@
    pattern by hand.
 6. **`input_color` defaults do nothing.** Colours are uniform nodes exposed as inputs
    (`color`, `mortar`...), which `export PKG OUT name=value` and the app can change.
-7. **tif is refused** even though MaterialCraft's help lists it: use png, tga, jpg, exr,
-   webp, bmp or hdr.
+7. **tif is refused** even though MaterialCraft's help lists it. The tool takes png, tga,
+   jpg, exr and webp, and refuses the rest (bmp and hdr have no use as game maps here).
 8. **Outputs must be under your home folder or /tmp.** The sandbox writes elsewhere
    (/var/tmp) into a private copy you never see.
 9. **Unreal wants DirectX normals** (green flipped); `engine unreal` does that, the others
@@ -24,3 +24,12 @@
 10. **`tiles` judges by numbers:** a seam is a jump across the border bigger than any edge
     inside. A pattern edge exactly on the border (checker squares) is fine.
 11. **`snap` shows the 3D view**, not the whole window.
+12. **The 3D preview can't unpack ORM.** It picks maps by their usage, so a Godot, Unreal
+    or glTF material (roughness packed in ORM) rendered glossy and washed out, almost
+    white. The tool now adds hidden `preview_*` outputs (roughness, metallic, AO) that
+    the render reads and exports leave out. The preview's key light still brightens the
+    lit faces; on average the render is a little darker than the colour map.
+13. **MaterialCraft won't export over a file** ("duplicate export filename"). With
+    `--replace` the tool exports into a fresh folder and moves the maps in.
+14. **Moss needs the height map:** it fills low places first, so on materials without
+    gaps (ground without pebbles) it shows only as patches until `moss` is about 0.6.
