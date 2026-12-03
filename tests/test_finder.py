@@ -239,7 +239,6 @@ class Finder(unittest.TestCase):
         self.assertEqual(run.argv, [str(gui), "--control", "7899"])
         self.assertEqual(run.env["PHOTOCRAFT_CONFIG_DIR"], "/s/config")
         self.assertEqual(a.launch("mcp").argv, [str(cli), "mcp"])
-        self.assertEqual(a.flatpak("mcp", command="photocraft-cli"), [str(cli), "mcp"])  # the old name too
         self.assertEqual(a.install.env({"A": "1"})[0], [])
         with self.assertRaisesRegex(lite.Failed, "rsvg-convert is not installed"):
             a.launch("x.svg", tool="rsvg-convert")

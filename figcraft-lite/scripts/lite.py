@@ -555,15 +555,6 @@ class App:
         return self.install.command(*args, gui=gui, tool=tool, env=env, secret_env=secret_env,
                                     die_with_parent=die_with_parent)
 
-    def flatpak(self, *args: str, command: str | None = None) -> list[str]:
-        """The old name, kept until every tool calls launch(): command=<cli> the CLI, None the window,
-        another name a helper. It runs whichever install is found, Flatpak or not."""
-        if command in (None, self.gui_name):
-            return self.launch(*args, gui=True, die_with_parent=True).argv
-        if command == self.cli_name:
-            return self.launch(*args).argv
-        return self.launch(*args, tool=command).argv
-
     def version(self) -> Version | None:
         """The found install's version and source commit, from `<cli> --version` (read once)."""
         return self.install.version()
