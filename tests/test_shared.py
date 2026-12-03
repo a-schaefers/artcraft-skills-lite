@@ -89,6 +89,23 @@ class Shared(unittest.TestCase):
                 for want in ups + apps:
                     self.assertTrue(any(want in line for line in head), f"{f} lacks: {want}")
 
+    def test_guard_outputs_checks_every_target_against_every_input(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            pic, part = Path(d) / "pic.png", Path(d) / "out-2.png"
+            pic.write_bytes(b"x")
+            part.write_bytes(b"y")
+            run = lambda targets, *flags: subprocess.run(  # noqa: E731
+                [sys.executable, "-c", "import sys, lite; lite.guard_outputs(sys.argv[1].split(','), "
+                 f"[{str(pic)!r}])", ",".join(map(str, targets)), *flags],
+                cwd=ROOT / "shared", capture_output=True, text=True)
+            r = run([Path(d) / "out-1.png", pic], "--replace")  # an input, even with --replace
+            self.assertIn("inputs are never overwritten", r.stdout)
+            r = run([Path(d) / "out-1.png", part])  # an existing target needs --replace
+            self.assertIn("already exists", r.stdout)
+            self.assertEqual(run([Path(d) / "out-1.png", part], "--replace").returncode, 0)
+
     def test_png_round_trip(self):
         px = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (10, 20, 30)]
         self.assertEqual(lite.decode_png(lite.encode_png(2, 2, px)), (2, 2, px))

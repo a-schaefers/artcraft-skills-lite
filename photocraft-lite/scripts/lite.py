@@ -150,6 +150,19 @@ def out_path(out: str, inputs: list[Path], kinds: tuple[str, ...] = ()) -> Path:
     return dst
 
 
+def guard_outputs(targets, inputs=()) -> None:
+    """EVERY file a job will write (OUT, OUT-1.png, OUT.json, split parts, frame folders...), checked
+    before anything is written: none may be an input, even with --replace (inputs: every file the plan
+    reads: pictures, decals, inserts, referenced media); then each existing one needs --replace."""
+    ins = [Path(p).expanduser().resolve() for p in inputs]
+    outs = [Path(t).expanduser().resolve() for t in targets]
+    for t in outs:
+        if t in ins or (t.exists() and any(i.exists() and os.path.samefile(t, i) for i in ins)):
+            fail(f"{t} is one of the input files: pick a new name, inputs are never overwritten")
+    for t in outs:
+        refuse_existing(t)
+
+
 def refuse_existing(dst: Path) -> None:
     """An existing OUT (a file, or a folder with files in it) is the user's: refuse unless --replace."""
     busy = dst.is_file() or (dst.is_dir() and any(dst.iterdir()))
