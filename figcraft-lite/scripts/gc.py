@@ -333,10 +333,10 @@ def run_script(steps: list[dict], args=(), timeout: int = 900) -> list[dict]:
         json.dump([{k: v for k, v in s.items() if not k.startswith("_")} for s in steps], f)
         name = f.name
     try:
-        proc = subprocess.run(APP.flatpak("run", name, *args, command=APP.cli_name), capture_output=True,
-                              text=True, timeout=timeout)
+        run = APP.launch("run", name, *args)  # inside the try: the plan file goes even when nothing is found
+        proc = subprocess.run(run.argv, env=run.env, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
-        fail("flatpak is not installed")
+        fail(f"can't run {run.argv[0]}: {APP.missing()}")
     except subprocess.TimeoutExpired:
         fail(f"FigCraft took longer than {timeout} s")
     finally:
@@ -2908,9 +2908,9 @@ def cmd_start(doc: str | None, port: int) -> None:
     ctl_dir().mkdir(parents=True, exist_ok=True)
     log = open(STATE / "app.log", "w")
     # The app writes its own token into FIGCRAFT_CONTROL_DIR (our state folder); nothing secret goes in argv.
-    proc = subprocess.Popen(["flatpak", "run", "--filesystem=home", "--filesystem=/tmp",
-                             f"--env=FIGCRAFT_CONTROL_DIR={ctl_dir()}", APP.id, "--control", str(port), *extra],
-                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    run = APP.launch("--control", str(port), *extra, gui=True, env={"FIGCRAFT_CONTROL_DIR": str(ctl_dir())})
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            start_new_session=True)
     for _ in range(90):
         if Control_port_open(port) and (ctl_dir() / f"{port}.token").exists():
             (STATE / "state.json").write_text(json.dumps({"port": port, "pid": proc.pid}))

@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
-from lite import (SANDBOX, App, Failed, Problems, check_steps, command_doc, decode_png, describe,  # noqa: E402
+from lite import (App, Failed, Problems, check_steps, command_doc, decode_png, describe,  # noqa: E402
                   did_you_mean, encode_png, fail, fmt, guard_outputs, parse_step, plan_lines, png_alpha,
                   read_plan_text, refuse_existing, report, resolve, settings, sheet, step_files)
 from lite import in_sandbox  # noqa: E402
@@ -33,7 +33,7 @@ from lite import in_sandbox  # noqa: E402
 APP = App("ai.storyteller.anicraft", "anicraft-cli")
 STATE = Path(os.environ.get("ANICRAFT_LITE_STATE") or Path.home() / ".cache" / "anicraft-lite")
 LIVE_PORT = 9881  # not AniCraft's usual 9878, so the user's own open app is never driven
-TOKEN_ENV = "ANICRAFT_CONTROL_TOKEN"  # flatpak passes the environment in; never on a command line (ps shows it)
+TOKEN_ENV = "ANICRAFT_CONTROL_TOKEN"  # in the environment (the Flatpak passes it in); never argv (ps shows it)
 SAVING = ("file.export", "file.save", "file.publish")  # OUT's ending decides how it is saved
 OUTSIDE = ("desktop.integrate", "desktop.remove", "plugin.install", "plugin.remove", "macro.save", "macro.rename",
            "macro.move", "macro.delete", "macro.import", "prefs.recent_pin", "prefs.recent_remove", "prefs.recent_clear",
@@ -1268,17 +1268,20 @@ def cmd_guide(words: list[str]) -> None:
 
 # ---------- the open app ----------
 
-def app_cmd(extra: list[str], port: int) -> list[str]:
-    """The window with remote control. No token here: it goes in the environment (TOKEN_ENV)."""
-    return ["flatpak", "run", *SANDBOX, APP.id, *extra, "--control", str(port)]
+def app_cmd(extra: list[str], port: int, token: str):
+    """The window with remote control, from whichever install is found. The token goes in the
+    environment (TOKEN_ENV), never argv."""
+    return APP.launch(*extra, "--control", str(port), gui=True, secret_env={TOKEN_ENV: token})
 
 
-def bridge_cmd(port: int, write_root: str | None = None) -> list[str]:
-    """`anicraft-cli mcp --bridge PORT` to the started window. No token here either (TOKEN_ENV)."""
+def bridge_cmd(port: int, token: str, write_root: str | None = None):
+    """`anicraft-cli mcp --bridge PORT` to the started window, the token in its environment. It reads
+    home and /tmp, all the Flatpak sees; a native app also / (it reaches what you can, and the tool lets
+    any path through), 2026-12-03."""
     root = str(Path.home())
-    return ["flatpak", "run", "--die-with-parent", *SANDBOX, "--command=anicraft-cli", APP.id, "mcp",
-            "--bridge", str(port), "--automation-read-root", root, "--automation-read-root", "/tmp",
-            "--automation-write-root", write_root or root]
+    reads = [root, "/tmp"] + ([] if APP.sandboxed() else ["/"])
+    return APP.launch("mcp", "--bridge", str(port), *[a for r in reads for a in ("--automation-read-root", r)],
+                      "--automation-write-root", write_root or root, secret_env={TOKEN_ENV: token})
 
 
 def port_open(port: int) -> bool:
@@ -1291,8 +1294,8 @@ def port_open(port: int) -> bool:
 
 
 class Live:
-    """The open AniCraft through `anicraft-cli mcp --bridge PORT` (the token travels in the environment:
-    flatpak passes it into the sandbox, and a command line would show it to every user in ps)."""
+    """The open AniCraft through `anicraft-cli mcp --bridge PORT` (the token travels in the bridge's
+    environment: the Flatpak passes it into the sandbox, and a command line would show it to every user in ps)."""
 
     def __init__(self, write_root: str | None = None):
         try:
@@ -1300,8 +1303,7 @@ class Live:
         except (OSError, ValueError):
             fail("the app is not started: run anicraft-lite start")
         from lite import Mcp
-        os.environ[TOKEN_ENV] = self.st["token"]  # the bridge (a child process) inherits it
-        self.mcp = Mcp(bridge_cmd(self.st["port"], write_root), APP)
+        self.mcp = Mcp(bridge_cmd(self.st["port"], self.st["token"], write_root), APP)
 
     def run(self, steps: list[dict]):
         return self.mcp.tool_json("anicraft_run_script",
@@ -1333,8 +1335,8 @@ def cmd_start(doc: str | None, port: int) -> None:
         extra = [str(blank)]
     token = secrets.token_hex(24)
     log = open(STATE / "app.log", "w")
-    env = {**os.environ, TOKEN_ENV: token}
-    proc = subprocess.Popen(app_cmd(extra, port), env=env, stdout=log, stderr=subprocess.STDOUT,
+    run = app_cmd(extra, port, token)
+    proc = subprocess.Popen(run.argv, env=run.env, stdout=log, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, start_new_session=True)
     log.close()  # the app has its own copy
     old = os.umask(0o077)

@@ -1,9 +1,9 @@
-"""Tests for photocraft-lite's pc.py, against the real PhotoCraft Flatpak.
+"""Tests for photocraft-lite's pc.py, against the real PhotoCraft (any install: tests/installs.py).
 
     python3 -m unittest discover -s tests            headless tests (no window)
     PC_LIVE=1 python3 -m unittest discover -s tests  also the live-app tests (opens a window)
 
-Skipped entirely when the Flatpak ai.storyteller.photocraft isn't installed.
+Skipped entirely when PhotoCraft isn't installed (the tool's own finder: Flatpak, AppImage, package...).
 The fixture figure.png is an original test drawing: grey background (#e0e0e0), a green
 figure with a pink cap, a gold cross at the right, a blue stick at the left.
 """
@@ -25,6 +25,7 @@ import unittest
 import zipfile
 import zlib
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 PC = ROOT / "photocraft-lite" / "scripts" / "pc.py"
@@ -33,11 +34,22 @@ FIGURE = FIXTURES / "figure.png"
 DEMO = FIXTURES / "demo-steps.txt"      # the steps as lines, the format the skill teaches
 DEMO_JSON = FIXTURES / "demo-steps.json"  # the same steps as a JSON list, still read
 LIVE_PORT = 7899
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installs import fake_install, found, have_app as _have_app, skip_text  # noqa: E402
 
 
 def have_app() -> bool:
-    return shutil.which("flatpak") is not None and subprocess.run(
-        ["flatpak", "info", "ai.storyteller.photocraft"], capture_output=True).returncode == 0
+    return _have_app("photocraft")
+
+
+SKIP = skip_text("photocraft")
+
+
+def cli(*args) -> subprocess.CompletedProcess:
+    """photocraft-cli from whichever install the tool finds (not a hand-made flatpak run)."""
+    run = found("photocraft").command(*map(str, args))
+    return subprocess.run(run.argv, env=run.env, capture_output=True, text=True)
+
 
 
 def pc(*args, env=None, input=None, cwd=None) -> subprocess.CompletedProcess:
@@ -158,7 +170,7 @@ def saturation(hexcol: str) -> float:
     return (max(r, g, b) - min(r, g, b)) / 255
 
 
-@unittest.skipUnless(have_app(), "PhotoCraft Flatpak not installed")
+@unittest.skipUnless(have_app(), SKIP)
 class Headless(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pc-test-", dir="/tmp"))
@@ -464,7 +476,7 @@ class Headless(unittest.TestCase):
             self.assertIn("size 100x100", pc("stats", self.tmp / "out" / name).stdout)
 
 
-@unittest.skipUnless(have_app(), "PhotoCraft Flatpak not installed")
+@unittest.skipUnless(have_app(), SKIP)
 class Words(unittest.TestCase):
     """The words (fit, look, caption, place, vignette, redact, border, enhance) do the
     arithmetic a small model got wrong: sizes, centres, baselines, read from the picture."""
@@ -625,9 +637,7 @@ class Words(unittest.TestCase):
         self.assertIn("size 400x300", pc("stats", out).stdout)  # PhotoCraft still opens it
         psd = self.tmp / "r.psd"
         self.assertEqual(pc("run", src, psd, "redact 240 140 60 60").returncode, 0)
-        info = subprocess.run(["flatpak", "run", "--filesystem=/tmp", "--command=photocraft-cli",
-                               "ai.storyteller.photocraft", "info", str(psd), "--compact"],
-                              capture_output=True, text=True)
+        info = cli("info", psd, "--compact")
         self.assertEqual(json.loads(info.stdout)["channels"]["alpha"], [])
 
     def test_redact_keeps_no_original_pixels_anywhere_in_the_saved_file(self):
@@ -948,6 +958,40 @@ class LiveSaveGuards(unittest.TestCase):
                 pass
         return buf.getvalue()
 
+    def test_a_native_app_reads_any_path_but_its_one_write_root_stays_home(self):
+        """Any install (2026-12-03): natively the tool lets every path through, so the app gets / as a read
+        root too; the Flatpak sees only home and /tmp. The write root is home on both."""
+        lite = sys.modules[self.pc.Problems.__module__]
+        before = lite.CURRENT
+        self.addCleanup(setattr, lite, "CURRENT", before)
+        home = str(Path.home())
+        for kind, extra in (("native", ["/"]), ("flatpak", [])):
+            with mock.patch.dict(os.environ, fake_install(self.tmp, "photocraft", kind)):
+                mod = load_pc()
+                self.assertEqual(mod.APP.install.kind, kind)
+                want = [a for r in [home, "/tmp", *extra] for a in ("--automation-read-root", r)]
+                self.assertEqual(mod.read_roots(), want, kind)
+                self.assertFalse(mod.in_write_root("/tmp/x.png"), kind)
+                self.assertTrue(mod.in_write_root(Path.home() / "x.png"), kind)
+
+    def test_a_native_app_still_saves_outside_home_through_the_cache(self):
+        """Natively lite's in_sandbox() says yes to every path, but the open app writes only in home (its
+        write root): a save to /tmp goes to the cache first and is moved, as with the Flatpak."""
+        asked = []
+        self.on_save = lambda path: (asked.append(path), shutil.copy(self.pic, path))
+        self.addCleanup(setattr, self.pc.APP, "_searched", False)
+        out = self.tmp / "native.png"
+        with mock.patch.dict(os.environ, fake_install(self.tmp, "photocraft", "native")):
+            self.pc.APP._searched = False
+            self.assertEqual(self.pc.APP.install.kind, "native")
+            said = self.run_pc(self.pc.cmd_save, str(out))
+        self.assertIn(f"saved {out}", said)
+        self.assertEqual(sha(out), sha(self.pic))
+        self.assertEqual(len(asked), 1)
+        self.assertNotEqual(Path(asked[0]), out)
+        self.assertEqual(Path(asked[0]).parent, self.pc.stage_folder() / "out")
+        self.assertFalse(Path(asked[0]).exists())  # moved, not copied
+
     def test_save_never_overwrites_the_opened_picture(self):
         before = sha(self.pic)
         self.run_pc(self.pc.cmd_open, str(self.pic))
@@ -965,7 +1009,7 @@ class LiveSaveGuards(unittest.TestCase):
         self.assertNotIn("app.save", self.calls)
 
 
-    @unittest.skipUnless(have_app(), "PhotoCraft Flatpak not installed")
+    @unittest.skipUnless(have_app(), SKIP)
     def test_live_save_of_a_redacted_pcraft_drops_the_exif_thumbnail(self):
         # the same hole through the open app: `do redact`, then `save x.pcraft`
         photo = self.tmp / "photo.jpg"
@@ -985,7 +1029,7 @@ class LiveSaveGuards(unittest.TestCase):
         self.assertIn("dropped the picture's metadata", said)
         self.assertIsNone(pcraft_metadata(out)[0]["exif"])
 
-    @unittest.skipUnless(have_app(), "PhotoCraft Flatpak not installed")
+    @unittest.skipUnless(have_app(), SKIP)
     def test_live_caption_after_a_redact_is_saved_and_undo_after_it_is_refused(self):
         # Verifier of the third fix, through the open app: `do redact`, `do caption`, `save x.png`
         # was refused for the caption's own cache, and `do edit.undo` after the redact put the face back
@@ -1010,7 +1054,7 @@ class LiveSaveGuards(unittest.TestCase):
         self.assertIn("shows the original picture again after the redact, so nothing was saved", said)
         self.assertFalse((self.tmp / "undone.png").exists())
 
-    @unittest.skipUnless(have_app(), "PhotoCraft Flatpak not installed")
+    @unittest.skipUnless(have_app(), SKIP)
     def test_live_save_of_a_redacted_flat_picture_drops_the_thumbnails(self):
         # the flat formats through the open app: `do redact`, then `save x.jpg`; the stand-in app
         # saves as PhotoCraft does, carrying the photo's EXIF and XMP into the format asked for
@@ -1021,9 +1065,7 @@ class LiveSaveGuards(unittest.TestCase):
         photo.write_bytes(with_xmp_thumbnail(with_exif_thumbnail(plain.read_bytes(), thumb.read_bytes()),
                                              thumb.read_bytes()))
         self.size = (400, 300)
-        self.on_save = lambda path: subprocess.run(
-            ["flatpak", "run", "--filesystem=home", "--filesystem=/tmp", "--command=photocraft-cli",
-             "ai.storyteller.photocraft", "convert", str(photo), path], capture_output=True)
+        self.on_save = lambda path: cli("convert", photo, path)
         self.assertNotIn("FAILED", self.run_pc(self.pc.cmd_do, ["redact 240 140 60 60"]))
         out = self.tmp / "out.jpg"
         said = self.run_pc(self.pc.cmd_save, str(out))

@@ -170,7 +170,7 @@ layer.layerStyle.dropShadow color=#000000 opacity=60 angle=120 distance=4 size=8
 ```
 
 Fonts: `type.fonts` in a `run` prints the list. Inter, DejaVu Sans, Liberation Sans
-and Noto Sans come with the Flatpak.
+and Noto Sans come with the Flatpak; installed another way it sees your system's fonts (check the list).
 
 ## Resize (always last)
 

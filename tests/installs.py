@@ -11,6 +11,7 @@ be supportive of more than one install method").
     @unittest.skipUnless(have_app("photocraft") and os.environ.get("PC_LIVE") == "1", "...")
     found("photocraft").kind          # flatpak | native | appimage | macos (None when not installed)
 """
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -48,3 +49,20 @@ def skip_text(name: str) -> str:
 def needs_app(name: str):
     """A class or test decorator: skip it, saying "<App> isn't installed", when nothing is found."""
     return unittest.skipUnless(have_app(name), skip_text(name))
+
+
+def fake_install(tmp, name: str, kind: str) -> dict:
+    """Environment for a stand-in install of <name> that never runs anything (exit 0): "native" names its
+    binaries in <APP>_LITE_CLI/_GUI, "flatpak" puts a `flatpak` on PATH that says it is installed and
+    keeps to it (<APP>_LITE_INSTALL). For tests of a tool's launch lines without the app (with
+    mock.patch.dict(os.environ, ...), then a freshly loaded tool module)."""
+    a = app(name)
+    bin_ = Path(tmp) / f"fake-{name}-{kind}"
+    bin_.mkdir(parents=True, exist_ok=True)
+    names = [a.cli_name, a.gui_name] if kind == "native" else ["flatpak"]
+    for n in names:
+        (bin_ / n).write_text("#!/bin/sh\nexit 0\n")
+        (bin_ / n).chmod(0o755)
+    if kind == "native":
+        return {f"{a.env_prefix}_LITE_CLI": str(bin_ / a.cli_name), f"{a.env_prefix}_LITE_GUI": str(bin_ / a.gui_name)}
+    return {"PATH": f"{bin_}:{os.environ.get('PATH', '')}", f"{a.env_prefix}_LITE_INSTALL": "flatpak"}
