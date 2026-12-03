@@ -84,7 +84,7 @@ mistake in a plan at once.
 | `fillet` / `chamfer` | `fillet NAME r=R`, `chamfer NAME d=D`: every corner of a polyline or rect. |
 | `erase` / `explode` | `erase NAMES`; `explode NAMES [name=NEW]` (the pieces get the new name). |
 | `block` | `block NAME from=NAMES [base=X,Y]`: the objects become a block (and one reference named NAME). |
-| `insert` | `insert BLOCK at=X,Y [scale=S] [angle=DEG] [name=NEW]`, or `insert FILE.dxf at=...` (another drawing as a block). |
+| `insert` | `insert BLOCK at=X,Y [scale=S] [angle=DEG] [name=NEW]`, or `insert FILE.dxf at=...` (another drawing as a block; it is an input, so OUT can't be that file). |
 
 ## Checks
 
@@ -99,7 +99,10 @@ mistake in a plan at once.
 `params ID`). Parameter names are checked against CADCraft's list. A value `$NAME` becomes
 the handle of the named object (or all its handles for a `handles` parameter):
 `step dimlinear object=$plate at=[60,-15]`. Saving/exporting commands are refused: OUT's
-ending decides the file.
+ending decides the file. A file a step reads (`file=`, `path=`, `patternFile=`) is found beside
+the plan, else in the current folder, and is an input (never OUT). A file a step writes
+(`dataextraction file=`, `layout option=saveas path=`) is in the current folder, as OUT is, and
+is checked like OUT: never an input, and an existing one needs `--replace`.
 
 ## Output
 

@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lite import plan_and_out  # noqa: E402
 from lite import (HOME, SANDBOX, App, Control, Failed, Mcp, Problems, check_steps, decode_png,  # noqa: E402
-                  did_you_mean, fail, fmt, out_path, parse_step, plan_lines, read_plan_text, report,
+                  did_you_mean, fail, fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report,
                   resolve, settings)
 
 APP = App("ai.storyteller.cadcraft", "cadcraft-cli")
@@ -62,6 +62,16 @@ LT_ALIASES = {"solid": "Continuous", "continuous": "Continuous", "dotted": "DOT"
 VERSIONS = (2000, 2004, 2007, 2010, 2013, 2018)
 SAVE_IDS = ("save", "saveas", "qsave", "export", "exportpdf", "plot", "publish", "pdfbook", "wblock", "-wblock",
             "document.bytes", "layout.saveas", "tableexport", "quit", "close", "closeall", "new", "open")
+# the params by which a raw step reads a file (insert/minsert/xattach file=, imageattach/import path=, hatch
+# patternFile=...): each such file is an input of the plan, never overwritten by OUT. The tool hands the app
+# the absolute path it checked: the headless app runs in the folder the tool started in, not the plan's.
+FILE_KEYS = ("file", "path", "patternfile", "template")
+NOT_FILES = ("arraypath", "array")  # their path= is an object's handle
+# raw steps that WRITE a file (command: (param, (setting, value) it writes on, or None)): the job's other
+# outputs, checked with OUT before anything runs (never an input; an existing one needs --replace)
+WRITES = {"dataextraction": ("file", None), "eattext": ("file", None), "layout": ("path", ("option", "saveas")),
+          "stylesmanager": ("path", ("action", "save")), "plottermanager": ("path", ("action", "save"))}
+START = Path.cwd()  # the folder the tool was started in (a plan file moves the current one to its own)
 
 NAME = re.compile(r"[A-Za-z_][\w-]*$")
 NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
@@ -228,6 +238,9 @@ class Plan:
 
     def __init__(self, text: str, lists: dict, editing: bool = False, layers=()) -> None:
         self.chk, self.lists, self.ops = Problems(), lists, []
+        self.inputs: list[Path] = []  # every file the plan reads (insert FILE.dxf, a raw step's file=/path=)
+        self.outputs: list[Path] = []  # every file a raw step writes besides OUT (dataextraction file=...)
+        self.base = Path.cwd()  # the plan's folder
         self.names: dict[str, str] = {}
         self.layers = {lname.lower() for lname in layers} | {"0"}
         self.units, self.sheet, self.textsize, self.version = None, None, None, None
@@ -936,9 +949,10 @@ class Plan:
         src, f = toks[0], None
         if src.lower().endswith((".dxf", ".dwg")):
             try:
-                f = str(resolve(src, Path.cwd(), "insert"))
-            except Failed as e:
+                f = str(resolve(str(read_path(src, self.base)), self.base, "insert"))
+            except (Failed, OSError, ValueError) as e:
                 return self.chk.add(where, str(e))
+            self.inputs.append(Path(f))
         elif src.lower() not in self.lists.get("blocks", set()):
             return self.chk.add(where, f'no block "{src}" yet: make it with "block {src} from=NAMES" first, '
                                        f"or insert a FILE.dxf")
@@ -978,10 +992,51 @@ class Plan:
             return self.chk.add(where, f'leave out "{ident}": OUT\'s ending decides the file (a sheet line sets '
                                        "the PDF paper and scale)")
         check_steps([s], self.lists["commands"], self.chk, lookup="cadcraft-lite commands WORD")
+        s["params"] = step_files(ident, s["params"], self.base, self.chk, where, self.inputs, self.outputs)
         for v in json.dumps(s["params"]).split('"'):
             if v.startswith("$") and NAME.match(v[1:]) and v[1:] not in self.names:
                 self.chk.add(where, f'no object named "{v[1:]}" before this line{did_you_mean(v[1:], self.names)}')
         self.ops.append({"where": where, "do": "step", "cmd": ident, "params": s["params"]})
+
+
+def read_path(name: str, base: Path) -> Path:
+    """A file the plan reads: ~ expanded; a relative name is beside the plan, else in the folder the tool
+    was started in (absolute, so the app, started there, reads the very file that was checked)."""
+    p = Path(os.path.expanduser(name))
+    if not p.is_absolute():
+        p = START / p if not (base / p).exists() and (START / p).exists() else base / p
+    return Path(os.path.abspath(p))
+
+
+def step_files(ident: str, params, base: Path, chk: Problems, where: str, inputs: list, outputs: list):
+    """A raw step's params with every file name (FILE_KEYS, at any depth) made absolute: a file it reads is
+    found as read_path() finds it and added to inputs; a file it writes (WRITES) is relative to the folder the
+    tool was started in, as OUT is, and added to outputs. A name that can't be a file is a plan problem."""
+    w = WRITES.get(ident.lower())
+    writes = w[0] if w and (w[1] is None or isinstance(params, dict) and
+                            str(params.get(w[1][0], "")).lower() == w[1][1]) else None
+
+    def walk(v, key="", top=False):
+        if isinstance(v, dict):
+            return {k: walk(x, k, top=v is params) for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x, key) for x in v]
+        if key.lower() not in FILE_KEYS or ident.lower() in NOT_FILES or not isinstance(v, str) or \
+                not v.strip() or v.startswith("$"):
+            return v
+        if "\0" in v:
+            chk.add(where, f"{key}= can't hold a NUL character: write the file name without it")
+            return v
+        out = top and key == writes
+        try:
+            p = Path(os.path.abspath(START / os.path.expanduser(v))) if out else read_path(v, base)
+        except (OSError, ValueError) as e:
+            chk.add(where, f"{key}=: not a file name ({e})")
+            return v
+        (outputs if out else inputs).append(p)
+        return str(p)
+
+    return walk(params)
 
 
 # ---------- the engines: headless MCP, or the open app ----------
@@ -1647,10 +1702,14 @@ def pdf_box(path: Path):
     return (float(m.group(3)) / 72 * 25.4, float(m.group(4)) / 72 * 25.4) if m else None
 
 
+def part_name(dst: Path) -> Path:
+    return dst.with_name("." + dst.stem + ".part" + dst.suffix.lower())
+
+
 def save(b: Build, dst: Path) -> str:
     """Write the drawing to dst by its ending (via a hidden .part name); return the facts to print."""
     ext = dst.suffix.lower()
-    part = dst.with_name("." + dst.stem + ".part" + ext)
+    part = part_name(dst)
     part.unlink(missing_ok=True)
     plan, eng = b.plan, b.eng
     note = ""
@@ -1768,11 +1827,76 @@ def finish(b: Build, dst: Path, eng) -> None:
         print(n)
 
 
+def early_out(out: str, inputs=(), kinds=KINDS) -> str:
+    """OUT made absolute before a plan file moves the current folder; a new OUT's name, folder and ending
+    are checked before the app starts. An existing OUT waits for out_file(): the plan may read it."""
+    dst = Path(out).expanduser().resolve()
+    not_a_folder(dst)
+    if not dst.exists():
+        out_path(str(dst), inputs, kinds)
+    return str(dst)
+
+
+def not_a_folder(dst: Path) -> None:
+    if dst.is_dir():
+        fail(f"{dst} is a folder: pick a file name for OUT")
+    if part_name(dst).is_dir():
+        fail(f"{part_name(dst)} is a folder in the way of saving {dst.name}: pick another name for OUT")
+
+
+def out_file(out: str, inputs, kinds=KINDS, others=()) -> Path:
+    """OUT and the job's other outputs (a raw step's file it writes) checked against EVERY file the job reads
+    (IN, insert files, a raw step's files, the drawing's xrefs and images) before anything is written: never
+    one of them, even with --replace (nor is OUT's hidden .part name); then an existing one needs --replace."""
+    dst = Path(out).expanduser().resolve()
+    not_a_folder(dst)
+    ins = [Path(i).expanduser().resolve() for i in inputs]
+    part = part_name(dst)
+    guard_outputs([dst, *others] + [part for i in ins if i == part.resolve()][:1], ins)
+    return out_path(str(dst), ins, kinds)
+
+
+def referenced(eng) -> list[str]:
+    """The files an open drawing reads: its xrefs and attached images (where the app found them)."""
+    found = []
+    for cmd, key in (("xref", "xrefs"), ("image", "images")):
+        try:
+            res = eng.run(cmd, {})
+        except Failed:
+            continue
+        for x in (res or {}).get(key, []) if isinstance(res, dict) else []:
+            found += [x[k] for k in ("foundAt", "path") if isinstance(x.get(k), str) and os.path.isabs(x[k])]
+    return found
+
+
+# what the open app has read (start FILE, show's insert files and raw steps' files, do's files, the drawing's
+# xrefs and images): save never writes over one of them
+LIVE_INPUTS = STATE / "inputs.json"
+
+
+def live_inputs() -> list[str]:
+    try:
+        v = json.loads(LIVE_INPUTS.read_text())
+    except (OSError, ValueError):
+        return []
+    return [str(x) for x in v] if isinstance(v, list) else []
+
+
+def remember(paths, fresh=False) -> None:
+    keep = dict.fromkeys(([] if fresh else live_inputs()) + [str(p) for p in paths])
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        LIVE_INPUTS.write_text(json.dumps(list(keep)))
+    except OSError as e:
+        fail(f"can't note what the app read in {LIVE_INPUTS}: {e}")
+
+
 def cmd_make(out: str, plan_arg: str) -> None:
-    dst = out_path(out, [], KINDS)
+    out = early_out(out)
     eng = Headless()
     try:
         plan = load_plan(plan_arg, eng)
+        dst = out_file(out, plan.inputs, others=plan.outputs)
         finish(Build(eng, plan, new=True), dst, eng)
     finally:
         eng.close()
@@ -1785,7 +1909,7 @@ def cmd_edit(src: str, out: str, plan_arg: str | None) -> None:
         fail(str(e))
     if inp.suffix.lower() not in READS:
         fail(f"can't open {inp.suffix or 'a file without an ending'}: CADCraft reads {' '.join(READS)}")
-    dst = out_path(out, [inp], KINDS)
+    out = early_out(out, [inp])
     eng = Headless()
     try:
         try:
@@ -1797,6 +1921,7 @@ def cmd_edit(src: str, out: str, plan_arg: str | None) -> None:
         layers = [lay["name"] for lay in eng.inspect().get("layers", [])]
         plan = load_plan(plan_arg, eng, True, layers) if plan_arg else Plan("", {"commands": {}, "patterns": [],
                                                                                  "linetypes": []})
+        dst = out_file(out, [inp, *referenced(eng), *plan.inputs], others=plan.outputs)
         finish(Build(eng, plan, new=False), dst, eng)
     finally:
         eng.close()
@@ -1919,7 +2044,7 @@ def cmd_view(path: str, out: str, window: str | None) -> None:
         p = resolve(path, Path.cwd(), "FILE")
     except Failed as e:
         fail(str(e))
-    dst = out_path(out, [p], (".png",))
+    dst = out_file(out, [p], (".png",))
     win = None
     if window:
         m = re.fullmatch(rf"({NUM}),({NUM}),({NUM}),({NUM})", window)
@@ -1930,6 +2055,7 @@ def cmd_view(path: str, out: str, window: str | None) -> None:
     eng = Headless()
     try:
         eng.open(str(p))
+        guard_outputs([dst], [p, *referenced(eng)])  # nor an image the drawing shows
         e = win or eng.inspect().get("extents")
         w, h = 1600, 1100
         if e and e[1][0] > e[0][0] and e[1][1] > e[0][1]:
@@ -2055,6 +2181,7 @@ def cmd_start(file: str | None, port: int) -> None:
             CTL.token_file.write_text(token_path(port).read_text().strip())
             os.umask(old_mask)
             CTL.state.write_text(json.dumps({"port": port, "pid": app_pid(port)}))
+            remember(extra, fresh=True)  # the drawing's xrefs and images are asked for when saving
             print(f"CADCraft is open, remote control on port {port}")
             return
         time.sleep(0.5)
@@ -2071,6 +2198,8 @@ def cmd_show(plan_arg: str) -> None:
     eng = live_engine()
     layers = [lay["name"] for lay in eng.inspect().get("layers", [])]
     plan = load_plan(plan_arg, eng, True, layers)
+    guard_outputs(plan.outputs, live_inputs() + referenced(eng) + plan.inputs)
+    remember(plan.inputs)
     b = Build(eng, plan, new=bool(plan.units))
     try:
         b.run()
@@ -2086,14 +2215,17 @@ def cmd_show(plan_arg: str) -> None:
 
 def cmd_do(ident: str, rest: list[str]) -> None:
     eng = live_engine()
-    chk = Problems()
+    chk, ins, outs = Problems(), [], []
     s = parse_step("do", " ".join([ident, *rest]), chk)
     if s:
         if s["id"].lower() in SAVE_IDS:
             chk.add("do", f'leave out "{s["id"]}": use cadcraft-lite save OUT')
         else:
             check_steps([s], eng.commands(), chk, lookup="cadcraft-lite commands WORD")
+            s["params"] = step_files(s["id"], s["params"], Path.cwd(), chk, "do", ins, outs)
     report(chk, then="run")
+    guard_outputs(outs, live_inputs() + referenced(eng) + ins)
+    remember(ins)
     try:
         print(json.dumps(eng.run(s["id"], s["params"]))[:2000])
     except Failed as e:
@@ -2101,8 +2233,9 @@ def cmd_do(ident: str, rest: list[str]) -> None:
 
 
 def cmd_save(out: str) -> None:
+    dst = out_file(out, live_inputs())  # checked before the app is asked: never a file the app has read
     eng = live_engine()
-    dst = out_path(out, [], KINDS)
+    guard_outputs([dst], referenced(eng))
     b = Build(eng, Plan("", {"commands": {}, "patterns": [], "linetypes": []}), new=False)
     ins = eng.run("getvar", {"name": "INSUNITS"}).get("value")
     b.units = UNIT_NAMES.get(int(ins or 0), "mm")
@@ -2137,6 +2270,7 @@ def cmd_quit() -> None:
             pass
     CTL.forget()
     CTL.token_file.unlink(missing_ok=True)
+    LIVE_INPUTS.unlink(missing_ok=True)
     print("closed")
 
 

@@ -15,7 +15,8 @@ found, run `python3 <this skill's folder>/scripts/cd.py` instead.
 ## Rules
 
 1. Never overwrite the user's files. Always save to a new name. The tool refuses an OUT that
-   already exists; when you remake your own output after a fix, add `--replace`.
+   already exists; when you remake your own output after a fix, add `--replace`. OUT can never be
+   a file the job reads (IN, an `insert FILE.dxf`, a step's `file=`, IN's xrefs), even with `--replace`.
 2. Use only `cadcraft-lite`. Do not write Python, ezdxf or SVG code yourself.
 3. When the tool reports problems, fix those lines in the plan and run it again. Never write
    a program to repair a plan: rewrite the plan.

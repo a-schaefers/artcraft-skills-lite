@@ -7,6 +7,7 @@ Skipped entirely when the Flatpak ai.storyteller.cadcraft isn't installed. Every
 the tests themselves in a temporary folder (nothing in tests/fixtures is read or written), and checked
 by reading the saved file back: coordinates, sizes, areas, PDF page geometry and PNG pixels.
 """
+import importlib.util
 import math
 import os
 import re
@@ -43,9 +44,9 @@ def have_app() -> bool:
         ["flatpak", "info", "ai.storyteller.cadcraft"], capture_output=True).returncode == 0
 
 
-def cd(*args, env=None) -> subprocess.CompletedProcess:
+def cd(*args, env=None, cwd=None) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(CD), *map(str, args)], capture_output=True, text=True,
-                          timeout=600, env={**os.environ, **(env or {})})
+                          timeout=600, env={**os.environ, **(env or {})}, cwd=cwd)
 
 
 def pdf_paths_mm(path: Path) -> list[float]:
@@ -131,6 +132,116 @@ class Headless(unittest.TestCase):
         self.assertIn("never overwritten", cd("convert", out, out, "--replace").stdout)
         self.assertEqual(out.read_bytes(), before)
         self.assertIn("can't save .bmp", cd("make", self.tmp / "x.bmp", "point 0,0").stdout)
+
+    def test_a_file_the_plan_reads_is_an_input_too(self):
+        lib, _ = self.make("lib.dxf", "circle 0,0 r=5")
+        before = lib.read_bytes()
+        link = self.tmp / "link.dxf"
+        os.link(lib, link)  # the same file under another name
+        for args in (("make", lib, "insert lib.dxf at=100,0"),  # an insert FILE, with or without --replace
+                     ("make", lib, "insert lib.dxf at=100,0", "--replace"),
+                     ("make", link, f"insert {lib} at=100,0", "--replace"),
+                     ("make", lib, f"step insert name=lib file={lib} at=[0,0]", "--replace"),  # a raw step's file
+                     ("edit", link, lib, "point 1,1", "--replace"),
+                     ("edit", self.make("a.dxf", "point 0,0")[0], lib, "insert lib.dxf at=0,0", "--replace")):
+            r = cd(*args, cwd=self.tmp)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn(f"{lib} is one of the input files: pick a new name, inputs are never overwritten",
+                          r.stdout.replace(str(link), str(lib)), args)
+        self.assertEqual(lib.read_bytes(), before)
+        plan = self.tmp / "sub" / "plan.txt"  # a plan in another folder: OUT still names the current one
+        plan.parent.mkdir()
+        plan.write_text("insert ../lib.dxf at=100,0\n")
+        r = cd("make", "out.dxf", plan, cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.tmp / "out.dxf").exists())
+        self.assertIn("Block Reference", r.stdout)
+
+    def test_a_raw_steps_file_in_a_plan_elsewhere_is_the_file_the_app_reads(self):
+        lib, _ = self.make("lib.dxf", "circle 0,0 r=5")
+        before = lib.read_bytes()
+        sub = self.tmp / "sub"
+        sub.mkdir()
+        plan = sub / "plan.txt"  # no sub/lib.dxf: the step reads ./lib.dxf, so OUT can't be ./lib.dxf
+        plan.write_text("step insert name=lib file=lib.dxf at=[0,0]\n")
+        r = cd("make", "lib.dxf", plan, "--replace", cwd=self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"{lib} is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        self.assertEqual(lib.read_bytes(), before)
+        r = cd("make", "probe.dxf", plan, cwd=self.tmp)  # and the drawing really holds ./lib.dxf
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("1 Block Reference", r.stdout)
+        self.assertIn("size 10 x 10", r.stdout)
+        shutil.copy(lib, sub / "lib.dxf")  # a file beside the plan comes first, as for `insert FILE`
+        r = cd("make", "lib.dxf", plan, "--replace", cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"{sub / 'lib.dxf'} is one of the input files",
+                      cd("make", sub / "lib.dxf", plan, "--replace", cwd=self.tmp).stdout)
+
+    def test_a_file_a_step_writes_and_a_drawings_xrefs_are_guarded_too(self):
+        lib, _ = self.make("lib.dxf", "circle 0,0 r=5")
+        before = lib.read_bytes()
+        csv = self.tmp / "t.csv"
+        csv.write_text("keep\n")
+        r = cd("make", "x.dxf", "point 0,0\nstep dataextraction file=t.csv", cwd=self.tmp)  # written beside OUT
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"{csv} already exists: pick a new name (or add --replace", r.stdout)
+        r = cd("make", "x.dxf", f"insert {lib} at=0,0\nstep dataextraction file=lib.dxf", "--replace", cwd=self.tmp)
+        self.assertIn(f"{lib} is one of the input files", r.stdout)
+        self.assertEqual(csv.read_text(), "keep\n")
+        self.assertFalse((self.tmp / "x.dxf").exists())
+        r = cd("make", "x.dxf", "point 0,0\nstep dataextraction file=t.csv", "--replace", cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Count,Name", csv.read_text())
+        # a drawing's xref is an input of edit, convert and view
+        xr, _ = self.make("xr.dxf", f"point 0,0\nstep xattach path={lib}\nstep imageattach path={self.make('p.png', 'circle 0,0 r=5')[0]}")
+        for args in (("edit", xr, lib, "point 1,1", "--replace"), ("convert", xr, lib, "--replace"),
+                     ("view", xr, self.tmp / "p.png", "--replace")):
+            r = cd(*args)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn("is one of the input files", r.stdout, args)
+        self.assertEqual(lib.read_bytes(), before)
+        # a path= that is an object's handle is left alone
+        r = cd("make", self.tmp / "a.dxf", 'circle 0,0 r=1 name=c\nline 0,0 100,0 name=l\n'
+                                           'step arraypath {"handles": ["$c"], "path": "$l", "count": 3}')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("3 Circle", r.stdout)
+        spec = importlib.util.spec_from_file_location("cd_tool", CD)
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        ins, outs = [], []
+        self.assertEqual(tool.step_files("arraypath", {"path": "1A3"}, self.tmp, lite.Problems(), "line 1", ins, outs),
+                         {"path": "1A3"})
+        self.assertEqual((ins, outs), ([], []))
+
+    def test_a_nul_in_a_file_name_is_a_plan_problem(self):
+        r = cd("make", self.tmp / "n.dxf", 'step insert name=x file="a\x00b.dxf" at=[0,0]'.replace("\x00", "\\u0000"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("line 1: file= can't hold a NUL character", r.stdout)
+        self.assertIn("nothing was saved", r.stdout)
+
+    def test_a_folder_named_like_out_is_refused(self):
+        d = self.tmp / "e.dxf"
+        d.mkdir()
+        for args in (("make", d, "point 0,0", "--replace"), ("make", d, "point 0,0")):
+            r = cd(*args)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn(f"{d} is a folder: pick a file name for OUT", r.stdout)
+        self.assertTrue(d.is_dir())
+
+    def test_live_save_never_overwrites_a_file_the_app_read(self):
+        # start FILE, show (insert FILE) and do record what they read; save checks it before the app is asked
+        state = self.tmp / "state"
+        state.mkdir()
+        lib, _ = self.make("lib.dxf", "circle 0,0 r=5")
+        (state / "inputs.json").write_text(f'["{lib}"]')
+        r = cd("save", lib, "--replace", env={"CADCRAFT_LITE_STATE": str(state)})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"{lib} is one of the input files: pick a new name, inputs are never overwritten", r.stdout)
+        r = cd("save", self.tmp / "new.dxf", env={"CADCRAFT_LITE_STATE": str(state)})
+        self.assertIn("the app is not started", r.stdout)
 
     def test_a_floor_plan_has_openings_and_plots_at_scale(self):
         plan = ("units mm\nsheet A3 scale=1:50\nlayer Walls\n"

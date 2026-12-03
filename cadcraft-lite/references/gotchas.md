@@ -49,3 +49,14 @@
     The tool quits with the control channel's `app.quit`, then by the PID listening on its port.
 15. **`cadcraft-cli convert` replaces an existing OUT without asking** (only inputs are guarded by
     `--in-place`). The tool refuses an existing OUT unless `--replace`.
+16. **`insert FILE.dxf` reads the file at run time, and the save can then write over it**:
+    `make lib.dxf "insert lib.dxf at=100,0" --replace` replaced lib.dxf with a drawing of one
+    block reference to itself. The tool counts every file a plan reads (`insert FILE`, a raw
+    step's `file=`/`path=`/`patternFile=`/`template=`) as an input, and refuses it as OUT.
+17. **The headless app reads a step's relative `file=` from the folder the tool started in, not
+    the plan file's folder**: with `sub/plan.txt` holding `step insert file=lib.dxf`, the app
+    read `./lib.dxf` while the check looked at `sub/lib.dxf`. The tool now hands the app the
+    absolute path it checked (beside the plan first, else the current folder).
+18. **`dataextraction file=` (and `layout option=saveas path=`) writes over an existing file
+    without asking**: a `t.csv` was replaced. The tool checks such files with OUT before
+    anything runs: an existing one needs `--replace`, and an input is never one of them.
