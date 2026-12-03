@@ -17,9 +17,9 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lite import (App, Failed, Problems, check_steps, decode_png, describe, did_you_mean, encode_png,  # noqa: E402
-                  fail, fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report, resolve,
-                  settings, sheet)
+from lite import (ROOTS, App, Failed, Problems, check_steps, decode_png, describe, did_you_mean,  # noqa: E402
+                  encode_png, fail, fmt, guard_outputs, out_path, parse_step, plan_lines, read_plan_text, report,
+                  resolve, settings, sheet)
 
 APP = App("ai.storyteller.lightcraft", "lightcraft-cli")
 STATE = Path(os.environ.get("LIGHTCRAFT_LITE_STATE") or Path.home() / ".cache" / "lightcraft-lite")
@@ -101,7 +101,8 @@ USAGE = {
     "straighten": "straighten DEGREES (-45 to 45), or straighten auto",
     "rotate": "rotate left|right",
     "flip": "flip horizontal|vertical",
-    "area": "area center|top|bottom|left|right|X,Y,R [exposure=] [saturation=] ... [invert=true] [size=0-1]",
+    "area": "area center|top|bottom|left|right|X,Y,R [exposure=] [saturation=] ... [invert=true] [size=0-1] "
+            "[feather=0-100 (circles)]",
     "heal": "heal X,Y [size=0.03]   (X,Y from 0 to 1, from the top left)",
     "dust": "dust   (find and heal sensor-dust spots)",
     "curve": "curve master|red|green|blue X,Y X,Y ...   (0-1, e.g. curve master 0,0 0.25,0.2 0.75,0.8 1,1)",
@@ -186,6 +187,8 @@ def control_id(word: str) -> str | None:
 def num(s, where, what, chk, low=None, high=None):
     try:
         v = float(s)
+        if v != v or v in (float("inf"), float("-inf")):
+            raise ValueError
     except (TypeError, ValueError):
         chk.add(where, f"{what} must be a number, not {json.dumps(s)}")
         return None
@@ -206,8 +209,9 @@ def point(s: str, n: int):
 
 # ---------- the plan ----------
 
-def compile_plan(text: str, chk: Problems) -> tuple[list[dict], dict]:
-    """Plan lines -> LightCraft steps [{_where, command, params}] and export options."""
+def compile_plan(text: str, chk: Problems, inputs: list | None = None) -> tuple[list[dict], dict]:
+    """Plan lines -> LightCraft steps [{_where, command, params}] and export options. inputs (a list):
+    the existing files that reading `step` lines name are added to it, so they are guarded as inputs."""
     cat = catalog()
     steps, export, seen = [], {}, set()
     add = lambda where, cmd, **p: steps.append({"_where": where, "command": cmd, "params": p})  # noqa: E731
@@ -251,7 +255,10 @@ def compile_plan(text: str, chk: Problems) -> tuple[list[dict], dict]:
                 **({"bw": True} if word == "bw" else {}))
         elif word == "wb":
             no_opts(("temp", "tint"))
-            if arg:
+            if arg and ("temp" in opts or "tint" in opts):
+                chk.add(where, f'"wb {arg}" sets the white balance itself, so temp=/tint= would be ignored: '
+                               "write wb temp=K tint=N alone, or drop them")
+            elif arg:
                 mode = {m.lower(): m for m in WB}.get(arg.lower())
                 if not mode:
                     chk.add(where, f'wb must be one of: {", ".join(WB)} (not "{arg}"){did_you_mean(arg, WB)}')
@@ -266,23 +273,23 @@ def compile_plan(text: str, chk: Problems) -> tuple[list[dict], dict]:
                     add(where, "develop.wb", mode="custom", temp=t, tint=tint)
         elif word == "crop":
             no_opts(("angle",))
-            seen.add("crop")
             rect = point(arg, 4)
+            angle = num(opts["angle"], where, "angle", chk, -45, 45) if "angle" in opts else None
+            if angle is not None:
+                seen.add("turn")
             if rect:
                 if not (all(0 <= v <= 1 for v in rect) and rect[0] < rect[2] and rect[1] < rect[3]):
                     chk.add(where, "crop X0,Y0,X1,Y1 are fractions 0-1 of the picture, left/top first "
                                    "(e.g. crop 0.1,0.1,0.9,0.9)")
                 else:
-                    p = {"rect": rect}
-                    if "angle" in opts and (a := num(opts["angle"], where, "angle", chk, -45, 45)) is not None:
-                        p["angle"] = a
-                    add(where, "crop.set", **p)
+                    add(where, "crop.set", rect=rect, **({} if angle is None else {"angle": angle}))
                     seen.add("rect")
-            elif re.fullmatch(r"\d+(\.\d+)?x\d+(\.\d+)?", arg):  # as written: 4x5 is portrait, 16x9 wide
-                w, h = (float(v) for v in arg.split("x"))
-                add(where, "crop.aspect", aspect=[w, h])
-            elif arg in ("original", "free"):
-                add(where, "crop.aspect", aspect=arg)
+            elif re.fullmatch(r"\d+(\.\d+)?x\d+(\.\d+)?", arg) or arg in ("original", "free"):
+                # as written: 4x5 is portrait, 16x9 wide
+                add(where, "crop.aspect", aspect=arg if arg in ("original", "free") else
+                    [float(v) for v in arg.split("x")])
+                if angle is not None:  # the shape turned: LightCraft keeps the largest crop of it that fits
+                    add(where, "crop.straighten", angle=angle)
             elif "," in arg and " " not in arg:
                 chk.add(where, f"crop X0,Y0,X1,Y1 needs 4 numbers, not {len(arg.split(','))}: {USAGE['crop']}")
             elif " " in arg:
@@ -345,7 +352,10 @@ def compile_plan(text: str, chk: Problems) -> tuple[list[dict], dict]:
                     add(where, "develop.set", values=vals)
         elif word == "size":
             no_opts(("percent",))
-            if "percent" in opts:
+            if "percent" in opts and arg:
+                chk.add(where, f'size takes a size or percent=, not both: write size {arg} or '
+                               f'size percent={opts["percent"]}')
+            elif "percent" in opts:
                 if (p := num(opts["percent"], where, "percent", chk, 1, 400)) is not None:
                     export.update(percent=p, dontEnlarge=False)
             elif m := re.fullmatch(r"(\d+)x(\d+)", arg):
@@ -392,7 +402,7 @@ def compile_plan(text: str, chk: Problems) -> tuple[list[dict], dict]:
                     chk.add(where, f'leave out "{s["id"]}": it changes files on disk beside the photo, and '
                                    "lightcraft-lite never changes IN")
                 else:
-                    check_steps([s], cat["commands"], chk, lookup="lightcraft-lite commands WORD")
+                    check_raw(s, cat["commands"], chk, inputs)
                     steps.append({"_where": where, "command": s["id"], "params": s["params"]})
         elif cid := control_id(head):
             no_opts()
@@ -406,19 +416,47 @@ def compile_plan(text: str, chk: Problems) -> tuple[list[dict], dict]:
             hint = did_you_mean(head, words + list(cat["controls"]))
             chk.add(where, f'"{head}" is not a plan word{hint}. Words: {", ".join(w for w in USAGE if w != "control")}, '
                            f"or a control such as exposure/contrast/saturation (lightcraft-lite controls)")
-    if "_exact" in export and seen & {"rect", "turn"}:
-        export.pop("_exact")  # the plan crops exactly or turns the picture: size only fits it in the box
-    elif "_exact" in export:  # size WxH decides the shape: a crop shape line would only round it off
+    if "_exact" in export:  # size WxH decides the shape: a crop shape line would only round it off
         steps = [s for s in steps if s["command"] != "crop.aspect"]
+        # a turn, an exact crop or a raw step can change the picture's shape in ways only LightCraft knows:
+        # develop first, then crop that result to exactly WxH (see develop())
+        export["_bake"] = bool(seen & {"rect", "turn"}) or any(reshapes(s) for s in steps)
     return steps, export
 
 
-def finish(steps: list[dict], export: dict, src: Path, dst: Path) -> list[dict]:
+# Commands that never change the developed picture's size or shape (size WxH crops the source directly).
+KEEPS_SIZE = {"preset.apply", "develop.profile", "develop.auto", "develop.treatment", "develop.wb", "develop.curve",
+              "mask.add", "mask.invert", "mask.adjust", "spot.add", "spot.findDust", "photo.flipHorizontal",
+              "photo.flipVertical"}
+
+
+def reshapes(step: dict) -> bool:
+    """A step that may change the picture's size or shape: a turn, a crop, geometry or lens distortion."""
+    cmd, p = step["command"], step.get("params") or {}
+    if cmd == "develop.set":
+        ids = [p.get("control")] + list(p.get("values") or {})
+        return any(isinstance(i, str) and i.startswith(("crop.", "geometry.", "optics.")) for i in ids)
+    return cmd not in KEEPS_SIZE
+
+
+def check_raw(s: dict, commands: dict, chk: Problems, inputs: list | None) -> None:
+    """A `step` line's id and params, and what it does to files. The commands this tool knows (STEP_WRITES:
+    guarded like OUT; STEP_READS: inputs) keep their own handling; any other step that lite.step_files says
+    writes or changes a file is refused, and the existing files a reading step names join the inputs."""
+    known = s["id"] in STEP_WRITES or s["id"] in STEP_READS
+    check_steps([s], commands, chk, lookup="lightcraft-lite commands WORD", inputs=inputs,
+                refuse_writes=not known)
+
+
+def finish(steps: list[dict], export: dict, src: Path, dst: Path, dims: tuple[int, int] | None = None,
+           name: str = "") -> list[dict]:
     """The steps for one picture: an exact-size crop worked out in whole pixels (so 1080x1350 comes
-    out 1080x1350, not 1078x1350), a warning when the picture is enlarged a lot, and the export."""
+    out 1080x1350, not 1078x1350), a warning when the picture is enlarged a lot, and the export.
+    dims: src's size when it is known (a developed picture), else LightCraft reads it."""
     export = dict(export)
     exact = export.pop("_exact", None)
-    sw, sh = picture_dims(src)
+    export.pop("_bake", None)
+    sw, sh = dims or picture_dims(src)
     steps = list(steps)
     if exact:
         w, h, where = exact
@@ -436,7 +474,7 @@ def finish(steps: list[dict], export: dict, src: Path, dst: Path) -> list[dict]:
             steps.append({"_where": where, "command": "crop.aspect", "params": {"aspect": [w, h]}})
     target = max(export.get("width", 0), export.get("height", 0), export.get("longEdge", 0))
     if target and target > 2 * max(sw, sh):
-        print(f"warning: {src.name} is only {sw}x{sh}{' after cropping' if exact else ''}; making it {target} px enlarges it "
+        print(f"warning: {name or src.name} is only {sw}x{sh}{' after cropping' if exact else ''}; making it {target} px enlarges it "
               f"{target / max(sw, sh):.1f} times, so it will look soft")
     return steps + [export_step(dst, export)]
 
@@ -454,9 +492,21 @@ def area(where, arg, opts, chk, add):
     if not vals:
         chk.add(where, f"say what to change in the area, e.g. exposure=0.5; usage: {USAGE['area']}")
         return
-    size = num(opts.get("size", 0.35), where, "size", chk, 0.02, 1) or 0.35
-    feather = num(opts.get("feather", 50), where, "feather", chk, 0, 100) or 50
+    size = num(opts.get("size", 0.35), where, "size", chk, 0.02, 1)
+    feather = num(opts.get("feather", 50), where, "feather", chk, 0, 100)
+    if "invert" in opts and not isinstance(opts["invert"], bool):
+        chk.add(where, f'invert must be true or false, not {json.dumps(str(opts["invert"]))}')
     xyr = point(arg, 3)
+    if xyr and "size" in opts:
+        chk.add(where, "area X,Y,R gives the circle's radius as R: drop size= (size= is for area center and "
+                       "the edges)")
+        return
+    if arg in ("top", "bottom", "left", "right") and "feather" in opts:
+        chk.add(where, f"feather= is only for a circle (area center or area X,Y,R); area {arg} is a gradient "
+                       "whose softness is how far it reaches: size=")
+        return
+    if size is None or feather is None:
+        return
     if arg == "center" or xyr:
         cx, cy, r = xyr if xyr else (0.5, 0.5, size)
         add(where, "mask.add", kind="radial", center=[cx, cy], rx=r, ry=r, feather=feather)
@@ -475,22 +525,52 @@ def area(where, arg, opts, chk, add):
 
 # ---------- running LightCraft ----------
 
+class StepFailed(Failed):
+    """A step LightCraft refused: the message names its plan line."""
+
+
 def run_steps(args: list[str], steps: list[dict]) -> list[dict]:
-    """Run steps in one headless LightCraft; fail naming the plan line of the step that failed."""
+    """Run steps in one headless LightCraft; raise Failed (StepFailed naming the plan line of a step that
+    failed), so batch can go on with the next picture."""
     script = "".join(json.dumps({"command": s["command"], "params": s["params"]}) + "\n" for s in steps)
-    try:
-        out = APP.cli("run", *args, "--script", "-", input=script, ok_codes=(0, 1))
-    except Failed as e:
-        fail(str(e))
+    out = APP.cli("run", *args, "--script", "-", input=script, ok_codes=(0, 1))
     results = [json.loads(ln) for ln in out.splitlines() if ln.startswith("{")]
     for s, r in zip(steps, results):
         if not r.get("ok"):
-            print(f"FAILED at {s['_where']}: {r.get('error')}")
-            print("nothing was saved; fix that line and run again.")
-            sys.exit(1)
+            raise StepFailed(f"FAILED at {s['_where']}: {r.get('error')}")
     if len(results) < len(steps):
-        fail("LightCraft stopped early: " + (out.strip().splitlines() or ["no message"])[-1])
+        raise Failed("LightCraft stopped early: " + (out.strip().splitlines() or ["no message"])[-1])
     return results
+
+
+def run_or_stop(args: list[str], steps: list[dict]) -> list[dict]:
+    """run_steps for one job: a failed step stops it, saying which line to fix."""
+    try:
+        return run_steps(args, steps)
+    except StepFailed as e:
+        print(e)
+        print("nothing was saved; fix that line and run again.")
+        sys.exit(1)
+    except Failed as e:
+        fail(str(e))
+
+
+def develop(steps: list[dict], export: dict, src: Path, dst: Path) -> dict:
+    """Run the plan on src and save dst; the export's result ({width, height...}). size WxH comes out exactly
+    WxH: when the plan turns, crops exactly or reshapes the picture (or one run missed the size), the plan
+    is developed into a full-size 16-bit TIFF first, and that is cropped to WxH in whole pixels."""
+    exact = export.get("_exact")
+    if not (exact and export.get("_bake")):
+        res = run_steps(["--import", str(src)], finish(steps, export, src, dst))[-1]["result"]
+        if not exact or (res.get("width"), res.get("height")) == tuple(exact[:2]):
+            return res
+    with tempfile.TemporaryDirectory(dir=STATE_TMP()) as t:
+        mid = Path(t) / "developed.tif"
+        full = {"path": str(mid), "format": "tiff", "longEdge": 0, "bitDepth": 16, "metadata": "all"}
+        r = run_steps(["--import", str(src)], [*steps, {"_where": "saving", "command": "app.export",
+                                                         "params": full}])[-1]["result"]
+        return run_steps(["--import", str(mid)], finish([], export, mid, dst, (int(r["width"]), int(r["height"])),
+                                                         src.name))[-1]["result"]
 
 
 def step_files(steps: list[dict]) -> tuple[list[Path], list[Path]]:
@@ -511,7 +591,7 @@ def step_files(steps: list[dict]) -> tuple[list[Path], list[Path]]:
     return reads, writes
 
 
-def guard(targets: list[Path], inputs: list[Path], steps: list[dict] = ()) -> None:
+def guard(targets: list[Path], inputs: list[Path], steps: list = ()) -> None:
     """Every file this job writes (OUT and what step lines write), checked before anything is written."""
     reads, writes = step_files(list(steps))
     guard_outputs([*targets, *writes], [*inputs, *reads])
@@ -524,10 +604,11 @@ def export_step(dst: Path, export: dict) -> dict:
     return {"_where": "saving", "command": "app.export", "params": p}
 
 
-def load_plan(arg: str) -> tuple[list[dict], dict]:
+def load_plan(arg: str, inputs: list | None = None) -> tuple[list[dict], dict]:
+    """The checked plan; inputs (a list) gains the existing files its reading `step` lines name."""
     text, _ = read_plan_text(arg, words=set(USAGE) | set(CONTROL_WORDS))
     chk = Problems()
-    steps, export = compile_plan(text, chk)
+    steps, export = compile_plan(text, chk, inputs)
     report(chk)
     return steps, export
 
@@ -537,11 +618,16 @@ def cmd_edit(src: str, out: str, plan: str) -> None:
         inp = resolve(src, Path.cwd(), "IN")
     except Failed as e:
         fail(str(e))
-    steps, export = load_plan(plan)
-    guard([Path(out)], [inp], steps)
-    dst = out_path(out, [inp], KINDS)
-    res = run_steps(["--import", str(inp)], finish(steps, export, inp, dst))
-    done = res[-1]["result"]
+    inputs = [inp]
+    steps, export = load_plan(plan, inputs)
+    guard([Path(out)], inputs, steps)
+    dst = out_path(out, inputs, KINDS)
+    try:
+        done = develop(steps, export, inp, dst)
+    except StepFailed as e:
+        print(e)
+        print("nothing was saved; fix that line and run again.")
+        sys.exit(1)
     if not dst.exists():
         fail(f"LightCraft reported success but {dst} is not there")
     print(f"saved {dst} ({done['width']}x{done['height']}, {dst.stat().st_size // 1024} KB)")
@@ -554,12 +640,18 @@ def cmd_batch(folder: str, outdir: str, plan: str, ext: str) -> None:
         fail(f"no such folder: {src}")
     if src == dst:
         fail("OUTDIR must be a different folder from FOLDER, so no picture is overwritten")
+    if not any(r == dst or r in dst.parents for r in ROOTS):  # the sandbox sees its own /var/tmp, /opt...
+        fail(f"OUTDIR {dst} is outside your home folder and /tmp, where the app can't write: "
+             "pick a folder in your home folder")
+    if dst.exists() and not dst.is_dir():
+        fail(f"OUTDIR {dst} is a file, not a folder: pick a folder name")
     if "." + ext.lower().lstrip(".") not in KINDS:
         fail(f"--as {ext}? use one of: {' '.join(k.lstrip('.') for k in KINDS)}")
     files = sorted(p for p in src.iterdir() if p.suffix.lower() in PICTURES)
     if not files:
         fail(f"no pictures in {src}")
-    steps, export = load_plan(plan)
+    inputs = list(files)
+    steps, export = load_plan(plan, inputs)
     targets: dict[Path, Path] = {}  # every output, worked out before anything is written
     for f in files:
         target = dst / (f.stem + "." + ext.lower().lstrip("."))
@@ -567,18 +659,35 @@ def cmd_batch(folder: str, outdir: str, plan: str, ext: str) -> None:
             fail(f"{targets[target].name} and {f.name} would both be saved as {target}: rename one of them")
         targets[target] = f
     # done ones are skipped, not replaced; the rest and what step lines write are guarded like OUT
-    guard([t for t in targets if not t.exists()], files, steps)
-    dst.mkdir(parents=True, exist_ok=True)
+    guard([t for t in targets if not t.exists()], inputs, steps)
+    try:
+        dst.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=dst):  # LightCraft would fail on every picture
+            pass
+    except OSError as e:
+        fail(f"can't write in OUTDIR {dst} ({e.strerror}): pick a folder you can write to")
     made = skipped = 0
+    failed = []
     for target, f in targets.items():
         if target.exists():
             skipped += 1
             continue
-        res = run_steps(["--import", str(f)], finish(steps, export, f, target))
-        r = res[-1]["result"]
+        try:  # one picture LightCraft can't read (or a step it refuses for it) doesn't stop the rest
+            r = develop(steps, export, f, target)
+            if not target.is_file():
+                raise Failed(f"LightCraft reported success but {target} is not there")
+        except Failed as e:
+            print(f"error: {f.name}: {e}")
+            failed.append(f.name)
+            continue
         print(f"saved {target} ({r['width']}x{r['height']})")
         made += 1
-    print(f"done: {made} saved, {skipped} already there (delete them to redo)")
+    done = f"done: {made} saved, {skipped} already there (delete them to redo)"
+    if failed:
+        print(f"{done}, {len(failed)} failed: {', '.join(failed)}")
+        print("fix or move the failed pictures (each error says why) and run batch again; the saved ones are skipped")
+        sys.exit(1)
+    print(done)
 
 
 def cmd_check(plan: str) -> None:
@@ -663,7 +772,7 @@ def cmd_looks(args: list[str]) -> None:
                       {"_where": pid, "command": "preset.apply", "params": {"id": pid}},
                       {"_where": pid, "command": "app.export",
                        "params": {"path": f"{t}/{i:03d}.png", "format": "png", "longEdge": 240}}]
-        run_steps(["--import", str(inp)], steps)
+        run_or_stop(["--import", str(inp)], steps)
         frames = [decode_png(Path(f"{t}/{i:03d}.png").read_bytes()) for i in range(len(ids))]
     cols = 6 if len(ids) > 12 else 4 if len(ids) > 4 else len(ids)
     W, H, px = sheet(frames, cols)
@@ -755,6 +864,12 @@ def cmd_start(file: str | None, port: int) -> None:
         return
     except (OSError, ValueError, KeyError):
         pass
+    try:  # something else answers there: the app couldn't listen, and lightcraft-lite would drive that
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        fail(f"port {port} is already in use by another program: pick a free one with --port N "
+             f"(e.g. --port {port + 1})")
+    except OSError:
+        pass
     extra = []
     if file:
         try:
@@ -780,11 +895,12 @@ def cmd_start(file: str | None, port: int) -> None:
 
 
 def cmd_show(plan: str) -> None:
-    steps, export = load_plan(plan)
+    inputs = opened()
+    steps, export = load_plan(plan, inputs)
     if export:
         print("note: size/quality/watermark/metadata lines only matter when saving (save OUT)")
-    guard([], opened(), steps)
-    remember(step_files(steps)[0])
+    guard([], inputs, steps)
+    remember([*step_files(steps)[0], *inputs])
     if not steps:
         live_port()
         print("ok: 0 step(s) applied to the open photo")
@@ -804,11 +920,15 @@ def cmd_show(plan: str) -> None:
 def cmd_do(ident: str, rest: list[str]) -> None:
     chk = Problems()
     s = parse_step("do", " ".join([ident, *rest]), chk)
-    if s:
-        check_steps([s], catalog()["commands"], chk, lookup="lightcraft-lite commands WORD")
+    inputs = opened()
+    if s and changes_disk(s["id"], s["params"]):
+        chk.add("do", f'leave out "{s["id"]}": it changes files on disk beside the photo, and lightcraft-lite '
+                      "never changes the files it opened")
+    elif s:
+        check_raw(s, catalog()["commands"], chk, inputs)
     report(chk, then="run")
-    guard([], opened(), [s])
-    remember(step_files([s])[0])
+    guard([], inputs, [s])
+    remember([*step_files([s])[0], *inputs])
     out = live(["--script", "-"], json.dumps({"command": s["id"], "params": s["params"]}) + "\n")
     for ln in out.splitlines():
         if ln.startswith("{"):

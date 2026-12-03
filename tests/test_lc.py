@@ -215,6 +215,117 @@ class Headless(unittest.TestCase):
         self.assertEqual(steps[0]["params"]["path"], str(Path.home() / "lc-x" / "k.txt"))
         self.assertEqual(steps[1]["params"]["paths"], [str(Path.cwd() / "rel.lcpreset")])
 
+    def test_batch_outdir_must_be_in_the_sandbox_and_writable(self):
+        """The sandbox has its own /var/tmp: a batch there 'saved' every picture into nothing."""
+        src = self.tmp / "in"
+        src.mkdir()
+        shutil.copy(FIGURE, src / "a.png")
+        outside = Path("/var/tmp") / f"lc-test-{os.getpid()}"
+        self.addCleanup(shutil.rmtree, outside, True)
+        r = lc("batch", src, outside, "exposure 0.3")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"OUTDIR {outside} is outside your home folder and /tmp, where the app can't write", r.stdout)
+        self.assertNotIn("saved", r.stdout)
+        locked = self.tmp / "locked"
+        locked.mkdir(mode=0o555)
+        self.addCleanup(locked.chmod, 0o755)
+        r = lc("batch", src, locked / "sub", "exposure 0.3")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"can't write in OUTDIR {locked / 'sub'} (Permission denied)", r.stdout)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_batch_goes_on_past_a_picture_it_cannot_read(self):
+        src, dst = self.tmp / "in", self.tmp / "out"
+        src.mkdir()
+        shutil.copy(FIGURE, src / "a.png")
+        (src / "b.jpg").write_text("not a picture")
+        shutil.copy(FIGURE, src / "c.png")
+        r = lc("batch", src, dst, "exposure 0.3")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("error: b.jpg: ", r.stdout)
+        self.assertIn("done: 2 saved, 0 already there (delete them to redo), 1 failed: b.jpg", r.stdout)
+        self.assertEqual(sorted(p.name for p in dst.iterdir()), ["a.jpg", "c.jpg"])
+
+    def test_size_is_exact_after_turning_or_cropping(self):
+        """SKILL.md: size WxH is exactly that many pixels, also after straighten, rotate or an exact crop."""
+        for plan in ("straighten 3", "rotate left", "crop 0.1,0.1,0.9,0.9", "crop 4x5 angle=5"):
+            out = self.tmp / "e.jpg"
+            r = lc("edit", FIGURE, out, f"{plan}\nsize 540x675", "--replace")
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("(540x675,", r.stdout, plan)
+            self.assertEqual(mean(out, self.tmp)[:2], (540, 675), plan)
+
+    def test_start_refuses_a_busy_port(self):
+        """Something already listens on the port: start must not launch the app and then drive that."""
+        import socket
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen()
+        self.addCleanup(srv.close)
+        port = srv.getsockname()[1]
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        marker = self.tmp / "launched"
+        (fake / "flatpak").write_text(f"#!/bin/sh\ntouch {marker}\n")  # never a real window
+        (fake / "flatpak").chmod(0o755)
+        env = {"PATH": f"{fake}:{os.environ['PATH']}", "LIGHTCRAFT_LITE_STATE": str(self.tmp / "state")}
+        r = lc("start", "--port", port, env=env)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"port {port} is already in use by another program: pick a free one with --port N", r.stdout)
+        self.assertFalse(marker.exists())
+
+    def test_area_and_crop_settings_are_applied_or_refused(self):
+        sys.path.insert(0, str(LC.parent))
+        import lc as lcmod
+        chk = lite.Problems()
+        steps, _ = lcmod.compile_plan("area center exposure=1 feather=0\ncrop 4x5 angle=5", chk)
+        self.assertEqual(chk.items, [])
+        self.assertEqual(steps[0]["params"]["feather"], 0)
+        self.assertEqual([(s["command"], s["params"]) for s in steps[-2:]],
+                         [("crop.aspect", {"aspect": [4.0, 5.0]}), ("crop.straighten", {"angle": 5})])
+        chk = lite.Problems()
+        lcmod.compile_plan("area top exposure=1 feather=20\narea 0.5,0.5,0.3 exposure=1 size=0.5\n"
+                           "wb daylight temp=8000\nsize 1080 percent=50", chk)
+        text = "\n".join(chk.items)
+        self.assertIn("line 1: feather= is only for a circle", text)
+        self.assertIn("line 2: area X,Y,R gives the circle's radius as R: drop size=", text)
+        self.assertIn('line 3: "wb daylight" sets the white balance itself', text)
+        self.assertIn("line 4: size takes a size or percent=, not both", text)
+
+    def test_raw_steps_that_write_files_are_refused_and_read_files_are_inputs(self):
+        """merge.panorama previewPath= writes a file, library.smartPreviewsLocation path= moves files into a
+        folder: neither is in the tool's own lists, so lite.step_files catches them."""
+        src = self.tmp / "in.png"
+        shutil.copy(FIGURE, src)
+        out = self.tmp / "o.jpg"
+        r = lc("edit", src, out, f"step merge.panorama previewPath={self.tmp / 'pano.jpg'}\n"
+                                 f"step library.smartPreviewsLocation path={self.tmp} existing=move\nexposure 1")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('line 1: leave out "merge.panorama": previewPath=', r.stdout)
+        self.assertIn('line 2: leave out "library.smartPreviewsLocation": path=', r.stdout)
+        self.assertIn("only OUT is saved, and no other file is changed", r.stdout)
+        self.assertFalse(out.exists())
+        # a reading step's existing file is an input: OUT can't be it, even with --replace
+        r = lc("edit", src, src.with_suffix(".jpg"), f"step export.checkTarget path={src.with_suffix('.jpg')}")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        r = lc("edit", src, src.with_suffix(".jpg"), f"step export.checkTarget path={src.with_suffix('.jpg')}",
+               "--replace")
+        self.assertIn("is one of the input files", r.stdout)
+        # live `do` lines too, refused before any app is asked (nothing listens on port 1)
+        state = self.tmp / "state"
+        state.mkdir()
+        (state / "state.json").write_text(f'{{"port": 1, "pid": 0, "open": ["{src}"]}}')
+        env = {"LIGHTCRAFT_LITE_STATE": str(state)}
+        r = lc("do", "merge.hdr", f"previewPath={self.tmp / 'hdr.jpg'}", env=env)
+        self.assertIn('leave out "merge.hdr": previewPath=', r.stdout)
+        r = lc("do", "photo.rename", "template=x-{name}", env=env)
+        self.assertIn('leave out "photo.rename"', r.stdout)
+        self.assertTrue(src.exists())
+        # a raw step the SKILL teaches still runs
+        r = lc("edit", src, out, "step develop.set control=light.exposure value=1")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(out.exists())
+
     def test_lookups(self):
         self.assertIn("light.exposure", lc("controls", "exposure").stdout)
         self.assertIn("teal-orange", lc("looks").stdout)
