@@ -3,7 +3,7 @@ name: filmcraft-lite
 description: Make and edit videos with FilmCraft (ArtCraft's Premiere-like video editor; its Flatpak, AppImage, package or .tar.gz) through one small tool, filmcraft-lite. Use for any video job - cut, trim, join, speed, reverse, freeze, zoom/Ken Burns, vertical crops, transitions, effects, colour looks, green screen, picture-in-picture, logos, blurring faces, titles, subtitles, narration (text to speech), music with ducking, GIF/MP3 - for finding shots or seeing a whole video at once, or when the user mentions FilmCraft.
 metadata:
   upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a filmcraft/
-  app: FilmCraft 0.21.0 (47fe40129)
+  app: FilmCraft 0.21.0 (1d72183db)
 ---
 
 # FilmCraft (lite)

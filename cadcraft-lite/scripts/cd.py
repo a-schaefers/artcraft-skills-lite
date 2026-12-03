@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a cadcraft/
-# app: CADCraft 0.21.0 (197081f40)
+# app: CADCraft 0.21.0 (8c0f7658a)
 """cadcraft-lite: exact 2D drawings with CADCraft (ArtCraft's AutoCAD) from plain plan lines.
 
 A plan is lines like `rect 0,0 size=100x60 round=5 name=plate`, `hole 20,20 d=6`, `dims plate`,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a pdfcraft/
-# app: PdfCraft 0.23.2 (6ab40c5f0)
+# app: PdfCraft 0.23.2 (1955e5635)
 """pdfcraft-lite: merge, split, mark, fill, sign, redact, OCR and protect PDFs with PdfCraft, from plain plan lines.
 
 A plan is lines like `open report.pdf`, `add appendix.pdf`, `delete 3`, `numbers`, `redact pattern=email`;

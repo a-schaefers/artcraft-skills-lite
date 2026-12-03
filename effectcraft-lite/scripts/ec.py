@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a effectcraft/
-# app: EffectCraft 0.26.0 (0d9180bc6)
+# app: EffectCraft 0.26.0 (c9339144c)
 """effectcraft-lite: motion graphics with EffectCraft (ArtCraft's After Effects) from plain plan lines.
 
 A plan is lines like `comp 1920x1080 seconds=5`, `text SALE at=0.5 animate=typewriter`,

@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a figcraft/ -->
-<!-- app: FigCraft 0.19.0 (8346287e4) -->
+<!-- app: FigCraft 0.19.0 (929ccc1e7) -->
 # figcraft-lite plan: every word
 
 Tested with FigCraft 0.19.0. One thing per line; indent (2 spaces, tabs count as 4) the lines

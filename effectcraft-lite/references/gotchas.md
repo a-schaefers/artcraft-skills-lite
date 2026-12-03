@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a effectcraft/ -->
-<!-- app: EffectCraft 0.26.0 (0d9180bc6) -->
+<!-- app: EffectCraft 0.26.0 (c9339144c) -->
 # effectcraft-lite gotchas (met in testing, EffectCraft 0.26.0)
 
 1. **Text animations start at the layer's `at`** and take, at `speed=1`: typewriter

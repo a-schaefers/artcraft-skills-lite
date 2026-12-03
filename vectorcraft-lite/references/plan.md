@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a vectorcraft/ -->
-<!-- app: VectorCraft 0.25.1 (513f45a44) -->
+<!-- app: VectorCraft 0.25.1 (89be1ce0f) -->
 # vectorcraft-lite plan words (VectorCraft 0.25.1)
 
 A plan is lines, run top to bottom; `#` starts a comment. Settings are `key=value` at the end

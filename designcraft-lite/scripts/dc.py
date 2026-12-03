@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a designcraft/
-# app: DesignCraft 0.22.0 (1cb148f92)
+# app: DesignCraft 0.22.0 (d1cedf098)
 """designcraft-lite: lay out flyers, posters, menus, cards, brochures and magazines with DesignCraft
 (ArtCraft's InDesign) from plain plan lines.
 

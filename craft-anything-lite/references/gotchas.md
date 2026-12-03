@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a craft-anything/ -->
-<!-- app: Craft Anything 0.6.1 (c57d3bb70) -->
+<!-- app: Craft Anything 0.6.1 (48a9c5a60) -->
 # craft-anything-lite gotchas (met in testing, Craft Anything 0.6.1)
 
 1. **Clean room reads nothing inside a file.** Triage, archives, programs, databases, text:

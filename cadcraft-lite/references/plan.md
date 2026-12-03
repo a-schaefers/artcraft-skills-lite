@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a cadcraft/ -->
-<!-- app: CADCraft 0.21.0 (197081f40) -->
+<!-- app: CADCraft 0.21.0 (8c0f7658a) -->
 # cadcraft-lite plan words (CADCraft 0.21.0)
 
 One thing per line, in order. `#` starts a comment; bullets and numbering are ignored.

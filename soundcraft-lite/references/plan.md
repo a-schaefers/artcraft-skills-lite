@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a soundcraft/ -->
-<!-- app: SoundCraft 0.21.0 (6771649f1) -->
+<!-- app: SoundCraft 0.21.0 (8e700934f) -->
 # soundcraft-lite plan words
 
 A plan is lines; `#` starts a comment. Settings are `key=value` at the end of a line (a

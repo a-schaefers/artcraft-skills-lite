@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a anicraft/ -->
-<!-- app: AniCraft 0.3.0 (86bf7d6bd) -->
+<!-- app: AniCraft 0.3.0 (e2e8a68d6) -->
 # anicraft-lite gotchas (met in testing, AniCraft 0.3.0)
 
 1. **AniCraft adds a 2 px dark stroke to every shape by default.** The tool draws with no

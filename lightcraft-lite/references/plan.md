@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a lightcraft/ -->
-<!-- app: LightCraft 0.22.0 (85807710f) -->
+<!-- app: LightCraft 0.22.0 (84fad67b6) -->
 # lightcraft-lite plan words
 
 A plan is lines, applied top to bottom; `#` starts a comment. Settings are `key=value` at

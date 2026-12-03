@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a figcraft/ -->
-<!-- app: FigCraft 0.19.0 (8346287e4) -->
+<!-- app: FigCraft 0.19.0 (929ccc1e7) -->
 # figcraft-lite recipes
 
 Every plan here ran with FigCraft 0.19.0 exactly as written (`make PLAN OUT.figcraft OUT.png`),

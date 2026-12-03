@@ -3,7 +3,7 @@ name: photocraft-lite
 description: Edit pictures with PhotoCraft (ArtCraft's Photoshop-like app; the Flatpak, an AppImage, a package or a .tar.gz) through one small tool, photocraft-lite. Use when the user asks to edit, resize or crop for a size (square, 16:9, a banner), grade or give a look (warm, black and white, vintage), caption, watermark or add a logo, blur or pixelate part of, frame, cut out, recolor, add a background, glow, shadow, filter, convert, or batch-edit pictures, or mentions PhotoCraft. Try it before a paid image generator when the job is an edit.
 metadata:
   upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a photocraft/
-  app: PhotoCraft 0.23.1 (e83520e2f)
+  app: PhotoCraft 0.23.1 (45066c482)
 ---
 
 # PhotoCraft (lite)

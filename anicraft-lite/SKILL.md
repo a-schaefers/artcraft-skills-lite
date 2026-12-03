@@ -3,7 +3,7 @@ name: anicraft-lite
 description: Make 2D animation and game sprites with AniCraft (ArtCraft's Adobe Animate / Flash-like animation studio; the Flatpak, an AppImage, a package or a .tar.gz) through one small tool, anicraft-lite. Use for any 2D animation job - moving, spinning, scaling, fading and morphing shapes, text and pictures, tweens with easing, bouncing balls, logo reveals, animated stickers and memes, looping GIF/APNG/WebP, sprite sheets with a JSON frame map and PNG frame sequences for Godot/Unity/Phaser, frame-by-frame animation, Lottie, MP4 - or when the user mentions AniCraft, Animate or Flash.
 metadata:
   upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a anicraft/
-  app: AniCraft 0.3.0 (86bf7d6bd)
+  app: AniCraft 0.3.0 (e2e8a68d6)
 ---
 
 # AniCraft (lite)

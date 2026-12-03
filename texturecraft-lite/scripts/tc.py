@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a texturecraft/
-# app: TextureCraft 0.6.1 (edc45c75a)
+# app: TextureCraft 0.6.1 (34a196190)
 """texturecraft-lite: texture 3D models with TextureCraft (ArtCraft's Substance Painter) from plain plan lines.
 
 A plan is lines like `mesh crate`, `material steel_painted_rust`, `wear edge_wear`, `decal text=DANGER

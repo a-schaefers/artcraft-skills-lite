@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Install the skills: each app's Flatpak, its `<app>-lite` command, and the skill for
-# Claude Code and/or OpenCode. Safe to run again: it refreshes what it installed.
+# Install the skills: each app (as a Flatpak, unless it is already installed any way), its
+# `<app>-lite` command, and the skill for Claude Code and/or OpenCode. Safe to run again.
 #
 # Usage: ./install.sh [--claude] [--opencode] [--skip-app] [--force] [SKILL...]
 #   SKILL       photocraft-lite, filmcraft-lite, lightcraft-lite, ... (default: all; see all_skills)
 #   no --claude/--opencode: both
-#   --skip-app  don't touch Flatpak (the apps are already installed)
+#   --skip-app  leave the apps alone (you install them yourself: see the README)
 #   --force     replace a skill folder or command of the same name that this script didn't make
 set -euo pipefail
 
@@ -47,14 +47,19 @@ done
 if ! $claude && ! $opencode; then claude=true; opencode=true; fi
 [ ${#wanted[@]} -gt 0 ] || mapfile -t wanted < <(cut -d: -f1 <<<"$all_skills")
 
-# 1. ArtCraft's own signed Flatpak remote (per user, no sudo).
-if ! $skip_app; then
-  command -v flatpak >/dev/null || { echo "flatpak is not installed (pacman -S flatpak)" >&2; exit 1; }
+# 1. ArtCraft's own signed Flatpak remote (per user, no sudo), only once an app is missing.
+remote_ready=false
+need_remote() {
+  $remote_ready && return 0
+  command -v flatpak >/dev/null || {
+    echo "flatpak is not installed (pacman -S flatpak), or install the apps another way (see the README)" >&2
+    exit 1; }
   if ! flatpak remotes --user --columns=name | grep -qx "$remote"; then
     flatpak remote-add --user --if-not-exists "$remote" "$remote_url"
     echo "added Flatpak remote $remote"
   fi
-fi
+  remote_ready=true
+}
 
 place() {  # place SKILL_DIR DEST MODE(link|copy)
   local skill="$1" dest="$2" mode="$3"
@@ -85,11 +90,24 @@ for name in "${wanted[@]}"; do
   IFS=: read -r _ app script < <(grep "^$name:" <<<"$all_skills")
   skill="$repo/$name"
 
-  # 2. The app.
+  # 2. The app. The tools' own finder (shared/lite.py) says whether any install of it is here: a
+  #    Flatpak for the user or the whole system (the old `flatpak info --user` missed a system one and
+  #    installed a second copy), a package, a .tar.gz or an AppImage. Only a missing app gets the
+  #    Flatpak (the owner, 2026-12-03: "i dont know why it wouldn't be supportive of more than one
+  #    install method"). ARTCRAFT_LITE_INSTALL=native (or <APP>_LITE_INSTALL) means: never the Flatpak.
   if ! $skip_app; then
-    if flatpak info --user "$app" >/dev/null 2>&1; then
-      echo "$app is installed ($(flatpak info --user "$app" | awk '/Version:/{print $2}')); updates: flatpak update"
+    short="${app#ai.storyteller.}"
+    mode_var="$(tr 'a-z-' 'A-Z_' <<<"$short")_LITE_INSTALL"
+    mode="${!mode_var:-${ARTCRAFT_LITE_INSTALL:-}}"
+    if found="$(python3 "$repo/shared/lite.py" find "$short" 2>&1)"; then
+      case "$found" in
+        flatpak\ *) echo "$app is installed ($(flatpak info "$app" | awk '/Version:/{print $2}')); updates: flatpak update" ;;
+        *) echo "$short is installed (${found#* }); not adding the Flatpak" ;;
+      esac
+    elif [ "$mode" = native ]; then
+      echo "skip $short: ${found#error: }" >&2
     else
+      need_remote
       flatpak install --user --noninteractive -y "$remote" "$app"
     fi
   fi

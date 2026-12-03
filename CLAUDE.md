@@ -5,16 +5,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 Agent skills for ArtCraft's apps, written for **small local models** (the user's Qwen 27B):
-short SKILL.md, one wrapper tool per app with plain output, tested recipes. Linux + Flatpak
-only. The goal is expert-level use of everything the creative apps can do. Skills (tool,
+short SKILL.md, one wrapper tool per app with plain output, tested recipes. Linux, any
+install of the apps (Flatpak, AppImage, .deb/.rpm/Arch package, .tar.gz; macOS untested,
+Windows not supported). The goal is expert-level use of everything the creative apps can do. Skills (tool,
 tested version): `photocraft-lite` (pc.py, 0.23.1), `filmcraft-lite` (fc.py, 0.21.0),
 `lightcraft-lite` (lc.py, 0.22.0), `effectcraft-lite` (ec.py, 0.26.0), `anicraft-lite`
 (ac.py, 0.3.0), `soundcraft-lite` (sc.py, 0.21.0), `texturecraft-lite` (tc.py, 0.6.1),
 `materialcraft-lite` (mc.py, 0.4.1), `vectorcraft-lite` (vc.py, 0.25.1), `designcraft-lite`
 (dc.py, 0.22.0), `figcraft-lite` (gc.py, 0.19.0), `pdfcraft-lite` (pf.py, 0.23.2),
 `wordcraft-lite` (wc.py, 0.19.1), `deckcraft-lite` (kc.py, 0.20.0), `gridcraft-lite` (gr.py,
-0.20.0), `cadcraft-lite` (cd.py, 0.21.0), `craft-anything-lite` (ca.py, 0.6.1); each app is
-Flatpak `ai.storyteller.<app>`. Scope: every app in ArtCraft's Flatpak remote (the README
+0.20.0), `cadcraft-lite` (cd.py, 0.21.0), `craft-anything-lite` (ca.py, 0.6.1); each app's
+Flatpak is `ai.storyteller.<app>`, its releases `github.com/storytold/<app>`. Scope: every app in ArtCraft's Flatpak remote (the README
 table lists them). craft-anything-lite inspects only what the user owns: clean room by
 default, `deep`/`allow-run` only as explicit plan lines, and it never runs chat, rebuild,
 setup or engine installs. Each is a
@@ -22,12 +23,16 @@ slimmed-down cut of the upstream midasmatterhorn/artcraft-skills (MIT, a sibling
 at `../artcraft-skills` is the reference for app internals); credit it in the README when
 borrowing from it. Provenance lines (Workbench parses them; `tests/test_shared.py` pins
 them): `upstream: midasmatterhorn/artcraft-skills@<full sha> <app>/` and `app: <App>
-<version> (<9-char Flatpak commit>)`, in SKILL.md frontmatter `metadata`, as `# ` comments
+<version> (<9-char source commit>)` (the app's own commit, the one its `v<version>` tag
+names on GitHub and `<app>-cli --version` prints where it prints one: the same in every
+install, unlike the Flatpak build's commit the lines once held), in SKILL.md frontmatter `metadata`, as `# ` comments
 after the tool's shebang, and as `<!-- -->` comments opening each `references/*.md`, the
 same in every file of a skill. All skills are based on 3d9d630 (v2.3.0). Re-basing on newer
 upstream or re-testing on a new app build means updating them in every file of that skill. Keep the line
 format stable: Workbench's `wb upstream drift` parses it (`upstream.declared`); a format change
-needs the parser updated too.
+needs the parser updated too. The README's table is written from these lines by
+`python3 shared/readme_table.py` (a new skill needs a line in its `PURPOSE`);
+`tests/test_shared.py` fails when the README's table differs.
 
 Conventions every skill follows (other tools, e.g. Workbench, rely on them): folder and
 command named `<app>-lite`, SKILL.md well under 8 KB, `scripts/<x>.py` is the tool, it is
@@ -61,14 +66,15 @@ There is no build or lint step. The tools are Python 3.11+, **standard library o
 4. **SKILL.md** in the shared shape (frontmatter that triggers on the jobs, Rules, The
    tool, The plan, A job start to finish ending with an output-exists check, The open
    app); references `plan.md`, `recipes.md` (only what ran), `gotchas.md` (only traps met).
-5. **Tests** `tests/test_<x>.py`: headless against the real Flatpak, skip if missing,
+5. **Tests** `tests/test_<x>.py`: headless against the real app (any install), skip if missing,
    `<X>_LIVE=1` gates the live test (its own port, not any tool's default); assert on
    pixels/levels/read-back text, not just exit codes. Never hand a file in `tests/fixtures`
    to an app or use it as OUT: copy it to a temp folder first (a test once overwrote
    figure.png through `--replace`).
 6. **Trial** with a Sonnet subagent that reads only SKILL.md and does 4–5 realistic jobs
    plus deliberate mistakes (never the Workbench plugin); fix what it hits.
-7. Add it to `install.sh`'s `all_skills`, the README table and this file.
+7. Add it to `install.sh`'s `all_skills`, `shared/readme_table.py`'s `PURPOSE` (then run it) and
+   this file.
 
 ## Tests
 
@@ -92,7 +98,7 @@ the user's `~/Videos` files are fine for manual trials only.
 
 ## `photocraft-lite/scripts/pc.py`
 
-- **Headless**: each call runs `flatpak run --command=photocraft-cli`. `run IN --cmd X
+- **Headless**: each call runs the found install's `photocraft-cli` (`APP.launch()`). `run IN --cmd X
   --params JSON ... --out OUT` executes steps (OUT's extension decides: `.pcraft` layered,
   `.png`/`.jpg`… flat; no export step); `convert` flattens/exports; pixel checks convert to
   PAM and parse it in Python. `run` drops `ui.`/`app.` steps.
@@ -210,4 +216,5 @@ Pipeline:
   only traps met in testing.
 - When an app updates: run the tests; a broken recipe is a parameter/behaviour change.
   Check it with `<skill> params ID`, fix the recipe or tool, record the lesson in
-  `gotchas.md`, and update the tested version in the README, CLAUDE.md and references.
+  `gotchas.md`, and update the `app:` line in every file of the skill, the tested version in
+  this file, then `python3 shared/readme_table.py`.

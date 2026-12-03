@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a photocraft/ -->
-<!-- app: PhotoCraft 0.23.1 (e83520e2f) -->
+<!-- app: PhotoCraft 0.23.1 (45066c482) -->
 # Gotchas
 
 Each one below happened while testing PhotoCraft 0.23.1. PhotoCraft is early alpha:

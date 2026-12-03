@@ -3,7 +3,7 @@ name: cadcraft-lite
 description: Make exact 2D CAD drawings with CADCraft (ArtCraft's AutoCAD; its Flatpak, AppImage, package or .tar.gz) through one small tool, cadcraft-lite. Use for floor plans and room layouts with dimensions, laser-cut and CNC parts as DXF (exact mm/inch sizes, holes, bolt circles, slots, rounded corners, kerf notes), mechanical drawings with dimensions and a title block, game level blockouts and tile maps, site plans, drawing from coordinates (lines, polylines, arcs, circles, rectangles, polygons), layers with colours and linetypes, hatches, text, blocks, arrays, offset/mirror/rotate/scale, measuring area and length, converting DWG <-> DXF, exporting PDF/SVG/PNG at scale, and reading an existing DXF/DWG back - or when the user mentions CADCraft, AutoCAD, DXF or DWG.
 metadata:
   upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a cadcraft/
-  app: CADCraft 0.21.0 (197081f40)
+  app: CADCraft 0.21.0 (8c0f7658a)
 ---
 
 # CADCraft (lite)

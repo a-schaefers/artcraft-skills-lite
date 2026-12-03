@@ -3,7 +3,7 @@ name: texturecraft-lite
 description: Texture 3D models with TextureCraft (ArtCraft's Substance 3D Painter-like texture painter, on Linux: Flatpak, AppImage, package or tarball) through one small tool, texturecraft-lite. Use for game art on a model (.glb .obj .fbx .gltf .usd or a built-in crate/sphere/cube) - PBR texture sets, smart materials (rusty painted steel, weathered wood, mossy brick...), edge wear, rust, dirt, dust, moss and snow masks, colour/roughness/metal fills and patterns, decals, logos and text on a model, baking mesh maps, exporting textures for Godot, Unity, Unreal, Blender or glTF, a textured .glb, preview renders - or when the user mentions TextureCraft or Substance Painter.
 metadata:
   upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a texturecraft/
-  app: TextureCraft 0.6.1 (edc45c75a)
+  app: TextureCraft 0.6.1 (34a196190)
 ---
 
 # TextureCraft (lite)

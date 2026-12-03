@@ -3,7 +3,7 @@ name: vectorcraft-lite
 description: Draw vector art with VectorCraft (ArtCraft's Illustrator-like app, on Linux: Flatpak, AppImage, package or tarball) through one small tool, vectorcraft-lite. Use for logos and wordmarks, icons and icon sets, stickers and badges, posters, flyers and meme graphics, game UI art (buttons, coins, health bars) and simple 2D game assets, shapes with fills, strokes and gradients, text in any installed font (also around a circle or along a curve), cutting and joining shapes, aligning and spacing, tracing a picture into vectors, recolouring an SVG, converting between SVG, PNG, PDF, EPS and AI, PNGs at @2x/@3x or every icon size - or when the user mentions VectorCraft, Illustrator or SVG.
 metadata:
   upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a vectorcraft/
-  app: VectorCraft 0.25.1 (513f45a44)
+  app: VectorCraft 0.25.1 (89be1ce0f)
 ---
 
 # VectorCraft (lite)

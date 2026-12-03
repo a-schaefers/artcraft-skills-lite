@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a gridcraft/ -->
-<!-- app: GridCraft 0.20.0 (e4f2aea7a) -->
+<!-- app: GridCraft 0.20.0 (fc9fd456b) -->
 # gridcraft-lite plan words (GridCraft 0.20.0)
 
 A plan is lines, run top to bottom; `#` starts a comment, bullets and numbering are ignored.

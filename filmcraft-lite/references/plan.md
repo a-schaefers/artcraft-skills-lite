@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a filmcraft/ -->
-<!-- app: FilmCraft 0.21.0 (47fe40129) -->
+<!-- app: FilmCraft 0.21.0 (1d72183db) -->
 # Every plan word and setting
 
 A plan is one thing per line: a word, then its file or words, then `key=value` settings

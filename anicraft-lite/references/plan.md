@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a anicraft/ -->
-<!-- app: AniCraft 0.3.0 (86bf7d6bd) -->
+<!-- app: AniCraft 0.3.0 (e2e8a68d6) -->
 # anicraft-lite plan words
 
 A plan is lines; `#` starts a comment. Settings are `key=value` at the end of a line (a

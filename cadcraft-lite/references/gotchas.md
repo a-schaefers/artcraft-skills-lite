@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a cadcraft/ -->
-<!-- app: CADCraft 0.21.0 (197081f40) -->
+<!-- app: CADCraft 0.21.0 (8c0f7658a) -->
 # cadcraft-lite gotchas (met in testing, CADCraft 0.21.0)
 
 1. **A PDF's plot scale is not what it looks like.** CADCraft's `plot` ignores `scale` unless

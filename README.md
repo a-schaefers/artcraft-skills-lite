@@ -1,33 +1,40 @@
 # artcraft-skills-lite
 
 Agent skills for ArtCraft's creative apps, written for **small local models** first.
-Linux and Flatpak only. The aim: a local model that can do anything these apps can, at an
-expert's level, before anyone reaches for a hosted image or video generator.
+On Linux, with the apps installed any way ArtCraft ships them (see [Install](#install)).
+The aim: a local model that can do anything these apps can, at an expert's level, before anyone reaches for a hosted image or video generator.
 
 ## Which apps have a skill
 
-Every app ArtCraft ships as a Flatpak has one: films, music, ads, memes, photos, 2D/3D
+Every app in ArtCraft's Flatpak remote has one: films, music, ads, memes, photos, 2D/3D
 games, vector art, layout, UI design, PDFs, office documents, CAD, and inspecting files.
 
-| App | Like | Skill | For |
-|---|---|---|---|
-| PhotoCraft | Photoshop | **photocraft-lite** | edit pictures: cut-outs, layers, text, memes, retouching |
-| FilmCraft | Premiere Pro | **filmcraft-lite** | edit video: cuts, effects, titles, subtitles, narration, music |
-| LightCraft | Lightroom | **lightcraft-lite** | develop photos: looks, light and colour, crops for social, batches |
-| EffectCraft | After Effects | **effectcraft-lite** | motion graphics: animated titles, lower thirds, logo reveals, ad bumpers |
-| AniCraft | Adobe Animate | **anicraft-lite** | 2D animation: tweens, stickers, game sprites and sprite sheets |
-| SoundCraft | Audition / Logic Pro | **soundcraft-lite** | audio and music: podcasts, beats and melodies, game sounds, loudness |
-| TextureCraft | Substance 3D Painter | **texturecraft-lite** | texture 3D models for game engines: smart materials, wear, decals |
-| MaterialCraft | Substance 3D Designer | **materialcraft-lite** | tileable PBR materials for games: bricks, tiles, wood, stone... |
-| VectorCraft | Illustrator | **vectorcraft-lite** | vector art: logos, icon sets, stickers, traced pictures, @2x/@3x exports |
-| DesignCraft | InDesign | **designcraft-lite** | page layout: flyers, posters, menus, newsletters, business cards, print PDFs |
-| FigCraft | Figma | **figcraft-lite** | UI design: app screens, game menus and HUDs, components, design tokens |
-| PdfCraft | Acrobat Pro | **pdfcraft-lite** | PDFs: merge, split, stamp, number, fill forms, sign, redact, OCR, protect |
-| WordCraft | Word | **wordcraft-lite** | documents: letters, CVs, reports with contents, screenplays, mail merge |
-| DeckCraft | PowerPoint | **deckcraft-lite** | slide decks from an outline: charts, tables, diagrams, notes, transitions |
-| GridCraft | Excel | **gridcraft-lite** | spreadsheets: budgets, trackers, checked formulas, charts, pivots, CSV cleanup |
-| CADCraft | AutoCAD | **cadcraft-lite** | 2D drafting: floor plans, laser-cut DXF parts, dimensioned drawings, level blockouts |
-| Craft Anything | | **craft-anything-lite** | inspect your own files, builds, game packs and saves; extract your assets; reports |
+<!-- skills table: written by shared/readme_table.py -->
+| App | What it's for | Skill | Tested with | Based on | GitHub |
+|---|---|---|---|---|---|
+| **PhotoCraft** | Edit pictures: cut-outs, layers, text, memes, retouching (like Photoshop) | [`photocraft-lite`](photocraft-lite) | [0.23.1&nbsp;@&nbsp;`45066c4`](https://github.com/storytold/photocraft/tree/45066c482) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/photocraft) | [GitHub](https://github.com/storytold/photocraft) |
+| **FilmCraft** | Edit video: cuts, effects, titles, subtitles, narration, music (like Premiere Pro) | [`filmcraft-lite`](filmcraft-lite) | [0.21.0&nbsp;@&nbsp;`1d72183`](https://github.com/storytold/filmcraft/tree/1d72183db) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/filmcraft) | [GitHub](https://github.com/storytold/filmcraft) |
+| **LightCraft** | Develop photos: looks, light and colour, crops for social, batches (like Lightroom) | [`lightcraft-lite`](lightcraft-lite) | [0.22.0&nbsp;@&nbsp;`84fad67`](https://github.com/storytold/lightcraft/tree/84fad67b6) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/lightcraft) | [GitHub](https://github.com/storytold/lightcraft) |
+| **EffectCraft** | Motion graphics: animated titles, lower thirds, logo reveals, ad bumpers (like After Effects) | [`effectcraft-lite`](effectcraft-lite) | [0.26.0&nbsp;@&nbsp;`c933914`](https://github.com/storytold/effectcraft/tree/c9339144c) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/effectcraft) | [GitHub](https://github.com/storytold/effectcraft) |
+| **AniCraft** | 2D animation: tweens, stickers, game sprites and sprite sheets (like Adobe Animate) | [`anicraft-lite`](anicraft-lite) | [0.3.0&nbsp;@&nbsp;`e2e8a68`](https://github.com/storytold/anicraft/tree/e2e8a68d6) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/anicraft) | [GitHub](https://github.com/storytold/anicraft) |
+| **SoundCraft** | Audio and music: podcasts, beats and melodies, game sounds, loudness (like Audition / Logic Pro) | [`soundcraft-lite`](soundcraft-lite) | [0.21.0&nbsp;@&nbsp;`8e70093`](https://github.com/storytold/soundcraft/tree/8e700934f) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/soundcraft) | [GitHub](https://github.com/storytold/soundcraft) |
+| **TextureCraft** | Texture 3D models for game engines: smart materials, wear, decals (like Substance 3D Painter) | [`texturecraft-lite`](texturecraft-lite) | [0.6.1&nbsp;@&nbsp;`34a1961`](https://github.com/storytold/texturecraft/tree/34a196190) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/texturecraft) | [GitHub](https://github.com/storytold/texturecraft) |
+| **MaterialCraft** | Tileable PBR materials for games: bricks, tiles, wood, stone... (like Substance 3D Designer) | [`materialcraft-lite`](materialcraft-lite) | [0.4.1&nbsp;@&nbsp;`65f7bfd`](https://github.com/storytold/materialcraft/tree/65f7bfd3e) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/materialcraft) | [GitHub](https://github.com/storytold/materialcraft) |
+| **VectorCraft** | Vector art: logos, icon sets, stickers, traced pictures, @2x/@3x exports (like Illustrator) | [`vectorcraft-lite`](vectorcraft-lite) | [0.25.1&nbsp;@&nbsp;`89be1ce`](https://github.com/storytold/vectorcraft/tree/89be1ce0f) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/vectorcraft) | [GitHub](https://github.com/storytold/vectorcraft) |
+| **DesignCraft** | Page layout: flyers, posters, menus, newsletters, business cards, print PDFs (like InDesign) | [`designcraft-lite`](designcraft-lite) | [0.22.0&nbsp;@&nbsp;`d1cedf0`](https://github.com/storytold/designcraft/tree/d1cedf098) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/designcraft) | [GitHub](https://github.com/storytold/designcraft) |
+| **FigCraft** | UI design: app screens, game menus and HUDs, components, design tokens (like Figma) | [`figcraft-lite`](figcraft-lite) | [0.19.0&nbsp;@&nbsp;`929ccc1`](https://github.com/storytold/figcraft/tree/929ccc1e7) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/figcraft) | [GitHub](https://github.com/storytold/figcraft) |
+| **PdfCraft** | PDFs: merge, split, stamp, number, fill forms, sign, redact, OCR, protect (like Acrobat Pro) | [`pdfcraft-lite`](pdfcraft-lite) | [0.23.2&nbsp;@&nbsp;`1955e56`](https://github.com/storytold/pdfcraft/tree/1955e5635) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/pdfcraft) | [GitHub](https://github.com/storytold/pdfcraft) |
+| **WordCraft** | Documents: letters, CVs, reports with contents, screenplays, mail merge (like Word) | [`wordcraft-lite`](wordcraft-lite) | [0.19.1&nbsp;@&nbsp;`5d658dc`](https://github.com/storytold/wordcraft/tree/5d658dc03) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/wordcraft) | [GitHub](https://github.com/storytold/wordcraft) |
+| **DeckCraft** | Slide decks from an outline: charts, tables, diagrams, notes, transitions (like PowerPoint) | [`deckcraft-lite`](deckcraft-lite) | [0.20.0&nbsp;@&nbsp;`99f845c`](https://github.com/storytold/deckcraft/tree/99f845c69) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/deckcraft) | [GitHub](https://github.com/storytold/deckcraft) |
+| **GridCraft** | Spreadsheets: budgets, trackers, checked formulas, charts, pivots, CSV cleanup (like Excel) | [`gridcraft-lite`](gridcraft-lite) | [0.20.0&nbsp;@&nbsp;`fc9fd45`](https://github.com/storytold/gridcraft/tree/fc9fd456b) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/gridcraft) | [GitHub](https://github.com/storytold/gridcraft) |
+| **CADCraft** | 2D drafting: floor plans, laser-cut DXF parts, dimensioned drawings, level blockouts (like AutoCAD) | [`cadcraft-lite`](cadcraft-lite) | [0.21.0&nbsp;@&nbsp;`8c0f765`](https://github.com/storytold/cadcraft/tree/8c0f7658a) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/cadcraft) | [GitHub](https://github.com/storytold/cadcraft) |
+| **Craft Anything** | Inspect your own files, builds, game packs and saves; extract your assets; reports | [`craft-anything-lite`](craft-anything-lite) | [0.6.1&nbsp;@&nbsp;`48a9c5a`](https://github.com/storytold/craft-anything/tree/48a9c5a60) | [artcraft-skills&nbsp;@&nbsp;`3d9d630`](https://github.com/midasmatterhorn/artcraft-skills/tree/3d9d6302cac836ad379337ae9ba7afe9cbdac01a/craft-anything) | [GitHub](https://github.com/storytold/craft-anything) |
+<!-- end of skills table -->
+
+*Tested with* is the app release each skill's tests passed against, by the app's own source
+commit (what `<app>-cli --version` prints, the same in every install); *Based on* is the
+upstream skill it was cut from. `python3 shared/readme_table.py` writes this table from the
+skills' own files.
 
 ## Built on midasmatterhorn/artcraft-skills
 
@@ -48,18 +55,18 @@ comments at the top of each reference:
 
 ```
 upstream: midasmatterhorn/artcraft-skills@<full sha> <app>/
-app: <App> <version> (<Flatpak commit, 9 characters>)
+app: <App> <version> (<source commit, 9 characters>)
 ```
 
-`upstream` is the upstream folder the skill drew on, at that commit; `app` is the build the
-tests passed against. Comparing that folder at the sha with upstream's HEAD shows what
+`upstream` is the upstream folder the skill drew on, at that commit; `app` is the release the
+tests passed against, by the app's source commit (its `v<version>` tag on GitHub). Comparing that folder at the sha with upstream's HEAD shows what
 upstream learned since.
 
 This repo is a different cut of the same ground, for a different reader. That depth makes
 each upstream skill 45–60 KB, and a small local model spends much of its context reading it
 before any work starts, then has to speak the control protocol by hand. So here:
 
-- **One tool per app, short commands.** Each `<app>-lite` command wraps its Flatpak:
+- **One tool per app, short commands.** Each `<app>-lite` command wraps its app:
   plain output, exit 0 or 1, every failure says what to do next. No sockets, tokens or
   JSON-RPC for the model.
 - **Plans, not programs.** The model writes a few plain lines (`look moody`, `crop 4x5`;
@@ -94,16 +101,40 @@ before any work starts, then has to speak the control protocol by hand. So here:
 ./install.sh                  # every skill: apps + commands, for Claude Code and OpenCode
 ./install.sh filmcraft-lite   # just one skill
 ./install.sh --opencode       # just OpenCode (or --claude)
-./install.sh --skip-app       # the apps are already installed
+./install.sh --skip-app       # leave the apps alone (you install them yourself)
 ```
 
-It adds ArtCraft's signed Flatpak remote (`artcraft-oci`) for your user if missing, installs
-each app (`ai.storyteller.<app>`), links
-`~/.local/bin/<skill>` to this clone, links each skill into `~/.claude/skills/` and copies it
-into `~/.config/opencode/skills/`. After a `git pull`, run it again to refresh the OpenCode
-copies. Updates to the apps: `flatpak update`.
+For each skill it looks for the app first, the same way the tools do. An app already
+installed any way below is left as it is; a missing one is installed as a Flatpak from
+ArtCraft's signed remote (`artcraft-oci`, added for your user if missing; updates:
+`flatpak update`). Then it links `~/.local/bin/<skill>` to this clone, links each skill into
+`~/.claude/skills/` and copies it into `~/.config/opencode/skills/`. After a `git pull`,
+run it again to refresh the OpenCode copies.
 
-It never replaces a skill folder it didn't make (unless `--force`), so it won't clash with
+The tools run whichever install of an app they find, in this order:
+
+1. `<APP>_LITE_CLI` / `<APP>_LITE_GUI` (`PHOTOCRAFT_LITE_CLI=~/x/bin/photocraft-cli`), when
+   set;
+2. the Flatpak `ai.storyteller.<app>`, for your user or the whole system;
+3. `<app>-cli` and `<app>` on your PATH: the release's .deb, .rpm or Arch package (they
+   install to `/usr/bin`), or an unpacked .tar.gz whose `bin/` is on PATH;
+4. a release's AppImage (`chmod +x` it) or unpacked .tar.gz folder in `~/Applications`,
+   `~/.local/bin`, `~/.local/opt` or `/opt`, the newest version first. An AppImage is
+   unpacked once into `~/.cache/<app>-lite/appimage/` (only unpacked, nothing run), because
+   not every app's AppImage reaches its CLI.
+
+Each app's releases are at `github.com/storytold/<app>/releases` (the GitHub column of the
+table). `ARTCRAFT_LITE_INSTALL=flatpak` or `native` (or per app,
+`PHOTOCRAFT_LITE_INSTALL=native`) keeps to that kind when you have both;
+`python3 shared/lite.py find photocraft --version` says which one the tools would run. Only
+the Flatpak is limited to your home folder and /tmp; any other install reads and writes
+what you can.
+
+macOS: the tools also look for the release's .dmg app in `/Applications` or
+`~/Applications`, with the CLI from its own .zip on PATH or unzipped into
+`~/Applications`. This is untested, as there is no Mac here. Windows isn't supported.
+
+install.sh never replaces a skill folder it didn't make (unless `--force`), so it won't clash with
 upstream's `photocraft` or `filmcraft` skills: both can be installed, under different names. A good split
 is upstream's skills for your large model, these for your small ones.
 
@@ -185,10 +216,12 @@ install.sh                       installer
 <skill>/scripts/                 the tool (pc.py, fc.py, lc.py, ec.py, ac.py, sc.py, tc.py, mc.py, vc.py,
                                  dc.py, gc.py, pf.py, wc.py, kc.py, gr.py, cd.py, ca.py;
                                  Python 3.11+, standard library only) and lite.py
-shared/lite.py                   the core every tool but fc.py shares (plan lines, collected problems,
-                                 did-you-mean, MCP/control channels, PNG/WAV checks); copied
-                                 into each skill by shared/sync.py
-tests/test_<x>.py                tests against the real Flatpaks; test_shared.py checks the copies
+shared/lite.py                   the core every tool shares (finding the app's install, plan lines,
+                                 collected problems, did-you-mean, MCP/control channels, PNG/WAV
+                                 checks); copied into each skill by shared/sync.py
+shared/readme_table.py           writes this README's table from the skills' provenance lines
+tests/test_<x>.py                tests against the installed apps; test_shared.py checks the copies
+                                 and the table, test_finder.py the finder (fake installs)
 tests/fixtures/                  original test media: figure.png (a drawing), colors.mp4
                                  (one colour per second, a tone), tone.mp3, demo-steps.txt (.json)
 ```
@@ -203,18 +236,18 @@ FC_LIVE=1 python3 -m unittest tests.test_fc    # also one app's live test (opens
                                                # has no live control)
 ```
 
-Each app's tests skip when its Flatpak isn't installed; live tests run their own copy of
-the app on their own port, never the one you have open. Tested with PhotoCraft 0.23.1,
-FilmCraft 0.21.0, LightCraft 0.22.0, EffectCraft 0.26.0, AniCraft 0.3.0, SoundCraft 0.21.0,
-TextureCraft 0.6.1, MaterialCraft 0.4.1, VectorCraft 0.25.1, DesignCraft 0.22.0,
-FigCraft 0.19.0, PdfCraft 0.23.2, WordCraft 0.19.1, DeckCraft 0.20.0, GridCraft 0.20.0,
-CADCraft 0.21.0 and Craft Anything 0.6.1.
+Each app's tests skip when no install of it is found; live tests run their own copy of the
+app on their own port, never the one you have open. The table above says which release each
+skill was tested with.
 
 ## When an app updates
 
 Run the tests. A recipe that breaks is a parameter or behaviour change: check it with
 `<skill> params ID`, fix the recipe (or the tool), and add what you learned to `gotchas.md`.
-Keep SKILL.md short: new detail goes in the references.
+Keep SKILL.md short: new detail goes in the references. Once a skill passes on the new
+release, update its `app:` line in every file of the skill (the commit of the app's
+`v<version>` tag on GitHub; some apps' `<app>-cli --version` prints it too) and run
+`python3 shared/readme_table.py`.
 
 ## Credits
 

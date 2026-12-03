@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a vectorcraft/
-# app: VectorCraft 0.25.1 (513f45a44)
+# app: VectorCraft 0.25.1 (89be1ce0f)
 """vectorcraft-lite: draw vector art with VectorCraft (ArtCraft's Illustrator) from plain plan lines.
 
 A plan is lines like `canvas 512x512`, `circle 200 fill=#ff6600`, `text ACME size=80 font=Inter`,

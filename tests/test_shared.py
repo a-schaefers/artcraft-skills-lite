@@ -90,6 +90,28 @@ class Shared(unittest.TestCase):
                 for want in ups + apps:
                     self.assertTrue(any(want in line for line in head), f"{f} lacks: {want}")
 
+    def test_the_readme_table_is_what_the_skills_provenance_lines_say(self):
+        # The README's table (Tested with, Based on) is written from each skill's own app: and
+        # upstream: lines, so a re-test that updates them must regenerate it (the owner, 2026-12-03:
+        # "a hash tracking system kind of like the upstream one").
+        import readme_table
+        readme = (ROOT / "README.md").read_text()
+        self.assertEqual(readme_table.written(readme), readme,
+                         "README.md's table is out of date: run python3 shared/readme_table.py")
+        table = readme_table.table()
+        for d in sorted(ROOT.glob("*-lite")):
+            app, version, commit, sha, folder = readme_table.provenance(d.name)
+            row = next(r for r in table.splitlines() if f"[`{d.name}`]" in r)
+            self.assertIn(f"{version}&nbsp;@&nbsp;`{commit[:7]}`", row)
+            self.assertIn(f"/tree/{commit})", row)
+            self.assertIn(f"artcraft-skills/tree/{sha}/{folder})", row)
+
+    def test_the_readme_table_names_a_skill_it_has_no_line_for(self):
+        import readme_table
+        with mock.patch.object(readme_table, "PURPOSE", readme_table.PURPOSE[1:]):
+            with self.assertRaisesRegex(readme_table.Problem, "add photocraft-lite to PURPOSE"):
+                readme_table.table()
+
     def test_guard_outputs_checks_every_target_against_every_input(self):
         import subprocess
         import tempfile

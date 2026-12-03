@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a texturecraft/ -->
-<!-- app: TextureCraft 0.6.1 (edc45c75a) -->
+<!-- app: TextureCraft 0.6.1 (34a196190) -->
 # texturecraft-lite recipes (each one ran on TextureCraft 0.6.1)
 
 A worn game crate for Godot (three texture sets, one plan):

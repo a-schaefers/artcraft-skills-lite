@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a craft-anything/ -->
-<!-- app: Craft Anything 0.6.1 (c57d3bb70) -->
+<!-- app: Craft Anything 0.6.1 (48a9c5a60) -->
 # craft-anything-lite recipes (each ran on Craft Anything 0.6.1)
 
 They ran on generated test files; the paths here are examples. `deep` is there because every

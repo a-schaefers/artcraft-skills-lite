@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a gridcraft/ -->
-<!-- app: GridCraft 0.20.0 (e4f2aea7a) -->
+<!-- app: GridCraft 0.20.0 (fc9fd456b) -->
 # gridcraft-lite gotchas (met in testing, GridCraft 0.20.0)
 
 1. **GridCraft ignores parameters it doesn't know**, with no error (`home.bold bogus=1` just

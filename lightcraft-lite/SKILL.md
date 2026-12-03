@@ -3,7 +3,7 @@ name: lightcraft-lite
 description: Edit photos with LightCraft (ArtCraft's Lightroom-like photo developer; the Flatpak, an AppImage, a package or a .tar.gz) through one small tool, lightcraft-lite. Use for any photo look or fix - colour looks and presets, exposure, contrast, white balance, black and white, crops for Instagram/stories/banners, straightening, brightening or darkening part of a picture (sky, face), healing spots, colour grading, curves, watermarks, resizing and converting, editing a whole folder the same way, comparing looks side by side - or when the user mentions LightCraft or Lightroom.
 metadata:
   upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a lightcraft/
-  app: LightCraft 0.22.0 (85807710f)
+  app: LightCraft 0.22.0 (84fad67b6)
 ---
 
 # LightCraft (lite)

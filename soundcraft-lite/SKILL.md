@@ -3,7 +3,7 @@ name: soundcraft-lite
 description: Edit audio and make music with SoundCraft (ArtCraft's Audition / Logic-like audio editor and DAW, on Linux: Flatpak, AppImage, package or tarball) through one small tool, soundcraft-lite. Use for any sound job - cut, trim, join, loop, fade, change pitch, reverse, clean up a voice (gate, EQ, de-ess, compress), podcasts and voice-overs with music that ducks under speech, mixing tracks, mastering to a loudness (LUFS) for streaming, beats, drum patterns, melodies and chords on synths, game sound effects (blips, coins, lasers, noise bursts), converting formats - or when the user mentions SoundCraft, Audition or Logic.
 metadata:
   upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a soundcraft/
-  app: SoundCraft 0.21.0 (6771649f1)
+  app: SoundCraft 0.21.0 (8e700934f)
 ---
 
 # SoundCraft (lite)

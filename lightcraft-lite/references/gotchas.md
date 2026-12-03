@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a lightcraft/ -->
-<!-- app: LightCraft 0.22.0 (85807710f) -->
+<!-- app: LightCraft 0.22.0 (84fad67b6) -->
 # lightcraft-lite gotchas (met in testing, LightCraft 0.22.0)
 
 1. **LightCraft clamps out-of-range sliders silently** (`exposure 9` becomes 5 with no

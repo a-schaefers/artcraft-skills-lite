@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a gridcraft/ -->
-<!-- app: GridCraft 0.20.0 (e4f2aea7a) -->
+<!-- app: GridCraft 0.20.0 (fc9fd456b) -->
 # gridcraft-lite recipes (each one ran on GridCraft 0.20.0)
 
 Monthly budget with a pie chart (`make budget.xlsx`; the same plan with `budget.png` saves the chart):

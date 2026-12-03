@@ -1,5 +1,5 @@
 <!-- upstream: midasmatterhorn/artcraft-skills@3d9d6302cac836ad379337ae9ba7afe9cbdac01a vectorcraft/ -->
-<!-- app: VectorCraft 0.25.1 (513f45a44) -->
+<!-- app: VectorCraft 0.25.1 (89be1ce0f) -->
 # vectorcraft-lite recipes (each one ran on VectorCraft 0.25.1)
 
 Each ran as `vectorcraft-lite make PLAN NAME.svg NAME.png`; pictures (figure.png) are the user's own.
